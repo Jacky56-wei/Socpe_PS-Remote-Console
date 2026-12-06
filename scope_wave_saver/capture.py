@@ -15,7 +15,8 @@
      → 等主觸發（逾時 = ARB 長度 + 1 s；沒觸發 = DUT 沒掉電 / 觸發條件沒成立）
        ● 2026-11-29 使用者：「沒觸發也可存波形 + auto scale」→ cfg["force_on_miss"]（預設開）：主送 FRTR 強制擷取
          （輔沒跟就也送 FRTR），一樣存波形、summary「觸發方式」= 未觸發 → 強制擷取；
-         存完兩台依 cfg["autoscale"] 做 Auto scale（VIN 範圍 = 這組 ARB 最高電壓），調完讀回 V/div → emit("vdiv")（寫紀錄）。
+         （12-07 起）每次擷取後都自動檢查兩台波形：削頂／出畫面／太小的通道重設 V/div＋Offset（autorange，_auto_range），
+         預期電壓 cfg["autoscale"]（VIN／VBUS = 這組 ARB 最高電壓），調完讀回 → emit("vdiv")；正常的通道不動。
          關掉 → 舊行為：summary 記「未觸發」、不存波形
      Test ID（SV3／5／10／11／12）：每個 case 一列寫到 TestID_結果.csv（Case | 條件 | Point | 觸發 | PC recognition | Notes）
      停止 / 錯誤 → N6705 安全中止（ABOR:TRAN → OUTP OFF，或維持最後電壓）
@@ -215,6 +216,7 @@ class Capture:
         seq = 1
         try:
             self._pm_setup()
+            self._vstate_init()
             self._nvme_precheck(n_tot)
             while not self.stop_evt.is_set() and (n_tot <= 0 or seq <= n_tot):
                 self._wait_links(seq, n_tot)
@@ -606,6 +608,63 @@ class Capture:
         """FRTR（FORCE_TRIGGER）：SINGLE 狀態下立刻擷取一筆 → 等 INR? / TRIG_MODE? 確認"""
         link.w("FRTR")
         return wait_trig(link, wait_s, self.stop_evt)
+
+    def _vstate_init(self):
+        """開始時記下兩台目前每通道 V/div／Offset（GUI 讀回的 vhold；沒有就讀一次）→ 每次擷取後 Auto scale 用"""
+        from . import settings as ST
+        self._vstate = {}
+        hold = self.cfg.get("vhold") or {}
+        for ln in self.links.values():
+            m = ln.model
+            rows = hold.get(m) or []
+            if not rows:
+                units = (self.cfg.get("units") or {}).get(m) or {}
+                try:
+                    rows = ln.call(lambda d, m=m, units=units: ST.read_vdiv(d.q, m, units))
+                except Disconnected:
+                    raise
+                except Exception as e:  # noqa: BLE001
+                    self.log(f"⚠ 讀 {m} V/div 失敗（這台這次不做自動 Auto scale）：{type(e).__name__}: {e}")
+                    rows = []
+            self._vstate[m] = {int(r["ch"]): {"vdiv": r.get("vdiv"), "offset": r.get("offset")} for r in rows}
+
+    def _auto_range(self, seq, waves, s_ok):
+        """2026-12-07 使用者：「再確定 auto scale 波形要自動化」→ 每次擷取後（有觸發／強制擷取都算、不用勾）
+        看這一筆波形：削頂／出畫面／太小的通道自動重設 V/div＋Offset（autorange.plan_changes），其他通道不動；
+        寫完讀回 → 更新目前刻度、emit("vdiv")（GUI 記成最後的 H/V 設定）。下一次擷取起生效"""
+        from . import autorange as AR
+        from . import settings as ST
+        from .rails import NAMES
+        if not self.cfg.get("auto_range", True):
+            return
+        st = getattr(self, "_vstate", None)
+        if st is None:
+            return
+        plan = {m: {int(r["ch"]): r.get("vmax") for r in rows} for m, rows in (self.cfg.get("autoscale") or {}).items()}
+        for role, ln in (("slave", self.links["slave"]), ("master", self.links["master"])):
+            m = ln.model
+            if role == "slave" and not s_ok:
+                continue
+            names = {i + 1: n for i, n in enumerate(NAMES.get(m, []))}
+            ch = AR.plan_changes(waves, st.get(m) or {}, plan.get(m), m, names)
+            if not ch:
+                continue
+            units = (self.cfg.get("units") or {}).get(m) or {}
+            rows = [{"ch": x["ch"], "vdiv": x["vdiv"], "offset": x["offset"]} for x in ch]
+            try:
+                bad = ln.call(lambda d, rows=rows, m=m, units=units: ST.write_vdiv(d.w, d.q, m, rows, units))
+                rb = ln.call(lambda d, m=m, units=units: ST.read_vdiv(d.q, m, units))
+            except Disconnected:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.log(f"⚠ 第 {seq} 次後 Auto scale 失敗（{m}）：{type(e).__name__}: {e}")
+                continue
+            st[m] = {int(r["ch"]): {"vdiv": r.get("vdiv"), "offset": r.get("offset")} for r in rb}
+            u = lambda c: "A" if units.get(c) == "A" else "V"   # noqa: E731
+            self.log(f"Auto scale（第 {seq} 次後，自動）：{m} " + "、".join(
+                f"C{x['ch']} {x['name']} {x['why']} {AR.fmt_v(x['from'])}{u(x['ch'])}→{AR.fmt_v(x['vdiv'])}{u(x['ch'])}/div"
+                for x in ch) + ("" if not bad else f"；讀回不符：{'；'.join(bad[:3])}") + "（下一次擷取起生效）")
+            self.emit("vdiv", {"model": m, "rows": rb, "auto": [x["ch"] for x in ch]})
 
     def _autoscale(self, seq):
         """強制擷取後兩台 Auto scale（u2core.scopescale.auto_scale_channels；示範模式只記錄）"""
@@ -1100,8 +1159,7 @@ class Capture:
         self._summary(seq, t_trig, s_ok, folder, dtx, len(files))
         self._tid_row(seq, self._trig_how, folder)
         self._gap_note = ""
-        if forced and c.get("autoscale_on_miss", True):
-            self._autoscale(seq)
+        self._auto_range(seq, waves, s_ok)              # 12-07：每次擷取後自動 Auto scale（削頂／出畫面／太小的通道）
         self.log(f"✓ 第 {seq}{'' if n_tot <= 0 else f'/{n_tot}'} 次 {t_trig:%H:%M:%S}：存 {len(files)} 個檔 → {folder}"
                  + ("" if s_ok else "（輔未觸發）") + ("（未觸發 → 強制擷取）" if forced else "") + (f"；{dtx}" if dtx else ""))
         return {"forced": forced, "seq": seq, "N": n_tot, "time": t_trig.strftime("%H:%M:%S"), "folder": folder, "files": files,

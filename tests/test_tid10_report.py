@@ -112,7 +112,8 @@ class DefaultsPersistTest(unittest.TestCase):
 
 @unittest.skipUnless(HAVE_U2, "需要 Autotest_tool u2core（U2_TOOL_DIR）")
 class HoldVdivTest(unittest.TestCase):
-    """12-04「請照目前儀器 H/V 設定值去設到 UI 內」：強制擷取後還原讀回的 V/div，不 Auto scale"""
+    """12-04「請照目前儀器 H/V 設定值去設到 UI 內」：儀器上調好的 V/div 不被蓋掉。
+    12-07「auto scale 波形要自動化」起：每次擷取後自動 Auto scale 只動削頂／出畫面／太小的通道 → 畫面正常的通道維持讀回的設定"""
     def test_restore_instead_of_autoscale(self):
         from scope_wave_saver.capture import Capture
         from scope_wave_saver.lecroy import SimBus, SimScope
@@ -125,6 +126,7 @@ class HoldVdivTest(unittest.TestCase):
         for ln in list(links.values()) + [psu]:
             ln.start()
             assert ln.wait_up(timeout=10)
+        links["slave"].call(lambda d: (d.w("C1:VOLT_DIV 0.5V"), d.w("C1:OFFSET -1.5V")))   # ▶ 開始時讀回的就是儀器現況
         p = {"vin": "3.3", "pct": "100", "dwell": "0.02s"}
         cfg = dict(count=1, trig_timeout_s=0, base=tempfile.mkdtemp(), prefix="hv",
                    chans={"8208HD": [(8, "RSTn")], "6104B": [(1, "VIN")]},
@@ -142,8 +144,8 @@ class HoldVdivTest(unittest.TestCase):
         vd = links["slave"].call(lambda d: (d.vdiv.get(1), d.voff.get(1)))
         for ln in list(links.values()) + [psu]:
             ln.close()
-        self.assertTrue(any("還原 6104B V/div" in x for x in logs), "\n".join(logs[-6:]))
-        self.assertFalse(any(x.startswith("Auto scale（") for x in logs))
+        self.assertTrue(any("強制擷取" in x for x in logs), "\n".join(logs[-6:]))
+        self.assertFalse(any(x.startswith("Auto scale（") and "6104B C1" in x for x in logs), "\n".join(logs[-6:]))
         self.assertEqual(vd, (0.5, -1.5))
 
 
