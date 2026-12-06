@@ -9,6 +9,20 @@
 
 ## 更新紀錄
 
+## 0.043 CDM 測試（Linux／Win11）＋碟機資訊（2026-12-06 使用者：「多一個 CDM 選單測試（Linux/Windows）」「效能表單要有碟機資訊」）
+
+- ④ 測試主機 OS 列下面多一列「效能測試　**CDM 測試…**」，開 CrystalDiskMark 同條件的測試視窗：
+  - 設定：測試碟（④ 認碟清單）、設定組 Default（SEQ1M Q8T1／SEQ1M Q1T1／RND4K Q32T16／RND4K Q1T1）或 NVMe SSD（SEQ128K Q32T1 取代 SEQ1M Q1T1）、讀＋寫／只讀／只寫、測試大小、次數（取最好一次）、每次秒數、間隔。
+  - **Win11**：送 All in Test 同一個 w2agent `@cdm`（DiskSpd，CDM 本身也是 DiskSpd），逐項即時更新。
+  - **UI 都叫 CDM，實際執行的工具依測試主機 OS 不同**（2026-12-06 使用者確認後要求說明補充）：視窗標題、上方說明列、底下備註、CSV「測試主機」欄都會寫出這次實際用的工具。
+  - **Linux**：CrystalDiskMark 沒有 Linux 版，所以**不是跑 CDM 程式**，而是由 u2agent 直接呼叫 fio，一個測項的一次就是一條 `sudo -n fio … --output-format=json`（同 KDiskMark 做法）；fio 跑相同測項（O_DIRECT、libaio、限制在測試大小範圍、time_based、JSON 輸出），MB/s 以 10^6 計。寫入前 `lsblk` 檢查：有分割區或掛載點（系統碟）就不寫。
+  - ▶ All 跑全部、左邊測項鈕只跑那一項；執行中 All 變「■ 停止」。結果格：大字 MB/s，下面 IOPS／平均延遲。
+  - Linux 測試主機需要：裝 fio（`sudo apt install fio`／`dnf install fio`），u2agent 帳號 `sudo` 免密碼（`sudo -n`，要密碼會直接失敗並顯示在記錄框）。
+  - Win11（DiskSpd）與 Linux（fio）數字可以比，但工具、驅動、OS 不同，差幾 % 屬正常。
+- **碟機資訊**：視窗上方顯示測試碟的型號／序號／韌體／容量／Link（Gen）／PCIe BDF＋作業系統／主機名稱（④ 認碟結果）；沒認碟時提示先認碟，Win11 會用 `@CDM_RESULT` 的型號／序號／韌體補上。「存 CSV」（`CDM結果.csv`，存到擷取資料夾位置）與「複製文字」開頭都有碟機資訊與測試條件。
+- 寫入測試會跳確認（裸碟資料會被蓋掉）；擷取中不能開 CDM，CDM 跑的時候不能開始擷取。
+- 測試：新增 `tests/test_cdm.py`（10 項：參數檢查、fio／@cdm 指令、解析、系統碟保護、Linux／Win 流程、停止、CSV／文字）；`gui_smoke_simple.py` 新增 CDM 視窗（各控制項與碟機資訊有顯示、最下面一列不被記錄框蓋住、設定列沒被切、示範跑 All 填滿、CSV 有碟機資訊）。**未實機**。
+
 ## 0.042 實圖要開 P 一起抓（2026-12-05 使用者：「抓波形是以上 P 都要顯示一起抓」「我是說實圖波形要開 P 一起抓」）
 
 - **一連上（含重連）就把固定 P 開在兩台**（連線後背景設定新增一步「P 量測（實圖一起顯示）」）：不用等按 ▶／⚡，📷 存上下實圖、實機畫面、擷取存的實圖，示波器畫面下面都有 P 量測列（含統計）。

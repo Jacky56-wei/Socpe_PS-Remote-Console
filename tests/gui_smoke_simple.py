@@ -393,6 +393,58 @@ class SimpleGuiTest(unittest.TestCase):
         self.assertIn('VBS \'app.Measure.P6.ParamEngine = "DeltaTimeAtLevel"\'', sent["6104B"])
         self.assertIn("VBS 'app.Measure.ShowMeasure = True'", sent["6104B"])
 
+    def test_cdm_dialog(self):
+        """12-06「多一個 CDM 選單測試（Linux/Windows）」：④ CDM 測試… 鈕有顯示；視窗設定列、All、4 個測項鈕、
+        8 個結果格、記錄框都有高度；示範模式跑 All 填滿 8 格；擷取鈕在 CDM 跑時擋下"""
+        a = self.app
+        self.assertTrue(self._shown(a.btn_cdm))
+        a._nvme_last = ([{"dev": "/dev/nvme1n1", "model": "SSSTC CL5", "serial": "SN-123", "fw": "FW9", "capacity": "3.84 TB",
+                          "link": "32GT/s x4", "bdf": "0000:01:00.0"}], None, None)
+        a._cdm_open()
+        self._spin(0.6)
+        st = a._cdm
+        # 12-06「效能表單要有碟機資訊」：視窗上有型號／序號／韌體／容量／Link／BDF，CSV 也有
+        txt = [c.cget("text") for c in st["info"].winfo_children()]
+        for x in ("型號", "SSSTC CL5", "序號", "SN-123", "韌體", "FW9", "容量", "3.84 TB", "Link", "PCIe BDF", "0000:01:00.0"):
+            self.assertTrue(any(x in t for t in txt), (x, txt))
+        self.assertTrue(self._shown(st["info"]) and all(self._shown(c) for c in st["info"].winfo_children()))
+        self.assertIn("示範", st["v"]["os"].get())
+        notes = [c for c in a._cdm_win.winfo_children() if c.winfo_class() == "TLabel" and "實際工具" in str(c.cget("text"))]
+        self.assertTrue(notes and self._shown(notes[0]))                 # 12-06 說明補充：UI 叫 CDM，Linux 實跑 fio
+        self.assertIn("fio", notes[0].cget("text"))
+        self.assertEqual(st["v"]["dev"].get(), "/dev/nvme1n1")
+        for x in [st["all"], st["log"]] + st["btns"] + st["inputs"] + [c[2] for c in st["cells"].values()]:
+            self.assertTrue(self._shown(x), x)
+        self.assertEqual(len(st["btns"]), 4)
+        self.assertEqual(len(st["cells"]), 8)
+        a._cdm_win.update_idletasks()                                # 最下面一列（RND4K Q1T1）不被記錄框蓋住
+        last = st["btns"][-1]
+        self.assertLessEqual(last.winfo_rooty() + last.winfo_height(), st["log"].winfo_rooty())
+        for x in st["inputs"]:                                       # 設定列最右邊（間隔秒）沒被切掉
+            self.assertLessEqual(x.winfo_rootx() + x.winfo_width(), a._cdm_win.winfo_rootx() + a._cdm_win.winfo_width())
+        st["v"]["mode"].set("read")                                  # 只讀：不跳寫入確認
+        st["v"]["runs"].set("1")
+        st["v"]["interval"].set("0")
+        a._cdm_run(None)
+        self.assertTrue(st["run"])
+        a.v_status.set("")
+        a.start_arb_capture() if hasattr(a, "start_arb_capture") else None
+        self._spin(3.0)
+        self.assertFalse(st["run"])
+        got = {k: c[0].get() for k, c in st["cells"].items()}
+        self.assertTrue(all(got[(t, "read")] != "—" for t in ("SEQ1M Q8T1", "SEQ1M Q1T1", "RND4K Q32T16", "RND4K Q1T1")),
+                        got)
+        self.assertEqual(len(st["rows"]), 4)
+        self.assertIn("完成", st["msg"].get())
+        p = a._cdm_save()
+        body = open(p, encoding="utf-8-sig").read()
+        for x in ("型號,SSSTC CL5", "序號,SN-123", "韌體,FW9", "Link,", "PCIe BDF,0000:01:00.0", "RND4K Q1T1"):
+            self.assertIn(x, body)
+        a._cdm_open()                                                # 再按：同一個視窗
+        self.assertIs(a._cdm_win.winfo_exists(), 1)
+        a._cdm_close()
+        self.assertIsNone(a._cdm_win)
+
 
 if __name__ == "__main__":
     unittest.main()
