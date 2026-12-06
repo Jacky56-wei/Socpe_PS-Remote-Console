@@ -409,6 +409,9 @@ class SimpleGuiTest(unittest.TestCase):
             self.assertTrue(any(x in t for t in txt), (x, txt))
         self.assertTrue(self._shown(st["info"]) and all(self._shown(c) for c in st["info"].winfo_children()))
         self.assertIn("示範", st["v"]["os"].get())
+        notes = [c for c in a._cdm_win.winfo_children() if c.winfo_class() == "TLabel" and "實際工具" in str(c.cget("text"))]
+        self.assertTrue(notes and self._shown(notes[0]))                 # 12-06 說明補充：UI 叫 CDM，Linux 實跑 fio
+        self.assertIn("fio", notes[0].cget("text"))
         self.assertEqual(st["v"]["dev"].get(), "/dev/nvme1n1")
         for x in [st["all"], st["log"]] + st["btns"] + st["inputs"] + [c[2] for c in st["cells"].values()]:
             self.assertTrue(self._shown(x), x)

@@ -1535,11 +1535,14 @@ class WaveSaverUI(tk.Tk):
             ttk.Label(crow, text="效能測試", style="U.Muted.TLabel").pack(side="left")
             bcd = ttk.Button(crow, text="CDM 測試…", width=11, command=self._cdm_open)
             bcd.pack(side="left", padx=(6, 0))
-            ttk.Label(crow, text="CrystalDiskMark 同條件：Win11 → DiskSpd、Linux → fio（含碟機資訊）",
+            ttk.Label(crow, text="CrystalDiskMark 同條件：Win11 實跑 DiskSpd、Linux 實跑 fio（含碟機資訊）",
                       style="U.Muted.TLabel").pack(side="left", padx=(8, 0))
             self.btn_cdm = bcd
-            self.Tip(bcd, "CrystalDiskMark 同條件測試（SEQ1M Q8T1／SEQ1M Q1T1／RND4K Q32T16／RND4K Q1T1，讀＋寫）：\n"
-                          "Win11 → w2agent DiskSpd（跟 All in Test 同一個 @cdm）；Linux → fio 跑相同測項。\n"
+            self.Tip(bcd, "CrystalDiskMark 同條件測試（SEQ1M Q8T1／SEQ1M Q1T1／RND4K Q32T16／RND4K Q1T1，讀＋寫）。\n"
+                          "UI 都叫 CDM，實際執行的工具依測試主機 OS：\n"
+                          "・Win11 → w2agent 跑 DiskSpd（CrystalDiskMark 底層也是 DiskSpd，跟 All in Test 同一個 @cdm）\n"
+                          "・Linux → CDM 沒有 Linux 版，改由 u2agent 直接呼叫 fio，照 CDM 測項／條件跑（同 KDiskMark 做法）；\n"
+                          "  測試主機要裝 fio、sudo 免密碼。兩邊數字可比，但工具／驅動不同，差幾 % 屬正常。\n"
                           "寫入會蓋掉測試碟資料；擷取中不能開")
             self.Tip(bwu, "Win11 測試主機的 Windows Update（All in Test 同一個面板）：\n"
                           "① 開始轉送（測試主機不能上網時，經中控 PC 連 Microsoft 更新網域）→ ② 檢查更新 → ③ 安裝勾選的 → 需要時重新開機。\n"
@@ -1631,6 +1634,9 @@ class WaveSaverUI(tk.Tk):
         st["log"] = logbox
         ttk.Label(w, text="※ 寫入測試直接寫裸碟，會蓋掉資料（Linux 端有分割區／掛載點的碟不寫）。MB/s = 10^6 bytes/s，"
                           "每項取 N 次中最好的一次。", style="U.Muted.TLabel").pack(side="bottom", anchor="w", padx=10)
+        ttk.Label(w, text="※ UI 叫 CDM，實際工具依 OS：Win11 = DiskSpd（CDM 同引擎）；Linux = fio（CDM 沒有 Linux 版，照 CDM 測項／條件跑，"
+                          "需裝 fio、sudo 免密碼）。兩邊數字可比，差幾 % 屬正常。", style="U.Muted.TLabel").pack(
+            side="bottom", anchor="w", padx=10)
         # 12-06 使用者：「效能表單要有碟機資訊」→ 測試碟的型號／序號／韌體／容量／Link／BDF（④ 認碟結果）＋測試主機 OS
         info = tk.Frame(w, bg="#FFFFFF", highlightthickness=1, highlightbackground="#D0D7DE")
         info.pack(fill="x", padx=10, pady=(8, 0))
@@ -1663,12 +1669,14 @@ class WaveSaverUI(tk.Tk):
             os_ = "demo" if self.demo else osswitch.current_os(self.pclink)
         except Exception:  # noqa: BLE001
             os_ = ""
-        txt = {"windows": "測試主機：Win11（w2agent）→ DiskSpd，CrystalDiskMark 同條件（跟 All in Test 同一個 @cdm）",
-               "linux": "測試主機：Linux（u2agent）→ fio，CrystalDiskMark 同測項（O_DIRECT、libaio）",
+        txt = {"windows": "測試主機：Win11（w2agent）→ 實際執行 DiskSpd（CrystalDiskMark 底層同一個引擎；跟 All in Test 同一個 @cdm）",
+               "linux": "測試主機：Linux（u2agent）→ 實際執行 fio（CDM 沒有 Linux 版；照 CDM 測項／條件跑，O_DIRECT、libaio）",
                "demo": "示範模式：模擬結果（不碰測試主機）"}.get(os_, "⚠ 測試主機沒有連線（④ 等 w2agent／u2agent 連上）")
         try:
             st["v"]["os"].set(txt)
             st["os"] = os_
+            w.title({"windows": "CDM 測試（Win11 · DiskSpd）", "linux": "CDM 同條件測試（Linux · fio）"}.get(
+                os_, "CDM 測試（CrystalDiskMark 同條件 · 測試主機 Linux／Win11）"))
             devs = self._cdm_devs()
             st["inputs"][0].configure(values=devs)
             if devs and not st["v"]["dev"].get():
@@ -1808,7 +1816,8 @@ class WaveSaverUI(tk.Tk):
                               on_step=lambda t, m, k, n, r, b: ui(self._cdm_put, b, k, n), **o)
             except Exception as e:  # noqa: BLE001
                 err = f"{type(e).__name__}: {e}" if not isinstance(e, (CD.CdmError, NH.NvmeError)) else str(e)
-            osn = "示範" if demo else ("Win11（w2agent DiskSpd）" if getattr(host, "is_windows", False) else "Linux（fio）")
+            osn = "示範" if demo else ("Win11（w2agent，實際工具 DiskSpd）" if getattr(host, "is_windows", False)
+                                       else "Linux（u2agent，實際工具 fio；CDM 沒有 Linux 版）")
             meta = {"時間": t0.strftime("%Y-%m-%d %H:%M:%S"), "測試主機": osn, "測試碟": o["dev"],
                     "設定組": CD.PROFILE_ZH[o["profile"]], "讀寫": CD.MODES[o["mode"]], "測試大小": o["size"],
                     "次數": o["runs"], "每次秒數": o["dur"], "間隔秒": o["interval"]}
