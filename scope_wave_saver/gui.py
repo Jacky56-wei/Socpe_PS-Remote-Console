@@ -7,7 +7,8 @@
   ② N6705 ARB 設定：Test ID 3／5／10／11／12，或「自訂 ARB」（u2core.arbmodule.ArbPanel，N6705 前面板全部形狀）
   ③ 觸發＋擷取：主觸發通道／準位／斜率、時基、次數、存檔位置
   ④ 自動認碟：測試主機 agent（Windows w2agent／Linux u2agent，u2core.pclink 開程式自動連線）NVMe rescan；
-     測試主機 OS 切換（Linux／Win11 雙系統，u2core.osswitch：下次開機、設為預設、切換並重開）
+     測試主機 OS 切換（Linux／Win11 雙系統，u2core.osswitch：下次開機、設為預設、切換並重開）；
+     CDM 測試…（CrystalDiskMark 同條件：Win11 → w2agent @cdm DiskSpd、Linux → fio；cdm.py）
      （手動 ↻、上電／ARB 後自動 rescan 判定）
   右欄：兩台實機畫面（SCREEN_DUMP 上下接合）、Rail 時序整理、NVMe 認碟表（擷取結果卡 12-02 拿掉）
 拿掉：DUT 規格／設計表判比、通道＋bus name 表、P1–P24 設定表（12-05 起改固定 P：CH1–CH11 Mean、CH9／CH10 Rise、Δt VIN→VBUS）、上電時序、突波雜訊、合一張、讀回／寫入儀器設定。
@@ -1528,6 +1529,18 @@ class WaveSaverUI(tk.Tk):
             bwu = ttk.Button(self.os_row.btn_col, text="Windows 更新…", width=14, command=self._win_update_open)
             bwu.pack(side="left", padx=(6, 0))
             self.btn_winupd = bwu
+            # 12-06 使用者：「多一個 CDM 選單測試（Linux/Windows）」
+            crow = ttk.Frame(box)                          # 自己一列（不加寬 ④ 卡，右邊波形／設計圖不被擠窄）
+            crow.pack(fill="x", pady=(4, 0))
+            ttk.Label(crow, text="效能測試", style="U.Muted.TLabel").pack(side="left")
+            bcd = ttk.Button(crow, text="CDM 測試…", width=11, command=self._cdm_open)
+            bcd.pack(side="left", padx=(6, 0))
+            ttk.Label(crow, text="CrystalDiskMark 同條件：Win11 → DiskSpd、Linux → fio（含碟機資訊）",
+                      style="U.Muted.TLabel").pack(side="left", padx=(8, 0))
+            self.btn_cdm = bcd
+            self.Tip(bcd, "CrystalDiskMark 同條件測試（SEQ1M Q8T1／SEQ1M Q1T1／RND4K Q32T16／RND4K Q1T1，讀＋寫）：\n"
+                          "Win11 → w2agent DiskSpd（跟 All in Test 同一個 @cdm）；Linux → fio 跑相同測項。\n"
+                          "寫入會蓋掉測試碟資料；擷取中不能開")
             self.Tip(bwu, "Win11 測試主機的 Windows Update（All in Test 同一個面板）：\n"
                           "① 開始轉送（測試主機不能上網時，經中控 PC 連 Microsoft 更新網域）→ ② 檢查更新 → ③ 安裝勾選的 → 需要時重新開機。\n"
                           "只給 Win11（w2agent，乙太網連線）；擷取中不能開")
@@ -1552,6 +1565,309 @@ class WaveSaverUI(tk.Tk):
             pass
         except Exception:  # noqa: BLE001
             self.after(1500, self._os_btn_tick)
+
+    # ---------------------------------------------------------------- CDM 測試（12-06）
+    def _cdm_devs(self):
+        rows = (getattr(self, "_nvme_last", None) or ([], None, None))[0] or []
+        return [str(r.get("dev")) for r in rows if str(r.get("dev") or "").startswith("/dev/nvme")]
+
+    def _cdm_open(self):
+        """CDM 測試視窗：設定（測試碟／設定組／讀寫／大小／次數／秒數／間隔）＋ All／單項按鈕 ＋ 讀寫結果格子 ＋ 記錄"""
+        from . import cdm as CD
+        w = getattr(self, "_cdm_win", None)
+        if w is not None:
+            try:
+                w.deiconify()
+                w.lift()
+                return
+            except tk.TclError:
+                self._cdm_win = None
+        if self.cap is not None and self.cap.running:
+            self.v_status.set("✗ 擷取中不能跑 CDM")
+            return
+        w = tk.Toplevel(self)
+        w.title("CDM 測試（CrystalDiskMark 同條件 · 測試主機 Linux／Win11）")
+        w.geometry("1000x720")
+        w.minsize(940, 660)
+        self._cdm_win = w
+        st = self._cdm = {"run": False, "stop": None, "rows": [], "cells": {}, "btns": []}
+        v = {k: tk.StringVar(w, value=CD.DEFAULTS.get(k, "")) for k in CD.DEFAULTS}
+        devs = self._cdm_devs()
+        v["dev"] = tk.StringVar(w, value=devs[0] if devs else "")
+        v["os"] = tk.StringVar(w, value="")
+        st["v"] = v
+        top = ttk.Frame(w, padding=(10, 8, 10, 0))
+        top.pack(fill="x")
+        ttk.Label(top, textvariable=v["os"], style="U.Muted.TLabel").pack(anchor="w")
+        cfg = ttk.Frame(top)
+        cfg.pack(fill="x", pady=(4, 0))
+        prof_lbl = {CD.PROFILE_ZH[k]: k for k in CD.PROFILES}
+        mode_lbl = {CD.MODES[k]: k for k in CD.MODES}
+        vp = tk.StringVar(w, value=CD.PROFILE_ZH[v["profile"].get()])
+        vm = tk.StringVar(w, value=CD.MODES[v["mode"].get()])
+        fields = [("測試碟", ttk.Combobox(cfg, textvariable=v["dev"], values=devs, width=14)),
+                  ("設定組", ttk.Combobox(cfg, textvariable=vp, values=list(prof_lbl), width=9, state="readonly")),
+                  ("讀寫", ttk.Combobox(cfg, textvariable=vm, values=list(mode_lbl), width=6, state="readonly")),
+                  ("測試大小", ttk.Combobox(cfg, textvariable=v["size"], values=CD.SIZES, width=6, state="readonly")),
+                  ("次數", ttk.Spinbox(cfg, textvariable=v["runs"], from_=1, to=9, width=3)),
+                  ("每次秒數", ttk.Spinbox(cfg, textvariable=v["dur"], from_=1, to=60, width=3)),
+                  ("間隔秒", ttk.Spinbox(cfg, textvariable=v["interval"], from_=0, to=60, width=3))]
+        for i, (t, wd) in enumerate(fields):
+            ttk.Label(cfg, text=t).grid(row=0, column=2 * i, sticky="w", padx=(0 if i == 0 else 10, 3))
+            wd.grid(row=0, column=2 * i + 1, sticky="w")
+        st["inputs"] = [wd for _t, wd in fields]
+        vp.trace_add("write", lambda *_: (v["profile"].set(prof_lbl.get(vp.get(), "default")), self._cdm_grid()))
+        vm.trace_add("write", lambda *_: v["mode"].set(mode_lbl.get(vm.get(), "both")))
+        bar = ttk.Frame(w, padding=(10, 6, 10, 0))
+        bar.pack(fill="x")
+        st["all"] = ttk.Button(bar, text="▶ All", width=10, style="Start.TButton", command=lambda: self._cdm_run(None))
+        st["all"].pack(side="left")
+        ttk.Button(bar, text="存 CSV", width=8, command=self._cdm_save).pack(side="left", padx=(8, 0))
+        ttk.Button(bar, text="複製文字", width=8, command=self._cdm_copy).pack(side="left", padx=(6, 0))
+        st["msg"] = tk.StringVar(w, value="")
+        ttk.Label(bar, textvariable=st["msg"]).pack(side="left", padx=(12, 0))
+        logbox = tk.Text(w, height=5, wrap="word", font=("Consolas", 9))
+        logbox.pack(side="bottom", fill="x", padx=10, pady=(4, 8))        # 記錄先排最下面（不被 expand 的格子擠成 0 高）
+        st["log"] = logbox
+        ttk.Label(w, text="※ 寫入測試直接寫裸碟，會蓋掉資料（Linux 端有分割區／掛載點的碟不寫）。MB/s = 10^6 bytes/s，"
+                          "每項取 N 次中最好的一次。", style="U.Muted.TLabel").pack(side="bottom", anchor="w", padx=10)
+        # 12-06 使用者：「效能表單要有碟機資訊」→ 測試碟的型號／序號／韌體／容量／Link／BDF（④ 認碟結果）＋測試主機 OS
+        info = tk.Frame(w, bg="#FFFFFF", highlightthickness=1, highlightbackground="#D0D7DE")
+        info.pack(fill="x", padx=10, pady=(8, 0))
+        tk.Label(info, text="碟機資訊", font=(self.fam, 10, "bold"), fg="#0077B3", bg="#FFFFFF").pack(anchor="w", padx=8)
+        st["info"] = tk.Frame(info, bg="#FFFFFF")
+        st["info"].pack(fill="x", padx=8, pady=(0, 4))
+        st["info_key"] = None
+        v["dev"].trace_add("write", lambda *_: self._cdm_info())
+        st["grid"] = ttk.Frame(w, padding=(10, 8, 10, 0))
+        st["grid"].pack(fill="both", expand=True)
+        self._cdm_grid()
+        self._cdm_info()
+
+        def close():
+            if st["stop"] is not None:
+                st["stop"].set()
+            self._cdm_win = None
+            w.destroy()
+        w.protocol("WM_DELETE_WINDOW", close)
+        self._cdm_close = close
+        self._cdm_os_tick()
+
+    def _cdm_os_tick(self):
+        """視窗上方：目前測試主機 OS 與走哪個工具；測試碟清單跟著 ④ 認碟更新；按鈕可不可按"""
+        st, w = getattr(self, "_cdm", None), getattr(self, "_cdm_win", None)
+        if st is None or w is None:
+            return
+        try:
+            from u2core import osswitch
+            os_ = "demo" if self.demo else osswitch.current_os(self.pclink)
+        except Exception:  # noqa: BLE001
+            os_ = ""
+        txt = {"windows": "測試主機：Win11（w2agent）→ DiskSpd，CrystalDiskMark 同條件（跟 All in Test 同一個 @cdm）",
+               "linux": "測試主機：Linux（u2agent）→ fio，CrystalDiskMark 同測項（O_DIRECT、libaio）",
+               "demo": "示範模式：模擬結果（不碰測試主機）"}.get(os_, "⚠ 測試主機沒有連線（④ 等 w2agent／u2agent 連上）")
+        try:
+            st["v"]["os"].set(txt)
+            st["os"] = os_
+            devs = self._cdm_devs()
+            st["inputs"][0].configure(values=devs)
+            if devs and not st["v"]["dev"].get():
+                st["v"]["dev"].set(devs[0])
+            self._cdm_info()
+            ok = os_ in ("windows", "linux", "demo") and not (self.cap is not None and self.cap.running)
+            if not st["run"]:
+                for b in [st["all"]] + st["btns"]:
+                    b.state(["!disabled"] if ok else ["disabled"])
+            self.after(1500, self._cdm_os_tick)
+        except tk.TclError:
+            pass
+
+    def _cdm_drive(self, dev):
+        """④ 認碟結果裡這顆碟的資訊 → [(欄名, 值)]（加測試主機 OS）"""
+        from . import nvmehost as NH
+        rows = (getattr(self, "_nvme_last", None) or ([], None, None))[0] or []
+        d = next((r for r in rows if isinstance(r, dict) and str(r.get("dev") or "") == dev), None)
+        kv = [x for x in (NH.info_rows([d], None) or [[]])[0] if x[0] != "裝置"] if d else []
+        osr = dict(NH.os_rows(getattr(self, "_host_os", None)) or [])
+        for k in ("作業系統", "主機名稱"):
+            if osr.get(k):
+                kv.append((k, osr[k]))
+        return kv
+
+    def _cdm_info(self):
+        st = getattr(self, "_cdm", None)
+        if st is None:
+            return
+        dev = st["v"]["dev"].get().strip()
+        kv = self._cdm_drive(dev)
+        key = (dev, tuple(kv))
+        if key == st.get("info_key"):
+            return
+        st["info_key"] = key
+        f = st["info"]
+        for c in f.winfo_children():
+            c.destroy()
+        if not any(k == "型號" for k, _v in kv):
+            tk.Label(f, text=f"{dev or '（沒選測試碟）'}：沒有碟機資訊 — 先在 ④ 按「認碟」", font=(self.fam, 9), fg="#9A6700",
+                     bg="#FFFFFF").grid(row=0, column=0, sticky="w")
+        for i, (k, val) in enumerate(kv):
+            r, c = divmod(i, 3)
+            tk.Label(f, text=k, font=(self.fam, 9), fg="#57606A", bg="#FFFFFF").grid(row=1 + r, column=2 * c, sticky="w",
+                                                                                      padx=(0 if c == 0 else 14, 6))
+            tk.Label(f, text=val, font=("Consolas", 10), fg="#24292f", bg="#FFFFFF").grid(row=1 + r, column=2 * c + 1,
+                                                                                          sticky="w")
+
+    def _cdm_grid(self):
+        """結果格子：一列一個測項（按鈕＝只跑這項）＋ 讀／寫各一格（大數字 MB/s，下面 IOPS／延遲）"""
+        from . import cdm as CD
+        st = self._cdm
+        g = st["grid"]
+        for c in g.winfo_children():
+            c.destroy()
+        st["cells"], st["btns"] = {}, []
+        big = (self.fam, 16, "bold")
+        for j, t in enumerate(("讀 Read (MB/s)", "寫 Write (MB/s)")):
+            ttk.Label(g, text=t, font=(self.fam, 10, "bold")).grid(row=0, column=1 + j, sticky="e", padx=12)
+        for i, (name, *_x) in enumerate(CD.PROFILES[st["v"]["profile"].get()]):
+            b = ttk.Button(g, text=name, width=15, command=lambda i=i: self._cdm_run([i]))
+            b.grid(row=1 + i, column=0, sticky="nsw", pady=3)
+            st["btns"].append(b)
+            for j, m in enumerate(("read", "write")):
+                cell = tk.Frame(g, bg="#F3F8FC", highlightthickness=1, highlightbackground="#9EC5E8")
+                cell.grid(row=1 + i, column=1 + j, sticky="nsew", padx=12, pady=3)
+                vb, vs = tk.StringVar(g, value="—"), tk.StringVar(g, value="")
+                tk.Label(cell, textvariable=vb, font=big, fg="#0B5394", bg="#F3F8FC", anchor="e").pack(fill="x", padx=8)
+                tk.Label(cell, textvariable=vs, font=(self.fam, 8), fg="#57606A", bg="#F3F8FC", anchor="e").pack(
+                    fill="x", padx=8)
+                st["cells"][(name, m)] = (vb, vs, cell)
+        g.columnconfigure(1, weight=1)
+        g.columnconfigure(2, weight=1)
+
+    def _cdm_put(self, best, k=None, n=None):
+        from . import cdm as CD
+        c = self._cdm["cells"].get((best["test"], best["mode"]))
+        if c is None:
+            return
+        c[0].set(CD.fmt(best["mbps"]))
+        c[1].set(f"{CD.fmt(best['iops'], 'IOPS')} IOPS · {CD.fmt(best['lat_us'])} µs" + (f"　（{k}/{n}）" if k else ""))
+
+    def _cdm_say(self, t):
+        st = getattr(self, "_cdm", None)
+        try:
+            st["log"].insert("end", f"{time.strftime('%H:%M:%S')}  {t}\n")
+            st["log"].see("end")
+        except (tk.TclError, TypeError):
+            pass
+        self.log(f"CDM：{t}")
+
+    def _cdm_run(self, tests):
+        """▶ All（tests=None）或單一測項；再按一次 = 停止"""
+        from . import cdm as CD
+        from . import nvmehost as NH
+        st = self._cdm
+        if st["run"]:
+            st["stop"].set()
+            st["msg"].set("停止中…（等這一項跑完）")
+            return
+        v = st["v"]
+        o = dict(dev=v["dev"].get().strip(), profile=v["profile"].get(), mode=v["mode"].get(), size=v["size"].get(),
+                 runs=v["runs"].get(), dur=v["dur"].get(), interval=v["interval"].get())
+        try:
+            CD.check_opts(**o)
+        except CD.CdmError as e:
+            st["msg"].set(f"✗ {e}")
+            return
+        if o["mode"] != "read":
+            from tkinter import messagebox
+            if not messagebox.askyesno("CDM 寫入測試", f"寫入測試會直接寫 {o['dev']}（裸碟），碟上的資料會被蓋掉。\n確定要跑？",
+                                       parent=self._cdm_win):
+                return
+        if tests is None:
+            for vb, vs, _c in st["cells"].values():
+                vb.set("—")
+                vs.set("")
+        st.update(run=True, stop=threading.Event(), rows=[], meta=None)
+        st["all"].configure(text="■ 停止")
+        for b in st["btns"]:
+            b.state(["disabled"])
+        for wd in st["inputs"]:
+            wd.state(["disabled"])
+        st["msg"].set("執行中…")
+        L, demo, stop = self.pclink, self.demo, st["stop"]
+        t0 = _dt.datetime.now()
+        drive = self._cdm_drive(o["dev"])
+
+        def ui(fn, *a):                                   # 背景 → 主執行緒（走 q_ui，不在背景呼叫 Tk）
+            self.q_ui.put(("call", lambda: fn(*a)))
+
+        def job():
+            err, rows, host, got = None, [], None, {}
+            try:
+                host = NH.SimHost() if demo else NH.agent_host(L)
+                rows = CD.run(host, tests=tests, stop=stop, log=lambda t: ui(self._cdm_say, t), info=got,
+                              on_step=lambda t, m, k, n, r, b: ui(self._cdm_put, b, k, n), **o)
+            except Exception as e:  # noqa: BLE001
+                err = f"{type(e).__name__}: {e}" if not isinstance(e, (CD.CdmError, NH.NvmeError)) else str(e)
+            osn = "示範" if demo else ("Win11（w2agent DiskSpd）" if getattr(host, "is_windows", False) else "Linux（fio）")
+            meta = {"時間": t0.strftime("%Y-%m-%d %H:%M:%S"), "測試主機": osn, "測試碟": o["dev"],
+                    "設定組": CD.PROFILE_ZH[o["profile"]], "讀寫": CD.MODES[o["mode"]], "測試大小": o["size"],
+                    "次數": o["runs"], "每次秒數": o["dur"], "間隔秒": o["interval"]}
+            meta.update({k: v_ for k, v_ in drive})          # 碟機資訊（型號／序號／韌體／容量／Link／BDF／OS）
+            for k, v_ in got.items():                          # ④ 沒認碟時用 w2agent @CDM_RESULT 的型號／序號／韌體
+                meta.setdefault(k, v_)
+            ui(self._cdm_done, rows, meta, err, stop.is_set())
+        threading.Thread(target=job, daemon=True).start()
+
+    def _cdm_done(self, rows, meta, err, stopped):
+        from . import cdm as CD
+        st = getattr(self, "_cdm", None)
+        if st is None:
+            return
+        st.update(run=False, stop=None)
+        try:
+            st["all"].configure(text="▶ All")
+            for wd in st["inputs"]:
+                wd.state(["!disabled"])
+            for b in st["btns"]:
+                b.state(["!disabled"])
+        except tk.TclError:
+            return
+        if rows:
+            done = {(r["test"], r["mode"]) for r in rows}
+            st["rows"] = [r for r in st["rows"] if (r["test"], r["mode"]) not in done] + rows
+            st["meta"] = meta
+            for r in rows:
+                self._cdm_put(r)
+        if err:
+            st["msg"].set(f"✗ {err}")
+            self._cdm_say(f"✗ {err}")
+        else:
+            st["msg"].set(("■ 已停止" if stopped else "✓ 完成") + f"（{len(rows)} 項）")
+            self._cdm_say(("■ 已停止 " if stopped else "✓ 完成 ") + "；".join(
+                f"{r['test']} {'讀' if r['mode'] == 'read' else '寫'} {CD.fmt(r['mbps'])} MB/s" for r in rows))
+
+    def _cdm_save(self):
+        from . import cdm as CD
+        st = self._cdm
+        if not st.get("rows"):
+            st["msg"].set("還沒有結果可存")
+            return
+        d = self.save_dir()
+        os.makedirs(d, exist_ok=True)
+        p = CD.save_csv(os.path.join(d, "CDM結果.csv"), st["rows"], st.get("meta") or {})
+        st["msg"].set(f"✓ 已存 {p}")
+        self._cdm_say(f"存 CSV → {p}")
+        return p
+
+    def _cdm_copy(self):
+        from . import cdm as CD
+        st = self._cdm
+        if not st.get("rows"):
+            st["msg"].set("還沒有結果可複製")
+            return
+        self.clipboard_clear()
+        self.clipboard_append(CD.text(st["rows"], st.get("meta") or {}))
+        st["msg"].set("✓ 已複製到剪貼簿")
 
     def _win_update_open(self):
         """Windows 更新視窗：All in Test 的 lrc_win/win_update_ui.WinUpdatePanel，接到同一條 pclink（win11host.WinLink）"""
@@ -2455,6 +2771,9 @@ class WaveSaverUI(tk.Tk):
             return
         if self._os_switching():
             self.v_status.set("✗ 測試主機正在切換 OS／重開，等它回來再開始")
+            return
+        if (getattr(self, "_cdm", None) or {}).get("run"):
+            self.v_status.set("✗ CDM 測試還在跑，先停止或等它跑完")
             return
         self._read_back_now()
         self.autosave()
