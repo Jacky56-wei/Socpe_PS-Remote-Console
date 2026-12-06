@@ -55,7 +55,7 @@ def settings_path():
 GATE_FAIL = ("記 FAIL、繼續下一個", "停止（留現場）")     # 認碟關卡逾時（12-04 使用者：ramp 超出一定值就會認不到 NVMe）
 SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
-             "arb_loops", "arb_end", "arb_force", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each",
+             "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each",
              "nvme_auto", "nvme_settle", "nvme_timeout", "nvme_retries", "nvme_expect", "nvme_stop_drop", "nvme_remove",
              "shot_every", "live", "ref", "ps_volt", "ps_curr")
 
@@ -279,7 +279,7 @@ class WaveSaverUI(tk.Tk):
         self.btn_scale.pack(side="right", padx=(0, 12))
         Tip(self.btn_scale, lambda: SF.describe(self) + "\n選「自動」= 依螢幕實際像素縮放（1920×1080 = 100 %）；改了重新開啟後生效")
         Tip(self.btn_arb, "輔 arm → 主 arm → N6705 下載 ② 的 ARB → OUTP ON → *TRG → 等主觸發 → 讀 / 存；"
-                          "Test ID 逐 case 一次 ARB、自訂 ARB 每次擷取跑一次。沒觸發 → 強制擷取存波形＋Auto scale（② 可關）")
+                          "Test ID 逐 case 一次 ARB、自訂 ARB 每次擷取跑一次。沒觸發 → 強制擷取存波形；每次擷取後自動 Auto scale")
         Tip(self.btn_go, "不動 N6705，兩台 arm 後等 DUT 上／下電觸發；次數在 ③")
         Tip(self.btn_html, "每次擷取結束會自動在 run 資料夾產生「報告.html」（單一檔、圖內嵌）；"
                            "這顆重產最近一次的報告並用瀏覽器打開")
@@ -618,10 +618,15 @@ class WaveSaverUI(tk.Tk):
         ttk.Label(r, text="　結束 / 停止 →").pack(side="left")
         ttk.Combobox(r, textvariable=self._sv("arb_end", "輸出 OFF"), values=["輸出 OFF", "維持最後電壓"], state="readonly",
                      width=11).pack(side="left", padx=4)
-        cbf = ttk.Checkbutton(r, text="沒觸發也存波形＋Auto scale", variable=self._bv("arb_force", True))
-        cbf.pack(side="left", padx=(12, 0))
-        self.Tip(cbf, "ARB 跑完主沒觸發 → 主送 FRTR 強制擷取（輔沒跟也送），一樣存波形；存完兩台 Auto scale"
-                      "（VIN 範圍 = 這組 ARB 最高電壓）。取消勾選 = 只記「未觸發」、不存波形")
+        # 12-07 使用者：「再確定 auto scale 波形要自動化」→ 勾選框拿掉：沒觸發一律強制擷取存波形；
+        # 每次擷取後自動 Auto scale（削頂／出畫面／太小的通道），不用勾
+        lba = ttk.Label(r, text="Auto scale：自動（每次擷取後）", style="U.Muted.TLabel")
+        lba.pack(side="left", padx=(12, 0))
+        self.Tip(lba, "不用勾選，全自動：\n"
+                      "・ARB 跑完主沒觸發 → 主送 FRTR 強制擷取（輔沒跟也送），一樣存波形。\n"
+                      "・每次擷取後檢查兩台每個通道：削頂／出畫面／太小（< 2.5 格）→ 自動重設 V/div＋Offset"
+                      "（波形佔 6/8 格置中；VIN／VBUS 預期 = 這組 ARB 最高電壓），下一次擷取起生效。\n"
+                      "・畫面正常的通道不動（儀器上人工調好的不會被蓋掉）；這段時間沒上電的通道不判太小。")
         self.v["arb_loops"].trace_add("write", lambda *_: self._arb_changed())
         self.v_arb_sum = tk.StringVar(self, value="")
         ttk.Label(f, textvariable=self.v_arb_sum, font=(self.fam, 10, "bold"), foreground="#0958d9").pack(anchor="w", pady=(4, 0))
@@ -2727,7 +2732,7 @@ class WaveSaverUI(tk.Tk):
         except ValueError:
             tlv = self._trig_vnom(TRIG_NAME) * 0.5
         trig = {"src": self.v["trig_src"].get().split()[0], "level": tlv, "slope": self.v["trig_slope"].get()}
-        force = bool(self.v["arb_force"].get())
+        force = True                                   # 12-07：沒觸發一律強制擷取存波形（勾選框拿掉）
         return dict(count=n, trig_timeout_s=to, base=base, prefix=self.v["prefix"].get().strip(),
                     chans={m: [(i + 1, NAMES[m][i]) for i in range(NCH[m])] for m in NCH},
                     fmt={"png": True, "trc": self.v["fmt_trc"].get(), "csv": self.v["fmt_csv"].get(), "npz": self.v["fmt_npz"].get()},
@@ -2959,8 +2964,9 @@ class WaveSaverUI(tk.Tk):
                 self.scope_vhold[d["model"]] = [dict(r) for r in d["rows"] if r.get("vdiv")]
                 self._vhold_time = time.strftime("%Y-%m-%d %H:%M:%S")
                 self.autosave()
-            self.log(f"[{d['model']}] 強制擷取後 Auto scale 讀回：" + "、".join(
-                f"C{r['ch']} {r['vdiv']:g}/div" for r in d.get("rows") or [] if r.get("vdiv") is not None))
+            self.log(f"[{d['model']}] Auto scale 讀回：" + "、".join(
+                f"C{r['ch']} {r['vdiv']:g}/div" for r in d.get("rows") or []
+                if r.get("vdiv") is not None and (not d.get("auto") or r["ch"] in d["auto"])))
         elif kind == "nvme_drop":
             self._drop_seq = "開始前" if d.get("pre") else d["seq"]
             if d.get("pre"):
