@@ -72,7 +72,7 @@ def win_cmd(dev, profile="default", size="1G", runs=5, dur=5, interval=5, mode="
 
 
 def parse_line(line):
-    """w2agent 串流一行 → ("step", {...}) / ("result", {...}) / ("err", 文字) / None
+    """w2agent 串流一行 → ("step", {...}) / ("result", {...}) / ("diag", {...}) / ("err", 文字) / None
     @CDM_STEP <測項_底線> <read|write> <k>/<n> <MB/s> <IOPS> <延遲 µs>"""
     s = str(line or "").strip()
     if s.startswith("@CDM_STEP "):
@@ -87,6 +87,11 @@ def parse_line(line):
     if s.startswith("@CDM_RESULT "):
         try:
             return "result", json.loads(s[len("@CDM_RESULT "):])
+        except ValueError:
+            return None
+    if s.startswith("@CDM_DIAG "):                      # 12-07 w2agent 2.3 背後診斷（舊版 w2agent 沒有這行）
+        try:
+            return "diag", json.loads(s[len("@CDM_DIAG "):])
         except ValueError:
             return None
     if s.startswith("@ERR "):
@@ -189,7 +194,7 @@ def _run_win(host, dev, profile, mode, size, runs, dur, interval, tests, on_step
     import threading
     cmd = win_cmd(dev, profile, size, runs, dur, interval, mode, tests)
     say(f"CDM（Win11 · w2agent DiskSpd）：{cmd}")
-    best, res, errs, buf = {}, {}, [], [""]
+    best, res, errs, buf, diag = {}, {}, [], [""], {}
 
     def on_text(t):
         buf[0] += t
@@ -208,6 +213,9 @@ def _run_win(host, dev, profile, mode, size, runs, dur, interval, tests, on_step
                     on_step(v["test"], v["mode"], v["k"], v["n"], v, best[key])
             elif kind == "result":
                 res.update(v)
+            elif kind == "diag":                           # 12-07 使用者：「背後診斷就好」→ 記錄框一行＋CSV／複製文字一列
+                diag.update(v)
+                say(("🔎 背後診斷：" if v.get("verdict") == "ok" else "⚠ 背後診斷：") + str(v.get("text", "")))
             else:
                 errs.append(v)
     ev = stop if stop is not None else threading.Event()
@@ -228,6 +236,9 @@ def _run_win(host, dev, profile, mode, size, runs, dur, interval, tests, on_step
         raise CdmError("；".join(errs)[:300])
     if info is not None:
         info.update({k: str(res[x]) for k, x in (("型號", "model"), ("序號", "serial"), ("韌體", "fw")) if res.get(x)})
+        dg = diag or res.get("diag") or {}
+        if dg.get("text"):
+            info["背後診斷"] = str(dg["text"])
     rows = res.get("results") or list(best.values())
     if not rows and not (stop is not None and stop.is_set()):
         raise CdmError(f"沒有 CDM 結果（rc={rc}）")
