@@ -9,6 +9,22 @@
 
 ## 更新紀錄
 
+## 0.049 CDM：讀取前先寫滿測試範圍（2026-12-07 使用者：「CDM 在 Linux／Win11 分數會一樣？」「發現 Win11 只有一半分數」）
+
+- 實機（中控記錄 09:33–09:39，同一顆碟、1G、1 次 × 5 s）：
+
+  | 測項 | Win11（DiskSpd） | Linux（fio） |
+  |---|---|---|
+  | SEQ1M Q8T1 讀／寫 | 3,932～6,120／2,731 MB/s | 14,920／2,741 MB/s |
+  | SEQ1M Q1T1 讀／寫 | 5,913／2,725 | 5,861／2,739 |
+  | RND4K Q32T16 讀／寫 | **79**／360 | 6,273／2,741 |
+  | RND4K Q1T1 讀／寫 | 80／347 | 83／319 |
+
+- 寫入兩邊一致，差在讀取：Linux SEQ1M Q8T1 讀 14.9 GB/s 已超過 Gen5 x4 實際上限 → 讀的是**沒寫過的 LBA**（控制器不讀 NAND、直接回 0），數字灌水，而且跟 OS／工具行為有關，兩邊沒得比。
+- 修正：照 CrystalDiskMark「先建測試檔（寫入資料）再量讀取」——讀＋寫模式在量測前先把前「測試大小」循序寫滿一次（結果不記）：Linux 用 fio `--rw=write`（不 time_based，剛好寫一遍）；Win11 借 w2agent `@cdm --mode write --tests 0` 寫 SEQ1M Q8T1（秒數依大小估，1G = 4 s）。只讀模式不寫（碟上可能有資料）。
+- ⚠ Win11 的 RND4K Q32T16 讀（79 MB/s）跟 Q1T1（80 MB/s）幾乎一樣、SEQ1M Q8T1 比 Q1T1 還低：像是佇列深度／執行緒沒有並行起來，不是「沒寫過」能解釋。w2agent 的 DiskSpd 參數本身有帶 `-o`／`-t`（All in Test 的 `w2agent/perftools.py`），要在 Win11 上直接開一次 CrystalDiskMark 同一顆碟比對，才能確定是 w2agent 還是 Win11 本身（省電模式、驅動）的問題。
+- 測試：`tests/test_cdm.py` 加先寫滿（Linux／Win11 指令、只讀不寫、大小換算）。**未實機**。
+
 ## 0.048 Auto scale 不再打亂分層（label 疊在一起）（2026-12-07 使用者：「label 錯位了」）
 
 - 實機（09:25 實圖）：主 8208HD 的 NFCORE／PHYIO、DDRVPP／GPIO、NFIO／DDRIO 波形與 label 疊在一起；輔 VBUS／BUSPG／IBUS 也疊。
