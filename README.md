@@ -9,6 +9,16 @@
 
 ## 更新紀錄
 
+## 0.062 CDM 顯示 w2agent 背後診斷（2026-12-07 使用者：「CDM Linux／Win11 有落差」「Agent 不能看出問題嗎」「背後診斷就好」）
+
+- All in Test w2agent 2.3（Autotest_tool 0.305）每次 `@cdm` 跑完自動診斷：環境（I/O 優先順序、電源計畫、ASPM、link、驅動）、
+  佇列有沒有並行（RND4K Q32T16 ÷ Q1T1 讀 < 4 倍算沒並行），疑似才用 w2agent 子行程／WMI 獨立行程各重跑 3 s 比對，
+  給結論：w2agent 的問題／Win11 本身（列出可疑設定）／當時暫時現象／正常。
+- 這裡（Win11 測試主機）：CDM 視窗記錄框多一行「🔎／⚠ 背後診斷：…」，存 CSV／複製文字開頭多一列「背後診斷」。不加按鈕。
+  舊版 w2agent 沒有這行 → 照常。Linux（fio）不做這個診斷。
+- 要 Win11 升到 2.3：中控 PC 的 Autotest_tool pull 到含 0.305 的 main，連上 Win11 時自動升級。
+- 測試：`tests/test_cdm.py` 加 `test_win_background_diag`。
+
 ## 0.061 型號／容量／PCBA 版本／測試人員輸入（同 All in Test）帶入報告；沒進溫箱一律標 25 °C 室溫（2026-12-07 使用者）
 
 使用者：「Dual scope 多一個案子 容量 版本輸入（跟 All in Test 一樣）爾後帶入報告內，還有沒有進溫箱的一律標 25 度室溫」

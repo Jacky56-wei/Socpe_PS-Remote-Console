@@ -83,6 +83,8 @@ class FakeWin:
                 for m in ("read", "write"):
                     on_text(f"@CDM_STEP {t.replace(' ', '_')} {m} 1/1 1000.00 900.0 30.0\n")
                     rows.append({"test": t, "mode": m, "mbps": 1000.0, "iops": 900.0, "lat_us": 30.0})
+            if getattr(self, "diag", None):                                   # w2agent 2.3 背後診斷
+                on_text("@CDM_DIAG " + json.dumps(self.diag, ensure_ascii=False) + "\n")
             on_text("@CDM_RESULT " + json.dumps({"results": rows, "model": "SSSTC TEST", "serial": "SN1", "fw": "F1"}))
             return 0
 
@@ -128,6 +130,16 @@ class Run(unittest.TestCase):
         self.assertIn("--dur 4", h.h.cmds[0])                                    # 1G（1.07 GB）→ 2 s ＋ 2
         self.assertEqual(len(rows), 8)
         self.assertEqual(len(steps), 8)
+
+    def test_win_background_diag(self):
+        """12-07「背後診斷就好」：w2agent 2.3 的 @CDM_DIAG → 記錄框一行、info（CSV／複製文字）一列；舊版沒有這行照常"""
+        h, info, logs = FakeWin(), {}, []
+        h.h.diag = {"verdict": "windows", "text": "不是 w2agent：獨立行程也一樣慢 → Win11 本身：PCIe ASPM 開著"}
+        CD.run(h, "/dev/nvme1n1", info=info, log=logs.append)
+        self.assertTrue(any(x.startswith("⚠ 背後診斷：不是 w2agent") for x in logs), logs)
+        self.assertEqual(info["背後診斷"], h.h.diag["text"])
+        self.assertEqual(CD.parse_line('@CDM_DIAG {"verdict": "ok", "text": "x"}'), ("diag", {"verdict": "ok", "text": "x"}))
+        self.assertIsNone(CD.parse_line("@CDM_DIAG {bad"))
 
     def test_prep_sizes(self):
         self.assertEqual(CD.size_bytes("512M"), 512 << 20)
