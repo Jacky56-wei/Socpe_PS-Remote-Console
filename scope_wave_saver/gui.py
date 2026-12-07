@@ -2646,6 +2646,11 @@ class WaveSaverUI(tk.Tk):
             # 6104B Mean CH9–CH11、Rise VIN／VBUS、Δt VIN→VBUS）＋統計，📷 存上下實圖、實機畫面、擷取的實圖都有量測列
             from . import pmeas as PM
             slots = PM.parse(PM.fixed_rows(m), m, NCH.get(m, 8))
+            try:                                          # 12-07：Mean 只算觸發後穩定段（開始擷取時再依觸發方向重設）
+                from .capture import _tnum
+                PM.apply_gate(slots, PM.mean_gate(_tnum(dev.q("TIME_DIV?")), _tnum(dev.q("TRIG_DELAY?")), "POS"))
+            except Exception:  # noqa: BLE001
+                pass
             bad = PM.setup(dev.w, None if dev.sim else dev.q, slots, PM.inst_max(m), log=None)
             return not bad, "；".join(bad[:3]) or "、".join(s_["label"].split(" ", 1)[1] for s_ in slots)
 

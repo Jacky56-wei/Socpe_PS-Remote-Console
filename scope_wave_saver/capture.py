@@ -149,6 +149,13 @@ def wait_idle(link, to=10.0):
             return None
 
 
+def _tnum(r):
+    """「TDIV 1E-2」「TRDL -15.2E-3S」→ float；讀不到 → None"""
+    import re as _re
+    m = _re.search(r"[-+]?\d+(?:\.\d*)?(?:[eE][-+]?\d+)?", str(r or "").split(" ", 1)[-1])
+    return float(m.group()) if m else None
+
+
 class Capture:
     """背景執行緒跑連續擷取；emit(kind, dict) 給 UI（UI 用 queue 收，Tk 只在主執行緒更新）"""
 
@@ -289,10 +296,16 @@ class Capture:
         from .rails import NCH
         if not self.cfg.get("pmeas", True):
             return
+        slope = str((self.cfg.get("trig") or {}).get("slope") or "POS")
         for ln in self.links.values():
             m = ln.model
             try:
                 slots = PM.parse(PM.fixed_rows(m), m, NCH.get(m, 8))
+                # 12-07：Mean 只算穩定段（觸發 ↑ → 觸發後到右緣；↓ → 左緣到觸發前），用這台目前的 T/div／Delay
+                gate = ln.call(lambda d, s=slope: PM.mean_gate(_tnum(d.q("TIME_DIV?")), _tnum(d.q("TRIG_DELAY?")), s))
+                PM.apply_gate(slots, gate)
+                self.log(f"{m} P Mean 量測範圍：" + (f"第 {gate[0]:g}–{gate[1]:g} 格（觸發{'後' if not slope.upper().startswith('NEG') else '前'}"
+                                                   f"穩定段 {gate[2][0] * 1e3:+.4g}～{gate[2][1] * 1e3:+.4g} ms）" if gate else "整個畫面"))
                 sim = bool(getattr(getattr(ln, "dev", None), "sim", False))
                 bad = ln.call(lambda d, slots=slots, m=m, sim=sim: PM.setup(
                     d.w, None if sim else d.q, slots, PM.inst_max(m),
@@ -355,7 +368,7 @@ class Capture:
             out.setdefault((m, NAMES[m].index(sig) + 1), []).append(f"{r['P']} {name} {FG.pm_text(v, r['單位'])}")
         return out
 
-    def _pm_read(self, seq, t_trig, folder, pre, waves, s_ok, pm_inst=None):
+    def _pm_read(self, seq, t_trig, folder, pre, waves, s_ok, pm_inst=None):  # noqa: C901
         """每次擷取：兩台 Pn（示波器值，_pm_inst 先讀好）＋同一筆波形 PC 計算 → {pre}P量測.csv、run 層 P量測整理.csv；回傳列"""
         from . import pmeas as PM
         from .rails import NAMES
