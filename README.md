@@ -9,6 +9,13 @@
 
 ## 更新紀錄
 
+## 0.051 exe 版也會自動更新 Win11 的 w2agent（2026-12-07 使用者：「我現在用 scope_ps 這個 tool」）
+
+- Autotest_tool §0.302 把 w2agent 升到 2.2（量測子行程 I/O 優先順序拉回 Normal，修 Win11 CDM Q32T16 ＝ Q1T1）。共用連線 `u2core.pclink` 連上 Win11 會比對 `<u2core 上一層>/w2agent` 的檔案、不同就自動推過去重啟。
+- `run.bat` 版直接讀 `C:\SSD_Tool\Autotest_tool`，pull 後重開就會更新。exe 版之前沒打包 `w2agent/` → 不會自動更新。
+- 修正：`ScopeWaveSaver.spec` 把 Autotest_tool 的 `w2agent/`（不含 tests、__pycache__）收進 exe 的 `w2agent/`，exe 版連上 Win11 一樣自動更新。重新 `build.bat` 前先 pull Autotest_tool。
+- **未實機打包**（PyInstaller 只能在 Windows 跑）。
+
 ## 0.050 重開主機後認到碟 → 判 OK（2026-12-07 使用者：「這有問題測試結果」「不可能全都認不到碟」）
 
 - 實機 `DUT1_20261207_093928_連續`（Test ID 10，M.2 PJ2-GW960GP，Linux 測試主機）：7 個 case 全部 FAIL「掉盤」。`nvme_check.log` 每個 case 都一樣：ARB 上電後主機開著 rescan 認不到 → **PS_ON 重開測試主機（主機斷電期間 DUT 也放電、再回到這個 case 的 VIN）後認到 Gen5 x4**（case 3–7），可是結果還是記 FAIL。case 1（2.97 V）、2（3.0525 V）重開後仍認不到。
