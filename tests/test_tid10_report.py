@@ -257,6 +257,50 @@ class CaseProgressTest(unittest.TestCase):
         self.assertIn("stat", tv["displaycolumns"] if tv["displaycolumns"] != ("#all",) else tv["columns"])
 
 
+class CaseProgressAfterRebootTest(unittest.TestCase):
+    """12-07 實機「這要update」：跑完的 case 被「case 完 → 重開主機」的進度蓋成「▶ 認碟中 0:00」、時間不動"""
+    def test_finished_case_keeps_result_and_next_ticks(self):
+        from scope_wave_saver import gui as G
+        a = G.WaveSaverUI(demo=True, settings=os.path.join(tempfile.mkdtemp(), "s.json"))
+        self.addCleanup(lambda: a.destroy())
+        a.v["arb_tpl"].set("SV10")
+        a._case_fill()
+        a.geometry("1920x1080")
+        a.update()
+
+        class Cap:
+            running = True
+            cfg = {"count": 7}
+        a.cap = Cap()
+        a._run_tpl, a._run_case, a._run_t0, a._run_t00, a._prog_d = "SV10", None, None, G.time.monotonic(), None
+        a._case_stat["SV10"] = {}
+        tv = a.tv_case
+        a._on_cap("progress", {"n": 0, "N": 7, "seq": 0, "state": "nvme", "msg": "開始前先認碟"})   # 開始前：不標 case
+        self.assertEqual(tv.set("0", "stat"), "")
+        a._on_cap("progress", {"n": 0, "N": 7, "seq": 1, "state": "waiting", "case_idx": 0, "case_txt": "Case 1"})
+        a._on_cap("captured", {"seq": 1, "N": 7, "missed": False, "time": "t", "pngs": {}, "folder": "/tmp/x", "files": [],
+                               "nvme": {"result": "OK", "link": "Gen5 x4"}})
+        self.assertTrue(tv.set("0", "stat").startswith("✓ PASS"))
+        # 舊版 capture 不帶 case 的進度 → 不可蓋掉 ✓ PASS
+        a._on_cap("progress", {"n": 1, "N": 7, "seq": 2, "state": "nvme", "msg": "重開"})
+        self.assertTrue(tv.set("0", "stat").startswith("✓ PASS"))
+        # 新版：重開主機帶下一個 case → 標在下一列、會計時
+        a._on_cap("progress", {"n": 1, "N": 7, "seq": 2, "state": "reboot", "msg": "重開", "case_idx": 1, "case_txt": "Case 2"})
+        self.assertTrue(tv.set("1", "stat").startswith("▶ 重開主機"))
+        self.assertTrue(tv.set("0", "stat").startswith("✓ PASS"))
+        a._run_t0 -= 81
+        a._prog_tick()
+        self.assertEqual(tv.set("1", "stat"), "▶ 重開主機 1:21")
+        # 同一 case 循環再跑（count > case 數）→ 重新計時，不停在 0:00
+        a._on_cap("captured", {"seq": 2, "N": 7, "missed": True, "msg": "x", "arb": "", "nvme": None})
+        a._on_cap("progress", {"n": 2, "N": 7, "seq": 9, "state": "waiting", "case_idx": 1, "case_txt": "Case 2"})
+        self.assertIsNotNone(a._run_t0)
+        self.assertTrue(tv.set("1", "stat").startswith("▶ 等觸發"))
+        a.update()
+        self.assertTrue(tv.winfo_ismapped() and tv.winfo_height() > 50)
+        a.cap.running = False
+
+
 class ProgTickTest(unittest.TestCase):
     """12-04 實機：「已花時間／總計」不會動 → 計時器要在擷取開始後才啟動，開始前認碟（還沒有 case）也要走"""
     def test_tick_updates_total(self):

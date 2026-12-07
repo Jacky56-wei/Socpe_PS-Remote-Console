@@ -36,6 +36,27 @@ def _best_vdiv(vmax, vmin=0.0):
 
 STEPS = [m * 10 ** e for e in range(-3, 3) for m in (1, 2, 5)]
 TOP = 3.6            # 上下各留 0.4 格（不貼邊）
+CEIL = 2.0           # 12-07：V/div 上限 = 預期電壓 × 2 要裝得進 TOP 格（CORE 0.84 V → 0.5 V/div）
+ABSURD = 10.0        # 現在的 V/div 比上限大 10 倍以上（使用者手動設的 CORE 5 V/div 不動）（之前自動放大失控，例 CORE 100 V/div）→ 拉回預期電壓的刻度
+
+
+def _flat_frac(y):
+    """最大值或最小值佔整段的比例（飽和的波形一大段都是同一個 ADC 頂值）"""
+    try:
+        import numpy as np
+        a = np.asarray(y, float)
+        return float(max((a == a.max()).mean(), (a == a.min()).mean())) if a.size else 0.0
+    except Exception:  # noqa: BLE001
+        return 0.0
+
+
+def ceiling(vplan):
+    """這個通道 V/div 的上限（沒有預期電壓 → None = 不限）"""
+    try:
+        vp = float(vplan or 0.0)
+    except (TypeError, ValueError):
+        return None
+    return _snap_up(vp * CEIL / TOP) if vp > 0 else None
 
 
 def _snap_up(x):
@@ -58,13 +79,24 @@ def judge(y, vdiv, offset, vplan=None):
     fs = GRIDS * vdiv
     top, bot = -offset + fs / 2, -offset - fs / 2
     hi, lo = ymax >= top - EDGE * fs, ymin <= bot + EDGE * fs
+    vp = float(vplan) if vplan else 0.0
+    sat = ymax == ymin or _flat_frac(y) >= 0.95                 # 整段（≥ 95 %）都是同一個 ADC 頂值：讀值無效
+    # 上限看「預期電壓」和「這次量到的穩定值」較大者（通道名稱跟實際探棒對不上時，例 NFCORE 量到 2.5 V，不會被卡死）
+    cap = ceiling(max(vp, 0.0 if (sat or hi or lo) else max(abs(ymax), abs(ymin))))
+    if cap and (hi or lo) and not sat:
+        cap = max(cap, ceiling(max(abs(ymax), abs(ymin))) or cap)
+    pos0 = offset / vdiv
+    if cap and vdiv > ABSURD * cap:                     # 12-07 實機：自動放大失控（5 → 20 → 100 V/div）→ 拉回來
+        nvd = cap
+        noff = round(pos0 * nvd, 6) if TOP - pos0 > 0.5 else _best_vdiv(vp)[1]
+        return {"why": "刻度過大", "vdiv": nvd, "offset": noff, "ymax": ymax, "ymin": ymin}
     if not (hi or lo):
         return None
-    vp = float(vplan) if vplan else 0.0
+    if sat:                                             # 飽和／讀值無效（不是真的電壓）→ 不動（以前會一直放大）
+        return None
     why = "削頂" if hi and not lo else ("出畫面（下）" if lo and not hi else "超出上下")
     want_max = max(vp, ymax + fs / 2, ymax * 1.5) if hi else ymax       # 削頂：真正的最大值比看到的大
     want_min = min(ymin - fs / 2, ymin * 1.5) if lo else ymin
-    pos0 = offset / vdiv                                                 # 0 V 在畫面第幾格（中心 = 0，上 +）
     need = []
     if want_max > 0:
         need.append(want_max / max(TOP - pos0, 1e-9) if TOP - pos0 > 0.5 else None)
@@ -75,6 +107,9 @@ def judge(y, vdiv, offset, vplan=None):
         noff = round(pos0 * nvd, 6)                                      # 0 V 位置不動
     else:
         nvd, noff = _best_vdiv(want_max, min(0.0, want_min))            # 0 V 太靠邊 → 退回置中
+    if cap and nvd > cap:                               # 12-07：不超過預期電壓 × 2 的刻度（不再一路放大到 200 V/div）
+        nvd = max(cap, vdiv)
+        noff = round(pos0 * nvd, 6) if TOP - pos0 > 0.5 else noff
     if abs(nvd - vdiv) <= 0.02 * vdiv and abs(noff - offset) <= 0.5 * vdiv:
         return None
     return {"why": why, "vdiv": nvd, "offset": noff, "ymax": ymax, "ymin": ymin}

@@ -20,7 +20,7 @@ except Exception:  # noqa: BLE001
     HAVE_U2 = False
 
 
-def _run(sim_seq, gate_s, cases=(0, 1), pre=False, gate_fail=None, extra_nvme=None):
+def _run(sim_seq, gate_s, cases=(0, 1), pre=False, gate_fail=None, extra_nvme=None, events=None):
     from scope_wave_saver.capture import Capture
     from scope_wave_saver.lecroy import SimBus, SimScope
     from scope_wave_saver.link import Link
@@ -44,7 +44,8 @@ def _run(sim_seq, gate_s, cases=(0, 1), pre=False, gate_fail=None, extra_nvme=No
                arb={"chans": [{"ch": 3, "label": "CH3", "tpl": "SV11", "p": p, "keep_v": 12.0}], "sweep_mode": "each",
                     "nsweep": len(cases), "cases": list(cases), "end": "off"})
     logs = []
-    cap = Capture(links, cfg, log=logs.append, psu=psu)
+    cap = Capture(links, cfg, log=logs.append, psu=psu,
+                  emit=(lambda k, d: events.append((k, d))) if events is not None else None)
     cap.start()
     cap.th.join(timeout=180)
     for ln in list(links.values()) + [psu]:
@@ -141,7 +142,16 @@ class RebootEachCaseTest(unittest.TestCase):
             if during_off is not None:
                 calls.append(during_off())
             return True, "測試主機已重開（模擬）"
-        cap, rows, logs = _run("ok,ok,ok,ok", gate_s=30, cases=(0, 1, 2), extra_nvme={"reboot_each": fake_reboot})
+        ev = []
+        cap, rows, logs = _run("ok,ok,ok,ok", gate_s=30, cases=(0, 1, 2), extra_nvme={"reboot_each": fake_reboot}, events=ev)
+        # 12-07：重開主機的進度帶「下一個」case → UI 不會把剛跑完那列蓋成「▶ 認碟中 0:00」
+        pr = [d for k, d in ev if k == "progress"]
+        rb = [i for i, d in enumerate(pr) if d.get("state") == "reboot"]
+        self.assertEqual(len(rb), 2)
+        for i in rb:                                                  # 跟接著 arm 的那個 case 一樣
+            nxt = next(d for d in pr[i + 1:] if d.get("state") == "arming")
+            self.assertIsNotNone(pr[i].get("case_idx"))
+            self.assertEqual(pr[i]["case_idx"], nxt["case_idx"])
         self.assertEqual(len(rows), 3, logs[-6:])
         self.assertEqual(calls.count("reboot"), 2)                   # 3 個 case → 中間重開 2 次（最後一個不重開）
         self.assertTrue(all("CH3 放電到" in c and "停在 0 V" in c for c in calls if c != "reboot"), calls)
