@@ -120,6 +120,44 @@ class WaitTrigLow(unittest.TestCase):
         self.assertIsNone(AR.judge(np.random.default_rng(5).normal(0.0002, 0.00005, 1000), 0.02, -0.06, None))
 
 
+class DropOffTraces(unittest.TestCase):
+    def test_ibus_off_not_read(self):
+        """12-07 使用者：「slave 我把 IBUS disable」→ 關掉的通道不讀"""
+        from scope_wave_saver.capture import Capture
+        cap = Capture.__new__(Capture)
+        logs = []
+        cap.log = logs.append
+
+        class L:
+            def __init__(self, m, off):
+                self.model, self.off = m, off
+
+            def q(self, c):
+                return "C4:TRA OFF" if c.startswith(f"C{self.off}:") else "ON"
+        cap.links = {"master": L("8208HD", 0), "slave": L("6104B", 4)}
+        cap.cfg = {"chans": {"8208HD": [(1, "CORE"), (8, "RSTn")],
+                             "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "IBUS")]}}
+        cap._drop_off_traces()
+        self.assertEqual(cap.cfg["chans"]["6104B"], [(1, "VIN"), (2, "VBUS"), (3, "BUSPG")])
+        self.assertEqual(len(cap.cfg["chans"]["8208HD"]), 2)
+        self.assertTrue(any("C4 IBUS" in x for x in logs))
+
+
+class LabelSpread(unittest.TestCase):
+    def test_positions_spread_on_screen(self):
+        """12-07 使用者：「這個 label 要分開點（all test id）」→ 各通道 Label 水平錯開、都在畫面內"""
+        from scope_wave_saver import busname as BN
+        td, dl = 0.002, -0.00032
+        pos = BN.label_positions(8, td, dl)
+        self.assertEqual(len(pos), 8)
+        left, right = (-5 * td - dl), (5 * td - dl)
+        self.assertTrue(all(left < x < right for x in pos), pos)
+        gaps = [b - a for a, b in zip(pos, pos[1:])]
+        self.assertTrue(all(g > td for g in gaps), gaps)               # 至少隔 1 格
+        cmds = BN.label_pos_cmds([(1, "CORE"), (8, "RSTn")], td, dl)
+        self.assertIn("app.Acquisition.C8.LabelsPosition", cmds[1])
+
+
 HAVE_U2 = os.path.isdir(os.path.join(_TOOL, "u2core"))
 
 

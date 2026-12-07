@@ -126,3 +126,27 @@ def read_names(query, chs):
         if nm:
             out[int(ch)] = nm
     return out
+
+
+# 12-07 使用者：「這個 label 要分開點（all test id）」→ 各通道 Label 預設都在觸發點（LabelsPosition 0），
+# 電壓接近的 rail 疊成一團。→ 每次 arm 前依目前時基把各通道 Label 水平錯開，平均排在畫面 0.6～9.4 格
+LABEL_X0, LABEL_X1 = 0.6, 9.4
+
+
+def label_positions(n, tdiv, delay):
+    """n 個通道 → 各自 Label 位置（秒，相對觸發點），在畫面內平均錯開"""
+    if n <= 0 or not tdiv:
+        return []
+    trig = 5.0 + float(delay) / float(tdiv)                 # 觸發點在第幾格（同 pmeas.trig_div）
+    if n == 1:
+        divs = [(LABEL_X0 + LABEL_X1) / 2]
+    else:
+        step = (LABEL_X1 - LABEL_X0) / (n - 1)
+        divs = [LABEL_X0 + i * step for i in range(n)]
+    return [(d - trig) * float(tdiv) for d in divs]
+
+
+def label_pos_cmds(chans, tdiv, delay):
+    """[(ch, 名稱)] → VBS LabelsPosition 指令（只改位置，不動文字）"""
+    pos = label_positions(len(chans), tdiv, delay)
+    return [f"VBS 'app.Acquisition.C{int(ch)}.LabelsPosition = \"{x:.9g}\"'" for (ch, _nm), x in zip(chans, pos)]

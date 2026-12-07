@@ -9,6 +9,13 @@
 
 ## 更新紀錄
 
+## 0.057 示波器 Label 水平錯開、關掉的通道不讀（2026-12-07 使用者：「這個 label 要分開點（all test id）」「slave 我把 IBUS disable」）
+
+- 各通道 Label 以前都在觸發點（LabelsPosition 0），電壓接近的 rail（DDRVPP／GPIO、NFIO／PHYIO…）疊成一團。
+  → 每次 arm 前依目前時基把兩台各通道 Label 平均排在畫面 0.6～9.4 格（`busname.label_pos_cmds`），所有 Test ID 都適用。
+- 示波器上關掉的通道（`Cn:TRACE?` = OFF，例 6104B C4 IBUS）這次不讀、不存、不畫，log 記一行。
+- 測試：`test_tid10_waveform_fix.LabelSpread`、`DropOffTraces`。
+
 ## 0.056 Test ID 10 每個 case 第 1 次都沒觸發：等 RSTn 真的掉下來才 arm（2026-12-07 交給 Claude 實機操作 DC margin）
 
 - 實機（case 4 100 % 連跑 3 輪，主觸發 C8 RSTn Either 0.68 V）：**每一輪第 1 次 ARB 都沒觸發**，重試 1～2 次才觸發；
