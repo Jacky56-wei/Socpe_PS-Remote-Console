@@ -112,6 +112,17 @@ def _nvme_dut(caps):
     return []
 
 
+ROOM_C = 25.0        # 12-07 使用者：「沒有進溫箱的一律標 25 度室溫」
+
+
+def temp_of(info):
+    """→ (溫度 °C, 說明)：有溫箱溫度點（SU-221）用它；沒有一律 25 °C 室溫"""
+    t = (info or {}).get("temp_c")
+    if t is None:
+        return ROOM_C, "室溫（沒進溫箱）"
+    return float(t), "SU-221 溫箱"
+
+
 def _header(info, caps, end):
     """All in Test 報告表頭同樣的段落：受測裝置／陪測儀器／Linux 測試主機／中控電腦／測試資訊／測試說明"""
     from u2core import reporthdr as RH
@@ -124,6 +135,8 @@ def _header(info, caps, end):
         env.append(("電源供應器", inst["N6705"] + (f"（ARB {arb['channel']}）" if arb.get("channel") else "")))
     demo = bool(info.get("demo"))
     dut = _nvme_dut(caps) or [("受測裝置", "N/A（沒有啟用自動認碟，讀不到 NVMe）")]
+    man = info.get("dut_manual") or {}                # 12-07：手動欄位（型號／容量／PCBA 版本），欄名同 All in Test
+    dut = [(lab, str(man[k]).strip()) for k, lab in RH.MANUAL_FIELDS if str(man.get(k) or "").strip()] + dut
     if demo:
         dut = [("來源", "模擬模式（非實機值）")] + dut
     nv = info.get("nvme_host") or {}
@@ -137,7 +150,9 @@ def _header(info, caps, end):
     nm = str(arb.get("name", ""))
     nm = nm.split("·", 1)[-1].strip() if tid and nm.startswith("Test ID") else nm
     rows = [(f"Test ID {tid}", nm) if tid else ("Test ID", arb.get("name") or "—（只擷取，沒有跑 ARB）"),
-            ("模式", "DEMO 模擬" if demo else "實機"), ("測試開始", info.get("start", "")), ("測試結束", end),
+            ("模式", "DEMO 模擬" if demo else "實機"), ("測試人員", str(man.get("operator") or "").strip() or "N/A"),
+            ("溫度", "{:g} °C（{}）".format(*temp_of(info))),
+            ("測試開始", info.get("start", "")), ("測試結束", end),
             ("報告產生", _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
             ("工具", "ScopeWaveSaver（Dual Scope with Power Supply Remote）")]
     guide = [("目的", "N6705 ARB 改變 DUT VIN，兩台示波器（主 8208HD＋輔 6104B）抓上／下電波形，ARB 後測試主機（w2agent／u2agent）NVMe rescan 確認認盤")]
@@ -358,9 +373,8 @@ def _tid10_tables(caps, info, t_rows, run_dir="", log=None):
         for role, c, nm, y in (_case_waves(run_dir, seq) if run_dir and seq is not None else []):
             found.append({"label": f"{'Master' if role == '主' else 'Slave'} · {nm}", "sig": nm, "samples": list(y),
                           "ch": c, "scope": "A" if role == "主" else "B", "kind": "I" if nm in UNIT_A else "V"})
-        temp = info.get("temp_c")
-        var = f"Test ID 10 · {float(m.group(1)):g} %（VIN {float(m.group(2)):g} V" + \
-            (f" @ {float(temp):g} °C" if temp is not None else "") + "）"
+        temp = temp_of(info)[0]                          # 沒進溫箱一律 25 °C 室溫
+        var = f"Test ID 10 · {float(m.group(1)):g} %（VIN {float(m.group(2)):g} V @ {temp:g} °C）"
         ents.append({"var": var, "found": found, "missing": [],
                      "res": {"rec": rec, "notes": notes, "means": js.get("means") or {}}})
     if not ents:
@@ -587,8 +601,7 @@ def build(run_dir, out=None, log=None):
     end = _dt.datetime.fromtimestamp(os.path.getmtime(sp)).strftime("%Y-%m-%d %H:%M:%S") if os.path.isfile(sp) else ""
     # 12-07 使用者：標題「雙示波器 ＋ N6705 波形擷取」不要秀 → 只留 Test ID（下面一行已有 Test ID · 名稱、型號、序號）
     title = f"Test ID {info['test_id']}" if info.get("test_id") else (arb.get("name") or "波形擷取")
-    if info.get("temp_c") is not None:                 # 12-07 Test ID 10 溫度點（SU-221）：每個溫度一份報告
-        title += f" · {float(info['temp_c']):g} °C"
+    title += f" · {temp_of(info)[0]:g} °C"              # 12-07 溫度點（SU-221）；沒進溫箱一律 25 °C 室溫
     cases = _cases(run_dir, caps, s_rows, col, t_rows)
     try:
         pseq = _power_seq(run_dir, caps, s_rows, col, info, HR._data_uri)
@@ -626,6 +639,7 @@ def run_info(cap):
                 getattr(getattr(ln, "dev", None), "sim", False) for ln in cap.links.values()),
             "trig": c.get("trig_text", ""), "timebase": c.get("timebase_text", ""), "ref": c.get("ref", "VIN"),
             "count": c.get("count"), "arb": arb, "instruments": inst, "pc": pc_info(), "temp_c": c.get("temp_c"),
+            "dut_manual": dict(c.get("dut") or {}),
             "nvme_host": ({"主機": nv.get("host", ""), "帳號": nv.get("user", ""), "os": dict(nv.get("host_os") or {}),
                            "自動 rescan": "開" if nv.get("auto") else "關", "預期 link": nv.get("expect") or "以第一次 OK 為基準"}
                           if nv.get("on") else None)}

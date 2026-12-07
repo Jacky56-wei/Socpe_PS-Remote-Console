@@ -57,7 +57,8 @@ SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level"
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
              "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each",
              "nvme_auto", "nvme_settle", "nvme_timeout", "nvme_retries", "nvme_expect", "nvme_stop_drop", "nvme_remove",
-             "shot_every", "live", "ref", "ps_volt", "ps_curr", "tid10_temps")
+             "shot_every", "live", "ref", "ps_volt", "ps_curr", "tid10_temps",
+             "dut_model", "dut_cap", "dut_rev", "operator")            # 12-07：型號／容量／PCBA 版本／測試人員（同 All in Test）
 
 
 class _HostS:
@@ -157,6 +158,49 @@ class WaveSaverUI(tk.Tk):
         if k not in self.v:
             self.v[k] = tk.BooleanVar(self, value=bool(d))
         return self.v[k]
+
+    # ------------------------------------------------------------------ 受測物手動欄位（同 All in Test）
+    def _dut_bar(self):
+        """12-07 使用者：「Dual scope 多一個案子 容量 版本輸入（跟 All in Test 一樣）爾後帶入報告內」→
+        跟 All in Test 主視窗最上方同一排：型號（案子）／容量／PCBA 版本（下拉讀 pcba_matrix，可手打）／測試人員，
+        記住上次輸入；開始擷取時寫進 run_info.json，報告表頭「受測裝置」「測試資訊」帶出（欄名同 All in Test reporthdr）。"""
+        eqb = ttk.Frame(self, padding=(10, 0, 10, 4))
+        eqb.pack(fill="x")
+        self.dut_bar = eqb
+        big = (self.fam, 12)                                       # All in Test 11-14：這排字「要大點」
+        try:
+            who = os.getlogin()
+        except Exception:  # noqa: BLE001
+            who = os.environ.get("USERNAME", "")
+        for k, default in (("dut_model", ""), ("dut_cap", ""), ("dut_rev", ""), ("operator", who)):
+            self.v.setdefault(k, tk.StringVar(self, value=default))
+        self.ent_dut = {}
+        for k, lab, w in (("dut_model", "型號", 16), ("dut_cap", "容量", 7), ("dut_rev", "PCBA 版本", 5), ("operator", "測試人員", 10)):
+            ttk.Label(eqb, text=lab, foreground="#57606a", font=big).pack(side="left", padx=(8 if k == "dut_model" else 10, 2))
+            if k == "dut_rev":
+                ent = ttk.Combobox(eqb, textvariable=self.v[k], width=w, font=big)
+
+                def _revs(ent=ent):
+                    try:
+                        from u2core import pcbamatrix as PMX
+                        ent["values"] = PMX.revisions()
+                    except Exception:  # noqa: BLE001
+                        pass
+                _revs()
+                ent["postcommand"] = _revs
+            else:
+                ent = ttk.Entry(eqb, textvariable=self.v[k], width=w, font=big)
+            ent.pack(side="left")
+            self.ent_dut[k] = ent
+            self.v[k].trace_add("write", lambda *_a: self.after_idle(self.autosave))
+        self.Tip(self.ent_dut["dut_model"], "案子／型號（例 PJ2、EQ1），帶進報告表頭「受測裝置」")
+        self.Tip(self.ent_dut["dut_cap"], "容量（例 960G、32T），帶進報告表頭「受測裝置」")
+        self.Tip(self.ent_dut["dut_rev"], "PCBA 版本（例 A1；下拉讀 All in Test 的 pcba_matrix，也可以手打）")
+
+    def dut_manual(self):
+        """→ {"model", "cap", "pcba_rev", "operator"}（報告用；空白照存）"""
+        g = lambda k: (self.v[k].get().strip() if k in self.v else "")   # noqa: E731
+        return {"model": g("dut_model"), "cap": g("dut_cap"), "pcba_rev": g("dut_rev"), "operator": g("operator")}
 
     # ------------------------------------------------------------------ 設定自動儲存
     def _load_settings(self):
@@ -309,6 +353,7 @@ class WaveSaverUI(tk.Tk):
         except Exception as e:  # noqa: BLE001
             print(f"⚠ 燈條載入失敗（u2core.breathbar）：{e}")
         self.after(1500, self._psu_out_tick)
+        self._dut_bar()
 
         # 版型例外：左設定 / 右兩台實圖並排（不用 v9 切換列）
         from u2core import pagetpl
@@ -2899,6 +2944,7 @@ class WaveSaverUI(tk.Tk):
                     force_on_miss=force, autoscale_on_miss=force, autoscale=self._autoscale_plan(),
                     vhold={k: [dict(r) for r in v] for k, v in getattr(self, "scope_vhold", {}).items()}, ref=self.v["ref"].get() or "VIN",
                     timebase_text=f"{self.v['tdiv'].get()} s/div、Delay {self.v['delay'].get()} s", html=True,
+                    dut=self.dut_manual(),
                     units={m: {i + 1: "A" for i in range(NCH[m]) if NAMES[m][i] in UNIT_A} for m in NCH})
 
     def _autoscale_plan(self):
