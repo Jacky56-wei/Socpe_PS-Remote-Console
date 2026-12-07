@@ -107,7 +107,7 @@ class W2AgentTest(unittest.TestCase):
         d = rows[0]
         self.assertEqual((d["dev"], d["serial"], d["bdf"], d["link"]), ("/dev/nvme0n1", "SN123", "0000:01:00.0", "32GT/s x4"))
         self.assertEqual(d["smart_cw"], 0)
-        self.assertIn("@rescan", ag.sent)
+        self.assertNotIn("@rescan", ag.sent)          # 12-07：Win11 手動認碟先直接列舉（同 All in Test），有碟就不 rescan
         self.assertFalse(any("/sys/bus/pci" in c or "sudo" in c for c in ag.sent), ag.sent)   # Windows 不送 Linux 指令
 
     def test_linux_uses_sysfs_rescan(self):

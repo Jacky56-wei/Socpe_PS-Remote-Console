@@ -1450,6 +1450,7 @@ class WaveSaverUI(tk.Tk):
         self.v_host_line = tk.StringVar(self, value="連線中…")
         ttk.Label(r, textvariable=self.v_host_line, font=(self.fam, 10, "bold"), foreground="#0958d9").pack(side="left", padx=(6, 12))
         b = ttk.Button(r, text="↻ 立刻 rescan", style="U.Small.TButton", command=self._nvme_now)
+        self.btn_nvme_now = b
         b.pack(side="left")
         self.Tip(b, "Windows（w2agent）：@rescan（pnputil /scan-devices）→ nvme list ＋ @nvme_link；"
                     "Linux（u2agent）：echo 1 > /sys/bus/pci/rescan → nvme list ＋ lspci link。結果在右欄 NVMe 認碟")
@@ -2131,13 +2132,20 @@ class WaveSaverUI(tk.Tk):
             (f"　{res['detail']}" if res.get("detail") and res["result"] != "OK" else "")
 
     def _nvme_now(self):
+        """↻ 立刻 rescan。2026-12-07 修：同一時間只跑一個（實機記錄：一秒內疊了幾十個 rescan，
+        w2agent 被 pnputil／PowerShell 塞爆 → 無回應、斷線、列舉 0 顆）→ 跑的時候再按只提示、按鈕變灰"""
         if not self.v["nvme_on"].get():
+            return
+        if getattr(self, "_nvme_busy", False):
+            self.v_status.set("認碟（rescan）還在跑，等它回來")
             return
         try:                                              # Tk 變數只在主執行緒讀
             wait = float(self.v["nvme_wait"].get() or 2)
         except ValueError:
             wait = 2.0
         L, demo = self.pclink, self.demo
+        self._nvme_busy = True
+        self._nvme_btn_state(False)
 
         def job():
             from . import nvmehost as NH
@@ -2147,7 +2155,22 @@ class WaveSaverUI(tk.Tk):
                 self.q_ui.put(("nvme", rows, note))
             except Exception as e:  # noqa: BLE001
                 self.q_ui.put(("nvme", {"error": str(e)}, str(e)))
+            finally:
+                self.q_ui.put(("call", self._nvme_done))
         threading.Thread(target=job, daemon=True).start()
+
+    def _nvme_done(self):
+        self._nvme_busy = False
+        self._nvme_btn_state(True)
+
+    def _nvme_btn_state(self, ok):
+        b = getattr(self, "btn_nvme_now", None)
+        try:
+            if b is not None:
+                b.state(["!disabled"] if ok else ["disabled"])
+                b.configure(text="↻ 立刻 rescan" if ok else "認碟中…")
+        except tk.TclError:
+            pass
 
     # ---- 測試主機重開（PS_ON# USB 繼電器；2026-12-04 使用者：「你可以透過 PS_ON relay 去讓主機重開」）
     def _host_reboot_fn(self):
