@@ -209,3 +209,36 @@ def tail_means(waves, chans, frac=0.25):
                 continue
             out[nm] = round(float(np.mean(y[-n:])), 4)
     return out
+
+
+def slew_rate(t, y, edge=0.05, min_dv=0.3, full=None):
+    """12-07：VIN slew rate。前 5 %／後 5 % 的中位數當起點／終點電壓，10 %→90 % 交越時間 → V/ms。
+    full = 這次 ARB 的電壓擺幅（V）：畫面內的變化不到 70 % → 只看到一段 ramp，不算（斜率會對、10–90 % 時間會錯）。
+    → {"VIN": V/ms, "t1090_ms", "v_from", "v_to"}；變化太小或交越點不在畫面內 → {"why": 原因}"""
+    t = np.asarray(t, float)
+    y = np.asarray(y, float)
+    n = len(y)
+    if n < 20:
+        return {"why": "點數太少"}
+    k = max(2, int(n * edge))
+    v0, v1 = float(np.median(y[:k])), float(np.median(y[-k:]))
+    dv = v1 - v0
+    if abs(dv) < min_dv:
+        return {"why": f"畫面內 VIN 變化只有 {dv:+.2f} V（沒有完整的上升／下降，T/div 可能要拉長）"}
+    if full and abs(dv) < 0.7 * abs(float(full)):
+        return {"why": f"畫面內 VIN 只變化 {dv:+.2f} V（這次 ARB 擺幅 {float(full):.2f} V）：只看到一段 ramp，T/div 要拉長"}
+    a, b = v0 + 0.1 * dv, v0 + 0.9 * dv
+    up = dv > 0
+    i10 = np.argmax(y >= a) if up else np.argmax(y <= a)
+    ok10 = (y[i10] >= a) if up else (y[i10] <= a)
+    seg = y[i10:]
+    i90r = np.argmax(seg >= b) if up else np.argmax(seg <= b)
+    ok90 = (seg[i90r] >= b) if up else (seg[i90r] <= b)
+    if not (ok10 and ok90) or i10 == 0:
+        return {"why": "10 %／90 % 交越點不在畫面內（T/div 可能要拉長）"}
+    t10, t90 = float(t[i10]), float(t[i10 + i90r])
+    dt = t90 - t10
+    if dt <= 0:
+        return {"why": "10 %–90 % 時間為 0"}
+    return {"VIN": round(0.8 * dv / (dt * 1e3), 4), "t1090_ms": round(dt * 1e3, 4), "v_from": round(v0, 4), "v_to": round(v1, 4),
+            "t10_s": t10, "t90_s": t90}
