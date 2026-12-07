@@ -393,7 +393,22 @@ def attach_smart(host, drives):
 
 
 def rescan_and_list(host, wait_s=2.0):
-    """rescan → 列舉。回傳 (drives, note)"""
+    """rescan → 列舉。回傳 (drives, note)
+
+    2026-12-07 使用者：「認碟有 BUG？All in Test 可認到，這個 UI 不行」（Win11 測試主機）
+    → Windows（w2agent）改成跟 All in Test 一樣：先直接列舉（w2agent 的 NVMe 清單，同 @nvme_sys_list 來源），
+      有找到就不做 PCIe rescan；0 顆才 @rescan（pnputil /scan-devices）再列，還是 0 顆再等 3 s 列一次
+      （PnP 重新列舉後磁碟要一點時間才出現在 Get-PhysicalDisk）。Linux 照舊：rescan → 列舉。"""
+    if _win(host):
+        rows = list_drives(host)
+        if rows:
+            return rows, f"找到 {len(rows)} 顆 NVMe（Win11 直接列舉，同 All in Test）"
+        rescan(host, wait_s=wait_s)
+        rows = list_drives(host)
+        if not rows:
+            time.sleep(3.0)
+            rows = list_drives(host)
+        return rows, f"rescan 後 {len(rows)} 顆 NVMe（Win11：pnputil 重新掃描）"
     rescan(host, wait_s=wait_s)
     rows = list_drives(host)
     note = f"rescan 後 {len(rows)} 顆 NVMe" + ("（模擬）" if isinstance(host, SimHost) else "")

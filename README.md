@@ -9,6 +9,15 @@
 
 ## 更新紀錄
 
+## 0.046 認碟修正：Win11 認不到、rescan 疊一堆（2026-12-07 使用者：「認碟有 BUG？All in Test 可認到，這個 UI 不行」）
+
+- 實機記錄（中控電腦 `scope_wave_saver.log`，Win11 測試主機）：一秒內疊了幾十個「測試主機 NVMe rescan」，w2agent 被 pnputil／PowerShell 塞爆 → 「無回應 (run, 40s)」、斷線重連，列舉結果 0 顆；疊的請求清完後（08:52）就認到 1 顆。
+- **修 1：↻ 立刻 rescan 同一時間只跑一個**：跑的時候按鈕變灰、文字「認碟中…」，再按只提示「還在跑」，不再疊請求。
+- **修 2：Win11 手動認碟跟 All in Test 一樣先直接列舉**（w2agent NVMe 清單，同 `@nvme_sys_list` 來源），有找到就不做 PCIe rescan；0 顆才 `@rescan`（pnputil /scan-devices）再列，還是 0 顆再等 3 s 列一次。記錄寫「找到 N 顆 NVMe（Win11 直接列舉，同 All in Test）」。
+- ARB／上電後的自動認碟關卡（`nvmecheck`）不變：照舊先 rescan 再輪詢（電源循環後要 rescan 才會回來）。Linux 不變。
+- 另外看到：主機是 Win11 時錯誤訊息仍寫「Linux 主機（u2agent）無回應」——那是 All in Test 共用連線（u2core.pclink）的固定字樣，不影響功能，這次沒改。
+- 測試：新增 `tests/test_nvme_win_detect.py`（有碟不 rescan、0 顆才 rescan、rescan 後晚出現、Linux 不變、連按 20 次只跑 1 個且按鈕變灰／恢復）；`test_nvme_line.py` Win11 那項改成新行為。**未實機**。
+
 ## 0.045 示波器通道名稱（Alias）沒改 修正（2026-12-07 使用者：「示波器底下 ch name 沒改？」）
 
 - 實機截圖（12-04 擷取）：主 8208HD 波形 Label 是對的（CORE、DDRVPP…），但 P 量測顯示 `max(VIN)`、`max(IVIN)` —— 主 C1／C2 的**通道名稱（Alias）還是 All in Test Test ID 1 留下的 VIN／IVIN**，連線背景設定卻一律顯示「bus name：OK」。
