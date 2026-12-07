@@ -42,31 +42,35 @@ class Judge(unittest.TestCase):
         r = AR.judge(y, 0.5, -1.5, None)                   # 畫面 −0.5～3.5 → 最小值碰底
         self.assertIn("下", r["why"])
 
-    def test_small(self):
-        # 0.84 V 訊號在 5 V/div（< 2.5 格）→ 太小 → 縮
-        r = AR.judge(ramp(0.84), 5.0, -10.0, 0.84)
-        self.assertEqual(r["why"], "太小")
-        self.assertLessEqual(r["vdiv"], 0.2)
-        self.assertGreaterEqual(-r["offset"] + 4 * r["vdiv"], 0.84)
+    def test_small_untouched(self):
+        # 12-07「label 錯位了」：比較小（分層排列）不再自動縮、不置中
+        self.assertIsNone(AR.judge(ramp(0.84), 5.0, -10.0, 0.84))
 
-    def test_idle_not_small(self):
-        # 這段沒上電（~0 V）→ 不判太小、不動
-        self.assertIsNone(AR.judge(np.random.default_rng(1).normal(0, 0.003, 1000), 1.0, -1.65, 3.3))
+    def test_keep_lane(self):
+        # 0 V 在畫面 +2 格（offset = 2 × 0.5），12 V 削頂 → 放大 V/div，0 V 仍在 +2 格（分層不變）
+        y = np.clip(ramp(12.0), -5, 1.0)                    # 畫面上緣 = −1 + 4×0.5 = 1 V
+        r = AR.judge(y, 0.5, 1.0, 12.0)
+        self.assertEqual(r["why"], "削頂")
+        self.assertAlmostEqual(r["offset"] / r["vdiv"], 2.0, places=6)
+        self.assertGreaterEqual((12.0 + r["offset"]) / r["vdiv"], 0)
+        self.assertLessEqual((12.0 + r["offset"]) / r["vdiv"], 4.0)
 
-    def test_no_hunting(self):
-        r = AR.judge(ramp(0.84), 5.0, -10.0, 0.84)
-        self.assertIsNone(AR.judge(ramp(0.84), r["vdiv"], r["offset"], 0.84))   # 調完再看一次 → 不再動
+    def test_lane_at_edge_falls_back(self):
+        y = np.clip(ramp(3.3), -5, 0.05)                    # 0 V 在 +3.9 格，上面沒空間 → 退回置中
+        r = AR.judge(y, 0.1, 0.39, 3.3)
+        self.assertIsNotNone(r)
+        self.assertLess(r["offset"] / r["vdiv"], 3.0)
 
     def test_plan_changes(self):
         waves = {("8208HD", 1): (None, ramp(0.84)), ("8208HD", 2): (None, ramp(1.8)), ("6104B", 1): (None, ramp(12))}
         st = {1: {"vdiv": 5.0, "offset": -10.0}, 2: {"vdiv": 0.5, "offset": -0.9}}
         ch = AR.plan_changes(waves, st, {1: 0.84, 2: 1.8}, "8208HD", {1: "CORE", 2: "DDRVPP"})
-        self.assertEqual([(x["ch"], x["name"], x["why"]) for x in ch], [(1, "CORE", "太小")])
+        self.assertEqual(ch, [])                               # 比較小的通道不動
 
 
 class CaptureAuto(unittest.TestCase):
     def test_capture_rescales_and_emits(self):
-        """模擬：8208HD C1 刻度設成 5 V/div → 擷取後自動縮、讀回、emit vdiv；其他正常通道不動"""
+        """模擬：8208HD C1 刻度設成 0.05 V/div（削頂）→ 擷取後自動放大、0 V 位置不動、讀回、emit vdiv"""
         from scope_wave_saver.capture import Capture
         from scope_wave_saver.lecroy import SimBus, SimScope
         from scope_wave_saver.link import Link
@@ -80,8 +84,8 @@ class CaptureAuto(unittest.TestCase):
             assert ln.wait_up(timeout=10)
         m = links["master"]
         before = m.call(lambda d: ST.read_vdiv(d.q, "8208HD"))
-        m.call(lambda d: d.w("C1:VOLT_DIV 5V"))
-        m.call(lambda d: d.w("C1:OFFSET -10V"))
+        m.call(lambda d: d.w("C1:VOLT_DIV 0.05V"))       # CORE ~0.8 V → 畫面上緣 0.2 V 削頂
+        m.call(lambda d: d.w("C1:OFFSET 0V"))
         cfg = dict(count=1, trig_timeout_s=10, base=tempfile.mkdtemp(), prefix="ar",
                    chans={k: [(i + 1, n) for i, n in enumerate(NAMES[k])] for k in NAMES},
                    fmt={"png": True, "trc": False, "csv": False, "npz": False}, legend="",
@@ -95,8 +99,9 @@ class CaptureAuto(unittest.TestCase):
         for ln in links.values():
             ln.close()
         self.assertEqual(cap.done, 1, "\n".join(logs[-8:]))
-        self.assertTrue(any("Auto scale（第 1 次後，自動）：8208HD" in x and "C1 CORE 太小" in x for x in logs), logs[-12:])
-        self.assertLess(after[0]["vdiv"], 5.0)
+        self.assertTrue(any("Auto scale（第 1 次後，自動）：8208HD" in x and "C1 CORE 削頂" in x for x in logs), logs[-12:])
+        self.assertGreater(after[0]["vdiv"], 0.05)
+        self.assertAlmostEqual(after[0]["offset"], 0.0, places=6)      # 0 V 位置不動（分層不變）
         vd = [d for k, d in ev if k == "vdiv" and d["model"] == "8208HD"]
         self.assertTrue(vd and 1 in vd[0]["auto"])
         changed = vd[0]["auto"]

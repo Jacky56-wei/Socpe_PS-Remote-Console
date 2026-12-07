@@ -619,14 +619,14 @@ class WaveSaverUI(tk.Tk):
         ttk.Combobox(r, textvariable=self._sv("arb_end", "輸出 OFF"), values=["輸出 OFF", "維持最後電壓"], state="readonly",
                      width=11).pack(side="left", padx=4)
         # 12-07 使用者：「再確定 auto scale 波形要自動化」→ 勾選框拿掉：沒觸發一律強制擷取存波形；
-        # 每次擷取後自動 Auto scale（削頂／出畫面／太小的通道），不用勾
+        # 每次擷取後自動 Auto scale（削頂／出畫面的通道；12-07「label 錯位」起保留 0 V 位置、不再縮小），不用勾
         lba = ttk.Label(r, text="Auto scale：自動（每次擷取後）", style="U.Muted.TLabel")
         lba.pack(side="left", padx=(12, 0))
         self.Tip(lba, "不用勾選，全自動：\n"
                       "・ARB 跑完主沒觸發 → 主送 FRTR 強制擷取（輔沒跟也送），一樣存波形。\n"
-                      "・每次擷取後檢查兩台每個通道：削頂／出畫面／太小（< 2.5 格）→ 自動重設 V/div＋Offset"
-                      "（波形佔 6/8 格置中；VIN／VBUS 預期 = 這組 ARB 最高電壓），下一次擷取起生效。\n"
-                      "・畫面正常的通道不動（儀器上人工調好的不會被蓋掉）；這段時間沒上電的通道不判太小。")
+                      "・每次擷取後檢查兩台每個通道：削頂／出畫面 → 自動放大 V/div（保留 0 V 在畫面上的位置，"
+                      "各通道分層、label 不會疊在一起；VIN／VBUS 預期 = 這組 ARB 最高電壓），下一次擷取起生效。\n"
+                      "・畫面正常、或比較小的通道都不動（分層排列本來就小；儀器上人工調好的不會被蓋掉）。")
         self.v["arb_loops"].trace_add("write", lambda *_: self._arb_changed())
         self.v_arb_sum = tk.StringVar(self, value="")
         ttk.Label(f, textvariable=self.v_arb_sum, font=(self.fam, 10, "bold"), foreground="#0958d9").pack(anchor="w", pady=(4, 0))

@@ -15,7 +15,7 @@
      → 等主觸發（逾時 = ARB 長度 + 1 s；沒觸發 = DUT 沒掉電 / 觸發條件沒成立）
        ● 2026-11-29 使用者：「沒觸發也可存波形 + auto scale」→ cfg["force_on_miss"]（預設開）：主送 FRTR 強制擷取
          （輔沒跟就也送 FRTR），一樣存波形、summary「觸發方式」= 未觸發 → 強制擷取；
-         （12-07 起）每次擷取後都自動檢查兩台波形：削頂／出畫面／太小的通道重設 V/div＋Offset（autorange，_auto_range），
+         （12-07 起）每次擷取後都自動檢查兩台波形：削頂／出畫面的通道放大 V/div（保留 0 V 位置，分層不變；autorange，_auto_range），
          預期電壓 cfg["autoscale"]（VIN／VBUS = 這組 ARB 最高電壓），調完讀回 → emit("vdiv")；正常的通道不動。
          關掉 → 舊行為：summary 記「未觸發」、不存波形
      Test ID（SV3／5／10／11／12）：每個 case 一列寫到 TestID_結果.csv（Case | 條件 | Point | 觸發 | PC recognition | Notes）
