@@ -9,6 +9,14 @@
 
 ## 更新紀錄
 
+## 0.050 重開主機後認到碟 → 判 OK（2026-12-07 使用者：「這有問題測試結果」「不可能全都認不到碟」）
+
+- 實機 `DUT1_20261207_093928_連續`（Test ID 10，M.2 PJ2-GW960GP，Linux 測試主機）：7 個 case 全部 FAIL「掉盤」。`nvme_check.log` 每個 case 都一樣：ARB 上電後主機開著 rescan 認不到 → **PS_ON 重開測試主機（主機斷電期間 DUT 也放電、再回到這個 case 的 VIN）後認到 Gen5 x4**（case 3–7），可是結果還是記 FAIL。case 1（2.97 V）、2（3.0525 V）重開後仍認不到。
+- 原因：這台主機的 M.2 槽不支援熱插拔，DUT 在主機開著時上電，PCIe 不會重新訓練，rescan 永遠看不到——不是 DUT 在這個 VIN 不行。舊邏輯只看「重開前」的結果。
+- 修正：認碟關卡（`_nvme_gate`）重開後在這個 case 的 VIN 認到 → **判 OK（PASS）**，TestID_結果 Notes 寫「PS_ON 重開測試主機、DUT 一起在這個 case 的 VIN 重新上電後認到（主機開著 rescan 認不到：M.2 槽不支援熱插拔）」；重開後仍認不到、或重開失敗 → 照舊 FAIL。
+- 依這次記錄重判：case 1、2 FAIL（低 VIN 重開後仍認不到），case 3–7 PASS。
+- 測試：`tests/test_host_reboot.py` 改成新行為（重開後認到 → PASS、不進 gate_fails；重開失敗仍 FAIL）。**未實機**。
+
 ## 0.049 CDM：讀取前先寫滿測試範圍（2026-12-07 使用者：「CDM 在 Linux／Win11 分數會一樣？」「發現 Win11 只有一半分數」）
 
 - 實機（中控記錄 09:33–09:39，同一顆碟、1G、1 次 × 5 s）：
