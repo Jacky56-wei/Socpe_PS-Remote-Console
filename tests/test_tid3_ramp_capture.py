@@ -177,6 +177,20 @@ class PlpLearn(unittest.TestCase):
         self.assertTrue(any("PLP" in s for s in logs))
 
 
+class ReportDownPlp(unittest.TestCase):
+    def test_down_not_fail(self):
+        import html as H
+        from scope_wave_saver import report as R
+
+        def it(seq, pg):
+            return {"seq": seq, "means": {"VIN": 3.3, "BUSPG": pg}, "img": None, "how": "", "nv": "", "link": ""}
+        g = [("Case 1 t1 1.65 ms Ramp up", "up", 3.3, [it(1, 3.3)]),
+             ("Case 2 t1 1.65 ms Ramp down", "down", 3.3, [it(2, 0.0)])]
+        out = R._result_html(g, H.escape, lambda p: p, "Test ID 3", "3.3", "")
+        self.assertIn("<td>—（下電）</td>", out)
+        self.assertNotIn("Fail", out)
+
+
 class PlpHold(unittest.TestCase):
     def test_default_5s(self):
         self.assertGreaterEqual(C.OFF_S_DEF, 5.0)

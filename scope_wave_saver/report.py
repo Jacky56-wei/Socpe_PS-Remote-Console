@@ -242,6 +242,12 @@ PF_STYLE = {True: "background:#DAFBE1;color:#1A7F37", False: "background:#FFEBE9
 PLP_PG_V = 1.0       # PLP（BUSPG）判定：BUSPG 平均 > 1.0 V = 拉高 = PLP OK（12-04 使用者：「BUSPG OK」；沒量 VSTR）
 
 
+def _is_down(g):
+    """這一欄是 Test ID 3 的 Ramp down（下電）case"""
+    m = RAMP_RE.search(str(g[0]))
+    return bool(m and m.group(2).lower() == "down")
+
+
 def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case"):
     """12-04 使用者人工報告（Test ID 10）→「照這樣方式做」→「這些輸出 IO 都會看同樣的」（Test ID 3／5／10／11／12）：
     ① Test Result：一欄一個 test case，列 = VIN 設定（有的話）、各訊號平均、每一次認碟（#1、#2…）、PLP（BUSPG）
@@ -296,6 +302,9 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case"):
         cells = ""
         for g in gs:
             a = avg(g[3], "BUSPG")
+            if _is_down(g):                            # 12-07：Ramp down 是下電，BUSPG 本來就會掉 → 不判（不是 Fail）
+                cells += "<td>—（下電）</td>"
+                continue
             cells += "<td>—</td>" if a is None else pf(a > PLP_PG_V)
         rows.append(f"<tr><td>PLP（BUSPG &gt; {PLP_PG_V:g} V）</td>{cells}</tr>")
         tables.append(f"<div class='tw'><table><thead><tr><th>{e(unit_head)}</th>{th}</tr></thead>"
