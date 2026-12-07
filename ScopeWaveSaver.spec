@@ -24,6 +24,7 @@ U2 = ["u2core", "u2core.alias", "u2core.appdirs", "u2core.autoconn", "u2core.bre
       "plp5", "plp5.agent", "plp5.hostio", "lrc_win",                            # 12-02 測試主機自動連線（w2agent／u2agent）
       "serial", "serial.tools.list_ports", "serial.urlhandler.protocol_socket",
       "u2core.vinsv", "u2core.resetprofile",
+      "u2core.chamber", "u2core.chamberpanel", "su221", "su221.tool",            # 12-07 Test ID 10 溫度點（SU-221）
       "u2core.pilltoggle", "u2core.boottime", "u2core.wininspect",               # 12-05 測試主機 Linux／Win11 切換（osswitch.row）
       "win11host", "lrc_scope", "hostcmd", "ssst_theme", "win_update", "win_update_ui"]   # 12-05 Windows 更新（All in Test 同面板）   # 11-29 Test ID 3／5／10／11／12（arbtpl 延遲 import）
 hidden = U2 + ["scope_wave_saver.gui", "scope_wave_saver.capture", "scope_wave_saver.sequencing", "scope_wave_saver.link",

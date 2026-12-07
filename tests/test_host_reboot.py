@@ -178,27 +178,33 @@ class GateRebootTest(unittest.TestCase):
         self.assertTrue(any("重開測試主機後認碟" in x for x in logs))
 
     def test_case_fail_reboot_and_continue(self):
-        # 開始前 ok；case 1 drop（逾時）→ 重開主機（DUT 一起上下電）→ 認到 → 12-07 起判 OK（不記 FAIL）；case 2 照跑
+        # 12-07 使用者：「每個 case 是 power supply enable → Scope trigger stop → NVMe 認碟 → 結果」（選「主機關著上電」）
+        # M.2（VIN 3.3 V）：每個 case PS_ON 放開 → DUT 放電 → ARB 上電＋擷取 → 開主機 → 認碟；每個 case 只開機一次、case 間不另外重開
         cap, logs, calls = _run("drop", gate_s=1, pre=False)
         txt = "\n".join(logs)
         self.assertEqual(cap.done, 2, txt[-600:])
-        self.assertEqual(len(calls), 1)                       # 只有 case 1 認不到才重開
-        self.assertEqual(cap.gate_fails, [])                  # 12-07「不可能全都認不到碟」：重開後認到 = OK
-        self.assertTrue(any("重開測試主機（DUT 一起在這個 case 的 VIN 重新上電）後認到 NVMe → 判 OK" in x for x in logs), txt[-800:])
+        self.assertEqual(len(calls), 2)
+        self.assertEqual(cap.gate_fails, [])
+        self.assertEqual(sum("PS_ON 放開（主機關著）" in x for x in logs), 2, txt[-800:])
+        self.assertFalse(any("個 case 完 → PS_ON 重開測試主機" in x for x in logs))      # case 間不再另外重開
+        # 順序：主機關著 → ARB → 擷取存檔 → 開主機 → 認碟
+        k_off = next(i for i, x in enumerate(logs) if "PS_ON 放開（主機關著）" in x)
+        k_arb = next(i for i, x in enumerate(logs) if "N6705 ARB 啟動" in x and i > k_off)
+        k_on = next(i for i, x in enumerate(logs) if "主機關著：DUT 上電、示波器擷取完成 → 開主機" in x)
+        self.assertLess(k_off, k_arb)
+        self.assertLess(k_arb, k_on)
         import csv as _csv
         rows = list(_csv.DictReader(open(os.path.join(cap.run_dir, "TestID_結果.csv"), encoding="utf-8-sig")))
-        self.assertEqual(rows[0]["PC recognition"], "PASS", rows)
-        self.assertIn("重開測試主機", rows[0]["Notes"])
-        # 12-04 Test ID 10：主機斷電期間 DUT VIN 也放電到 0 V、再回到這個 case 的電壓
-        self.assertTrue(any("主機斷電期間 DUT 也上下電" in x and "回到 3.3 V" in x for x in logs), txt[-800:])
-        self.assertTrue(any("PS_ON 重開" in x or "重開測試主機後" in x for x in logs), txt[-600:])
+        self.assertEqual([r["PC recognition"] for r in rows], ["PASS", "PASS"], rows)
+        self.assertIn("主機關著時 DUT", rows[0]["Notes"])
 
     def test_reboot_failure_reported(self):
         cap, logs, calls = _run("drop", reboot_result=False, gate_s=1, pre=False)
         self.assertTrue(any("繼電器開不起來" in x for x in logs))
         self.assertEqual(cap.done, 2)
-        self.assertIn(1, cap.gate_fails)                      # 重開沒成功 → 照舊記 FAIL
-
+        import csv as _csv
+        rows = list(_csv.DictReader(open(os.path.join(cap.run_dir, "TestID_結果.csv"), encoding="utf-8-sig")))
+        self.assertEqual(rows[0]["PC recognition"], "N/A", rows)              # 主機沒回來 → 判不了（不是 DUT FAIL）
 
 if __name__ == "__main__":
     unittest.main()

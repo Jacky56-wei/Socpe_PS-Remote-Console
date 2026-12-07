@@ -57,7 +57,7 @@ SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level"
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
              "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each",
              "nvme_auto", "nvme_settle", "nvme_timeout", "nvme_retries", "nvme_expect", "nvme_stop_drop", "nvme_remove",
-             "shot_every", "live", "ref", "ps_volt", "ps_curr")
+             "shot_every", "live", "ref", "ps_volt", "ps_curr", "tid10_temps")
 
 
 class _HostS:
@@ -601,7 +601,8 @@ class WaveSaverUI(tk.Tk):
         self._case_off = {}                               # tpl → 不跑的 case idx
         self._case_n = {}
         self._case_ovr = {}                               # tpl → {str(idx): ArbConfig.to_dict()}（匯入／編輯過的 case）
-        self._case_stat = {}                              # tpl → {idx: (進度文字, tag)}（擷取中更新）
+        self._case_stat = {}
+        self._temp_active, self._temp_done, self._temp_stop = False, None, None   # 12-07 Test ID 10 溫度點（SU-221）                              # tpl → {idx: (進度文字, tag)}（擷取中更新）
         self.fig_arb = Figure(figsize=(8.2, 1.7), dpi=96, facecolor="#FFFFFF")
         self.cv_arb = FigureCanvasTkAgg(self.fig_arb, self.arb_tid)
         self.cv_arb.get_tk_widget().pack(fill="x", pady=(4, 0))
@@ -797,6 +798,127 @@ class WaveSaverUI(tk.Tk):
                 row=r * 2 + 1, column=c, sticky="w", padx=(0, 10), pady=(0, 4))
         for c in range(4):
             par.columnconfigure(c, weight=1)
+        if tpl == "SV10":
+            self._cham_rows(par, (len(T.FIELDS.get(tpl, [])) + 3) // 4 * 2)
+
+    # ---- 溫箱 SU-221（12-07 使用者：「在 DC margin 加入 SU-221 0/25/50 degree 控制，會量三種溫度下的 DC margin」）
+    CHAM_KEY = "scope_tid10"
+    CHAM_POLL_S = 5.0                                 # 等到溫時每幾秒讀一次溫度
+
+    def _chamS(self):
+        """All in Test 共用的 shared S（溫箱 COM／鮑率／到溫範圍都跟 All in Test 同一份設定）"""
+        from u2core.shared import get_shared
+        return get_shared(self)
+
+    def _cham_rows(self, par, row):
+        """Test ID 10 參數下面兩列（共用元件 u2core.chamberpanel，跟 All in Test Test ID 10 同一個樣子）：
+          溫度點 [0/25/50] °C　☐ 用溫箱自動設溫（…）到溫 ±  °C 維持  s
+          溫箱 SU-221　COM [ ] [連線]　PV／SV／模式　設溫 [ ] °C [定值運轉] [待機] [SU-221 設定…]"""
+        try:
+            from u2core import chamberpanel as CP
+            S = self._chamS()
+        except Exception as e:  # noqa: BLE001
+            ttk.Label(par, text=f"溫箱 SU-221 元件載入失敗：{type(e).__name__}: {e}", foreground="#cf222e").grid(
+                row=row, column=0, columnspan=4, sticky="w")
+            return
+        r1 = ttk.Frame(par)
+        r1.grid(row=row, column=0, columnspan=4, sticky="w", pady=(2, 0))
+        ttk.Label(r1, text="溫度點").pack(side="left")
+        e = ttk.Entry(r1, textvariable=self._sv("tid10_temps", "0/25/50"), width=12)
+        e.pack(side="left", padx=(4, 2))
+        ttk.Label(r1, text="°C").pack(side="left")
+        self.Tip(e, "勾「用溫箱自動設溫」：每個溫度點 SU-221 設溫、到溫（± 範圍維持 N 秒）才跑完全部勾選的 case，"
+                    "每個溫度一個資料夾、一份報告；沒勾 → 只在目前溫度跑一輪")
+        self.cham_auto = CP.AutoBar(r1, S, self.CHAM_KEY, "每個溫度點自動設溫、到溫才跑全部 case")
+        self.cham_auto.pack(side="left", padx=(14, 0))
+        r2 = ttk.Frame(par)
+        r2.grid(row=row + 1, column=0, columnspan=4, sticky="w", pady=(2, 4))
+        self.cham_ctl = CP.CtlBar(r2, S, busy=lambda: bool(self._temp_active or (self.cap is not None and self.cap.running)))
+        self.cham_ctl.pack(side="left")
+
+    def _tid10_temps(self):
+        """溫度點（°C）：用 / 或 , 分隔；讀不到 → []"""
+        out = []
+        txt = str(self.v["tid10_temps"].get() if "tid10_temps" in self.v else "")
+        for x in txt.replace("，", ",").replace("、", ",").replace("°C", "").replace("/", ",").split(","):
+            try:
+                out.append(float(x.strip()))
+            except ValueError:
+                continue
+        return out
+
+    def _cham_on(self):
+        """Test ID 10 有勾「用溫箱自動設溫」且溫箱連著 → 溫箱 EspecChamber；否則 None"""
+        if self.v["arb_tpl"].get() != "SV10":
+            return None
+        try:
+            from u2core import chamberpanel as CP
+            S = self._chamS()
+            return CP.get(S) if CP.enabled(S, self.CHAM_KEY) else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _temp_run(self, ch, temps, arb, count):
+        """每個溫度點：SU-221 設溫、等到溫 → 跑一輪全部 case（一個 Capture，一份報告）→ 下一個溫度；全部跑完轉待機"""
+        import threading
+        from u2core import chamberpanel as CP
+        S = self._chamS()
+        tol, hold = CP._num(CP.tol_var(S), 1.0), CP._num(CP.hold_var(S), 60.0)   # Tk 變數在主執行緒讀
+        self._temp_stop = threading.Event()
+        self._temp_active = True
+        for b in (self.btn_go, self.btn_arb):
+            b.configure(state="disabled")
+        self.btn_stop.configure(state="normal")
+        ui = lambda fn: self.q_ui.put(("call", fn))  # noqa: E731
+        txt = " → ".join(f"{t:g} °C" for t in temps)
+        self.log(f"🌡 Test ID 10 溫度點 {txt}：每個溫度 SU-221 設溫、到溫（±{tol:g} °C 維持 {hold:g} s）才跑全部 case")
+
+        def job():
+            msg = ""
+            try:
+                for i, t in enumerate(temps):
+                    if self._temp_stop.is_set():
+                        msg = "已停止"
+                        break
+                    ui(lambda t=t, i=i: (self.v_status.set(f"🌡 溫度點 {i + 1}/{len(temps)}：溫箱設 {t:g} °C、等到溫…"),
+                                         self.log(f"🌡 溫度點 {i + 1}/{len(temps)}：溫箱 SU-221 設 {t:g} °C、等到溫")))
+                    reached, pv = ch.soak(t, tol=tol, hold_s=hold, timeout_s=7200.0, poll_s=self.CHAM_POLL_S,
+                                          on_tick=lambda p, sp, el, t=t, i=i: ui(lambda: self.v_status.set(
+                                              f"🌡 溫度點 {i + 1}/{len(temps)}：設 {t:g} °C，目前 {p} °C（{int(el)} s）")),
+                                          stop=self._temp_stop.is_set)
+                    if not reached:
+                        msg = "已停止" if self._temp_stop.is_set() else f"✗ 溫箱 {t:g} °C 等不到溫（2 小時），停止"
+                        break
+                    ui(lambda t=t, pv=pv: self.log(f"✓ 溫箱到溫 {pv} °C（設 {t:g} °C）→ 開始跑 Voltage margin"))
+                    done = threading.Event()
+                    self._temp_done = done
+                    ui(lambda t=t: self.start_capture(count=count, arb=arb, temp=t))
+                    while not done.wait(0.5):
+                        if self._temp_stop.is_set() and not (self.cap is not None and self.cap.running):
+                            break
+                    if self._temp_stop.is_set():
+                        msg = "已停止"
+                        break
+                else:
+                    msg = f"✓ {txt} 全部跑完"
+            except Exception as e:  # noqa: BLE001
+                msg = f"✗ 溫度點流程錯誤：{type(e).__name__}: {e}"
+            finally:
+                try:
+                    ch.standby()                               # 停止控溫、待機（不關冷凍機）
+                except Exception:  # noqa: BLE001
+                    pass
+                ui(lambda: self._temp_end(msg))
+        threading.Thread(target=job, daemon=True, name="tid10-temps").start()
+
+    def _temp_end(self, msg):
+        self._temp_active, self._temp_done = False, None
+        if not (self.cap is not None and self.cap.running):
+            for b in (self.btn_go, self.btn_arb):
+                b.configure(state="normal")
+            self.btn_stop.configure(state="disabled")
+        self.log(f"🌡 Test ID 10 溫度點：{msg}（溫箱轉待機）")
+        self.v_status.set(f"🌡 Test ID 10 溫度點：{msg}（溫箱轉待機）")
 
     # ---- case 表
     def _case_fill(self):
@@ -2814,9 +2936,17 @@ class WaveSaverUI(tk.Tk):
             n = int(float(self.v["arb_loops"].get())) if loops is None else int(loops)
         except ValueError:
             n = 1
-        self.start_capture(count=0 if n <= 0 else n * arb["nsweep"], arb=arb)
+        count = 0 if n <= 0 else n * arb["nsweep"]
+        ch = self._cham_on()
+        temps = self._tid10_temps()
+        if ch is not None and temps and count > 0:
+            if self._temp_active or (self.cap is not None and self.cap.running):
+                return
+            self._temp_run(ch, temps, arb, count)
+            return
+        self.start_capture(count=count, arb=arb)
 
-    def start_capture(self, count=None, arb=None):
+    def start_capture(self, count=None, arb=None, temp=None):
         from .capture import Capture
         if self.cap is not None and self.cap.running:
             return
@@ -2831,6 +2961,9 @@ class WaveSaverUI(tk.Tk):
         cfg = self._capture_cfg(count)
         if arb:
             cfg["arb"] = arb
+        if temp is not None:                              # 12-07 溫度點：資料夾名稱、報告標題帶溫度
+            cfg["temp_c"] = float(temp)
+            cfg["prefix"] = "_".join(x for x in (cfg.get("prefix", ""), f"{float(temp):g}C") if x)
         m = self.master_model.get()
         s = SLAVE_DEF if m == MASTER_DEF else MASTER_DEF
         self.cap = Capture({"master": self.links[m], "slave": self.links[s]}, cfg, log=self.log,
@@ -2855,6 +2988,8 @@ class WaveSaverUI(tk.Tk):
         self._prog_tick()                 # 要在 cap.start() 之後：之前 running 還是 False，計時器一開始就停掉（12-04 實機）
 
     def stop_capture(self):
+        if getattr(self, "_temp_stop", None) is not None:
+            self._temp_stop.set()                         # 溫度點流程：等到溫中也能停
         if self.cap is not None:
             self.cap.stop()
             self.log("■ 停止（等這一次結束）")
@@ -3023,9 +3158,15 @@ class WaveSaverUI(tk.Tk):
             if str(self.pb.cget("mode")) == "indeterminate":       # determinate 的 stop() 會把進度歸零 → 只停跑馬燈
                 self.pb.stop()
                 self.pb.configure(mode="determinate", value=0)
-            for b in (self.btn_go, self.btn_arb):
-                b.configure(state="normal")
-            self.btn_stop.configure(state="disabled")
+            if self._temp_active:                          # 溫度點流程還沒完：按鈕維持跑中，通知流程換下一個溫度
+                if kind == "error" and self._temp_stop is not None:
+                    self._temp_stop.set()                  # 擷取出錯 → 不跑下一個溫度
+                if self._temp_done is not None:
+                    self._temp_done.set()
+            else:
+                for b in (self.btn_go, self.btn_arb):
+                    b.configure(state="normal")
+                self.btn_stop.configure(state="disabled")
             self._sync_pill()
             if d.get("dir") or (self.cap and self.cap.run_dir):
                 self._last_run = d.get("dir") or self.cap.run_dir
