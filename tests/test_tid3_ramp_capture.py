@@ -191,6 +191,23 @@ class ReportDownPlp(unittest.TestCase):
         self.assertNotIn("Fail", out)
 
 
+class RampWaveGrid(unittest.TestCase):
+    def test_t1_rows_up_down_side_by_side(self):
+        import html as H
+        from scope_wave_saver import report as R
+
+        def it(seq, lab):
+            return {"seq": seq, "label": lab, "img": f"/x/{seq}.png", "how": "主觸發", "nv": "OK" if "up" in lab else ""}
+        ramp = {0.00165 * 1e3: {"up": [it(1, "t1 1.65 ms Ramp up")], "down": [it(2, "t1 1.65 ms Ramp down")]},
+                165.0: {"up": [it(3, "t1 165 ms Ramp up")], "down": []}}
+        out = R._ramp_wave_grid(ramp, H.escape, lambda p: p)
+        self.assertIn("<th>Power On（Ramp up）</th><th>Power Off（Ramp down）</th>", out)
+        self.assertLess(out.index("t1 1.65 ms"), out.index("t1 165 ms"))
+        row = out[out.index("t1 1.65 ms"):out.index("t1 165 ms")]
+        self.assertLess(row.index("/x/1.png"), row.index("/x/2.png"))         # 同一列：up 在左、down 在右
+        self.assertIn("沒有這個 case", out[out.index("t1 165 ms"):])
+
+
 class PlpHold(unittest.TestCase):
     def test_default_5s(self):
         self.assertGreaterEqual(C.OFF_S_DEF, 5.0)
