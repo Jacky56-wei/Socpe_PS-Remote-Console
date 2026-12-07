@@ -9,6 +9,41 @@
 
 ## 更新紀錄
 
+## 0.062 CDM 顯示 w2agent 背後診斷（2026-12-07 使用者：「CDM Linux／Win11 有落差」「Agent 不能看出問題嗎」「背後診斷就好」）
+
+- All in Test w2agent 2.3（Autotest_tool 0.305）每次 `@cdm` 跑完自動診斷：環境（I/O 優先順序、電源計畫、ASPM、link、驅動）、
+  佇列有沒有並行（RND4K Q32T16 ÷ Q1T1 讀 < 4 倍算沒並行），疑似才用 w2agent 子行程／WMI 獨立行程各重跑 3 s 比對，
+  給結論：w2agent 的問題／Win11 本身（列出可疑設定）／當時暫時現象／正常。
+- 這裡（Win11 測試主機）：CDM 視窗記錄框多一行「🔎／⚠ 背後診斷：…」，存 CSV／複製文字開頭多一列「背後診斷」。不加按鈕。
+  舊版 w2agent 沒有這行 → 照常。Linux（fio）不做這個診斷。
+- 要 Win11 升到 2.3：中控 PC 的 Autotest_tool pull 到含 0.305 的 main，連上 Win11 時自動升級。
+- 測試：`tests/test_cdm.py` 加 `test_win_background_diag`。
+
+## 0.061 型號／容量／PCBA 版本／測試人員輸入（同 All in Test）帶入報告；沒進溫箱一律標 25 °C 室溫（2026-12-07 使用者）
+
+使用者：「Dual scope 多一個案子 容量 版本輸入（跟 All in Test 一樣）爾後帶入報告內，還有沒有進溫箱的一律標 25 度室溫」
+
+- **主視窗上方一排**（工具列、狀態列下面，跟 All in Test 主視窗最上方同一排、同字級）：型號（案子，例 PJ2）／容量（例 960G）／
+  PCBA 版本（下拉讀 All in Test `pcba_matrix`，也可手打）／測試人員（第一次 = Windows 使用者名稱）；記住上次輸入（settings）。
+- **報告**：開始擷取時寫進 `run_info.json`（`dut_manual`）；表頭「受測裝置」最前面列「型號（人工輸入）／容量（人工輸入）／PCBA 版本」
+  （欄名同 All in Test `reporthdr.MANUAL_FIELDS`，空白不列），「測試資訊」加「測試人員」「溫度」。
+- **溫度**：有 SU-221 溫度點 → 用溫箱溫度；沒進溫箱一律 **25 °C（室溫）**——報告標題「Test ID n · 25 °C」、測試資訊「溫度 25 °C（室溫（沒進溫箱））」、
+  Test ID 10 IO 表的輸入變因「… @ 25 °C」。舊的 run 資料夾重產報告也照這個規則。
+- 測試：`tests/gui_dut_fields.py`（欄位真的有顯示＋寬高、存檔、擷取後報告表頭）。
+
+## 0.060 Test ID 10 報告對齊 All in Test：直接用 All in Test 的 IO Measurement 統一表（2026-12-07 使用者選「全部對齊 All in Test」）
+
+- All in Test 的 Test ID 10 報告實際是 `u2core.iotable.report_parts`（11-12 使用者核准的 IO Measurement 統一表），這裡直接呼叫同一份程式：
+  ① **結果摘要**（一個準位一列：判定、VIN 對 ARB、到正常輸出 = DesignSpec min／max「是 n／判 m」、沒到／缺的通道、備註）
+  ② **VIN 對保護門檻（OVP／UVLO）**（Autotest_tool 0.304 才有；舊版 Autotest_tool → 不放、log 提醒）
+  ③ **IO Measurement 明細**（一個準位 × 一根通道：示波器 · CH、訊號名、正常值（DesignSpec）、實測 mean／min／max、到正常輸出；收合）
+  ④ **VIN 保護門檻定義**（收合）
+- 每一次擷取 = 一筆 IO 紀錄：各通道波形讀這次存的 .trc（沒有讀 .csv，等距抽 5000 點）、P Mean 放 means、認碟結果照原判定。
+- DUT 設計表照 VIN 標稱選（`powerprofile.match_vin`：M.2 → M2_3V3、U.2 → U2_12V），出完表改回原本的設計表。
+- 0.059 的自組 Test Result 表、設計值欄、底色、設計範圍 Pass／Fail 列拿掉（改由 All in Test 的「到正常輸出」）；通道對照＋波形一列三張照舊。
+  其他 Test ID（3／5／11／12）的 Test Result 表不變。擷取 log 文字改「設計值對照（參考，不判）」。
+- 之後流程（使用者 12-07）：先在這個小 UI 確認 Abnormal VIN，再移植到 All in Test。
+
 ## 0.059 DC margin（Test ID 10）帶入 EQ1／PJ2 設計值比較，加 OVP／UVLO 門檻（2026-12-07 使用者）
 
 使用者：「DC margin 帶入 EQ1／PJ2 比較」「OVP／UVLO spec in」

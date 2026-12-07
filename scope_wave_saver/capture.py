@@ -1280,8 +1280,8 @@ class Capture:
             _t, lo, hi = ref["volt"][n]
             (ok if j == "in" else bad).append(f"{n} {v:.4g} V（{lo:g}–{hi:g}）" + ("" if j == "in" else
                                                                                " 偏低" if j == "low" else " 偏高"))
-        if ok or bad:
-            self.log(f"第 {seq} 次 {ref['dut']} 設計對照：" + ("全部在設計範圍內" if not bad else "⚠ 超出 " + "、".join(bad))
+        if ok or bad:                                          # 12-07 對齊 All in Test：Test ID 10 設計值只當參考、不判
+            self.log(f"第 {seq} 次 {ref['dut']} 設計值對照（參考，不判）：" + ("都在設計範圍內" if not bad else "設計範圍外 " + "、".join(bad))
                      + (f"；範圍內 {len(ok)} 個" if bad and ok else ""))
         v = means.get("VIN")                                   # 12-07「OVP／UVLO spec in」：VIN 碰到哪些保護門檻
         hits = []
@@ -1290,7 +1290,7 @@ class Capture:
             if j in ("edge", "hit"):
                 hits.append(f"{lim['name']} {lim['lo']:.3g}–{lim['hi']:.3g} V（{'臨界' if j == 'edge' else '越過'}）")
         if hits:
-            self.log(f"第 {seq} 次 VIN {v:.4g} V 碰到保護門檻：" + "、".join(hits))
+            self.log(f"第 {seq} 次 VIN {v:.4g} V 碰到保護門檻（參考）：" + "、".join(hits))
 
     def _vin_nominal(self, ch):
         """這個 ARB 通道的 VIN 標稱（Test ID 參數 vin）；沒有 → None"""
