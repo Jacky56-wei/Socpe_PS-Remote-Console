@@ -225,6 +225,7 @@ class Capture:
         self.log(f"▶ 開始擷取：{'一直到 ■ 停止' if n_tot <= 0 else f'{n_tot} 次'} → {self.run_dir}")
         seq = 1
         try:
+            self._drop_off_traces()
             self._pm_setup()
             self._vstate_init()
             self._nvme_precheck(n_tot)
@@ -294,6 +295,27 @@ class Capture:
                     self.log(f"⚠ HTML 報告產生失敗：{type(e).__name__}: {e}")
             self.emit("finished", {"n": self.done, "N": n_tot, "dir": self.run_dir, "gaps": list(self.gaps), "report": rep})
 
+    def _drop_off_traces(self):
+        """12-07 使用者：「slave 我把 IBUS disable」→ 示波器上關掉的通道（Cn:TRACE? = OFF）這次不讀、不存、不畫
+        （以前照樣讀 → 關掉的通道讀不到波形）。讀不到 TRACE? → 照舊讀"""
+        roles = {ln.model: ln for ln in self.links.values()}
+        for m, chans in list((self.cfg.get("chans") or {}).items()):
+            ln = roles.get(m)
+            if ln is None:
+                continue
+            keep, off = [], []
+            for ch, nm in chans:
+                try:
+                    st = str(ln.q(f"C{ch}:TRACE?")).upper()
+                except Disconnected:
+                    raise
+                except Exception:  # noqa: BLE001
+                    st = ""
+                (off if st.split()[-1:] == ["OFF"] or st.endswith(" OFF") else keep).append((ch, nm))
+            if off:
+                self.cfg["chans"][m] = keep
+                self.log(f"{m}：示波器上關掉的通道這次不讀：" + "、".join(f"C{ch} {nm}" for ch, nm in off))
+
     # ---------------------------------------------------------------- 12-05 示波器 P 量測（固定）
     def _pm_setup(self):
         """2026-12-05 使用者：「CH1–CH11 P measurement 示波器要 mean；CH9/10 要有 rise time、delta time」
@@ -329,8 +351,26 @@ class Capture:
                 except Exception:  # noqa: BLE001
                     pass
 
+    def _label_spread(self):
+        """每次 arm 前：各通道 Label 依目前時基水平錯開（busname.label_pos_cmds），不疊在觸發點（12-07 使用者）"""
+        from . import busname as BN
+        for ln in self.links.values():
+            chans = (self.cfg.get("chans") or {}).get(ln.model) or []
+            if not chans:
+                continue
+            try:
+                td = _num(ln.q("TIME_DIV?"))
+                dl = _num(ln.q("TRIG_DELAY?")) or 0.0
+                for c in BN.label_pos_cmds(chans, td, dl):
+                    ln.w(c)
+            except Disconnected:
+                raise
+            except Exception:  # noqa: BLE001
+                pass
+
     def _pm_show(self):
         """每次 arm 前確認兩台的量測列有顯示（重連／別人按掉也會補回來；只送 ShowMeasure，不重設 P）"""
+        self._label_spread()
         if not self._pm_slots:
             return
         for ln in self.links.values():
