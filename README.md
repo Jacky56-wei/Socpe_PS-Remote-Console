@@ -9,6 +9,18 @@
 
 ## 更新紀錄
 
+## 0.061 型號／容量／PCBA 版本／測試人員輸入（同 All in Test）帶入報告；沒進溫箱一律標 25 °C 室溫（2026-12-07 使用者）
+
+使用者：「Dual scope 多一個案子 容量 版本輸入（跟 All in Test 一樣）爾後帶入報告內，還有沒有進溫箱的一律標 25 度室溫」
+
+- **主視窗上方一排**（工具列、狀態列下面，跟 All in Test 主視窗最上方同一排、同字級）：型號（案子，例 PJ2）／容量（例 960G）／
+  PCBA 版本（下拉讀 All in Test `pcba_matrix`，也可手打）／測試人員（第一次 = Windows 使用者名稱）；記住上次輸入（settings）。
+- **報告**：開始擷取時寫進 `run_info.json`（`dut_manual`）；表頭「受測裝置」最前面列「型號（人工輸入）／容量（人工輸入）／PCBA 版本」
+  （欄名同 All in Test `reporthdr.MANUAL_FIELDS`，空白不列），「測試資訊」加「測試人員」「溫度」。
+- **溫度**：有 SU-221 溫度點 → 用溫箱溫度；沒進溫箱一律 **25 °C（室溫）**——報告標題「Test ID n · 25 °C」、測試資訊「溫度 25 °C（室溫（沒進溫箱））」、
+  Test ID 10 IO 表的輸入變因「… @ 25 °C」。舊的 run 資料夾重產報告也照這個規則。
+- 測試：`tests/gui_dut_fields.py`（欄位真的有顯示＋寬高、存檔、擷取後報告表頭）。
+
 ## 0.060 Test ID 10 報告對齊 All in Test：直接用 All in Test 的 IO Measurement 統一表（2026-12-07 使用者選「全部對齊 All in Test」）
 
 - All in Test 的 Test ID 10 報告實際是 `u2core.iotable.report_parts`（11-12 使用者核准的 IO Measurement 統一表），這裡直接呼叫同一份程式：
