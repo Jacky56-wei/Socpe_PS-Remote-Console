@@ -9,6 +9,18 @@
 
 ## 更新紀錄
 
+## 0.047 P 量測 Mean = 穩態值、M.2 報告目的不再寫 12 V（2026-12-07 使用者：「每個 case 抓的波形 P 都有問題，非 ARB 電壓」「Mean 是穩態後的值」「是 M.2 為何還有 12 V」）
+
+- 實機（12-07 09:07，Test ID 10 case 1 VIN 90 % = 2.97 V）：P1 Mean(VIN) = 2.19 V、Mean(CORE) = 0.57 V——Mean 算的是**整個畫面**，觸發前還沒上電的 0 V 那段也平均進去。
+- 修正：Mean 加 **Gate**（`app.Measure.Pn.GateStart／GateStop`，水平格 0–10），只算穩定段：
+  - 上電（觸發 ↑）：觸發點後 0.3 格起取 **2 格**；下電（觸發 ↓）：觸發點前 0.3 格往前 2 格。只取 2 格是因為實機輔 6104B 觸發後約 +250 ms BUSPG／IBUS 又掉下來，取到右緣會被拉低。
+  - 觸發點位置用這台示波器目前的 T/div、Delay 算（第 5 + Delay/T/div 格）；剩不到 1 格就用整個畫面。
+  - PC 計算用同一段（相對觸發的秒數），示波器值和 PC 值照樣比對；Rise、Δt 仍用整個畫面。
+  - 記錄列每台寫一行「P Mean 量測範圍：第 a–b 格（觸發後穩定段 +x～+y ms）」。
+- 用這次實機存下的波形重算：VIN 2.19 → **2.940 V**（ARB 2.97 V，帶載壓降約 30 mV）、CORE 0.569 → **0.771 V**。
+- 報告 case「目的」：All in Test 的 Test ID 目的（`u2core.vinsv.PURPOSE`）寫的是 U.2 12 V。這組 ARB 的 VIN 標稱 < 6 V（M.2）時改用 M.2 說明（Test ID 3／5／10／11／12，數值取這次 ARB 設定，例：「Voltage margin With VIN（M.2，VIN 標稱 3.3 V）。本次 ARB 準位 = 標稱 × 90／92.5／…／110 %…」）；U.2 照 All in Test 原文。
+- 測試：`tests/test_pmeas_fixed.py` 加 Gate 格數（主 8208HD 實機時基、下電、太靠邊、夾到右緣）、指令、PC 計算（上電前 0 V、後面又掉下來都不拉低 Mean）、M.2 目的（不含 12 V；U.2／自訂 ARB 不改）。**未實機**：示波器上 Gate 範圍與數值要再看一次實圖。
+
 ## 0.046 認碟修正：Win11 認不到、rescan 疊一堆（2026-12-07 使用者：「認碟有 BUG？All in Test 可認到，這個 UI 不行」）
 
 - 實機記錄（中控電腦 `scope_wave_saver.log`，Win11 測試主機）：一秒內疊了幾十個「測試主機 NVMe rescan」，w2agent 被 pnputil／PowerShell 塞爆 → 「無回應 (run, 40s)」、斷線重連，列舉結果 0 顆；疊的請求清完後（08:52）就認到 1 顆。

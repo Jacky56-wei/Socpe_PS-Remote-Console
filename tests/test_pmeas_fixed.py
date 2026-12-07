@@ -96,3 +96,51 @@ class CaptureWritesTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class MeanGateTest(unittest.TestCase):
+    """12-07「每個 case 抓的波形 P 都有問題，非 ARB 電壓」：Test ID 10 case 1（VIN 90 % = 2.97 V），
+    整個畫面 Mean 含上電前 0 V → 2.19 V；改成只算觸發後穩定段 → ≈ 2.97 V"""
+
+    def test_gate_divs(self):
+        g = PM.mean_gate(0.01, -0.0152, "POS")                 # 實機主 8208HD：觸發在第 3.48 格
+        self.assertAlmostEqual(g[0], 3.78, places=2)
+        self.assertAlmostEqual(g[1], 5.78, places=2)                 # 穩態只取 2 格
+        self.assertAlmostEqual(g[2][0], 0.003, places=6)        # 觸發後 3 ms 起
+        g = PM.mean_gate(0.05, -0.1, "NEG")                     # 下電：左緣 → 觸發前
+        self.assertAlmostEqual(g[0], 0.7, places=3)
+        self.assertAlmostEqual(g[1], 2.7, places=3)
+        self.assertIsNone(PM.mean_gate(0.01, 0.048, "POS"))     # 觸發點在 9.8 格 → 剩不到 1 格 → 整個畫面
+        g = PM.mean_gate(0.01, 0.035, "POS")                    # 觸發在 8.5 格 → 8.8–10（夾到右緣）
+        self.assertEqual(g[1], 10.0)
+
+    def test_cmds_and_local(self):
+        import numpy as np
+        sl = PM.apply_gate(PM.parse(PM.fixed_rows("6104B"), "6104B", 4), PM.mean_gate(0.05, -0.1, "POS"))
+        cmds = PM.setup_cmds(sl, PM.inst_max("6104B"))
+        self.assertIn("VBS 'app.Measure.P1.GateStart = 3.3'", cmds)
+        self.assertIn("VBS 'app.Measure.P1.GateStop = 5.3'", cmds)
+        self.assertIn("VBS 'app.Measure.P4.GateStart = 0'", cmds)          # Rise 整個畫面
+        t = np.linspace(-0.15, 0.35, 5001)                                   # 6104B 畫面 −150～+350 ms
+        vin = np.where(t < -0.012, 0.0, 2.97)                                # 觸發前 12 ms 上電
+        vin = np.where(t > 0.25, 0.0, vin)                                   # +250 ms 後又掉（實機 BUSPG 那樣）
+        whole = float(vin.mean())
+        self.assertLess(whole, 2.5)                                          # 舊做法：被 0 V 拉低
+        v = PM.local(sl[0], {1: (t, vin)})
+        self.assertAlmostEqual(v, 2.97, places=3)
+
+
+class M2PurposeTest(unittest.TestCase):
+    """12-07「是 M.2 為何還有 12 V」：VIN 3.3 V 的 ARB → 報告目的用 M.2 說明，不寫 12 V"""
+
+    def test_m2(self):
+        from scope_wave_saver.report import m2_purpose
+        ch = {"test_id": 10, "vin": "3.3", "pct": "90/92.5/95/100/105/107.5/110"}
+        t = m2_purpose(ch)
+        self.assertIn("M.2", t)
+        self.assertIn("3.3 V", t)
+        self.assertNotIn("12 V", t)
+        for tid in (3, 5, 11, 12):
+            self.assertNotIn("12 V", m2_purpose(dict(ch, test_id=tid)))
+        self.assertIsNone(m2_purpose(dict(ch, vin="12")))            # U.2：照 All in Test
+        self.assertIsNone(m2_purpose({"vin": "3.3"}))                # 自訂 ARB（沒有 Test ID）

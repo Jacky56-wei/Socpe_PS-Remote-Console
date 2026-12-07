@@ -78,6 +78,46 @@ def fixed_rows(model, nch=None):
     return rows
 
 
+GATE_MARGIN_DIV = 0.3     # 觸發點往穩定段多讓 0.3 格（避開觸發附近的轉態）
+GATE_SPAN_DIV = 2.0       # 穩態段只取 2 格（12-07 實機：輔 6104B 觸發後 +250 ms BUSPG／IBUS 又掉下來，取到右緣會被拉低）
+
+
+def trig_div(tdiv, delay):
+    """LeCroy：畫面左緣時間 = −5·T/div − Delay → 觸發點在第幾格（0–10）"""
+    return 5.0 + float(delay) / float(tdiv)
+
+
+def mean_gate(tdiv, delay, slope="POS"):
+    """2026-12-07 使用者：「每個 case 抓的波形 P 都有問題，非 ARB 電壓」
+    （VIN 90 % = 2.97 V 的 case，整個畫面平均含上電前 0 V → Mean 2.19 V）→ Mean 只算穩定段：
+    使用者：「Mean 是穩態後的值」→ 上電（觸發 ↑）= 觸發點後 0.3 格起取 2 格；下電（觸發 ↓）= 觸發點前 0.3 格往前 2 格。
+    → (示波器 Gate 起, 止（格）, PC 用的 (t0, t1) 秒，相對觸發)；觸發點太靠邊（剩不到 1 格）→ None（整個畫面）"""
+    try:
+        tdiv, delay = float(tdiv), float(delay)
+    except (TypeError, ValueError):
+        return None
+    if tdiv <= 0:
+        return None
+    td = trig_div(tdiv, delay)
+    if str(slope or "POS").upper().startswith("NEG"):
+        g0, g1 = td - GATE_MARGIN_DIV - GATE_SPAN_DIV, td - GATE_MARGIN_DIV
+    else:
+        g0, g1 = td + GATE_MARGIN_DIV, td + GATE_MARGIN_DIV + GATE_SPAN_DIV
+    g0, g1 = max(0.0, g0), min(10.0, g1)
+    if g1 - g0 < 1.0:
+        return None
+    return round(g0, 3), round(g1, 3), ((g0 - td) * tdiv, (g1 - td) * tdiv)
+
+
+def apply_gate(slots, gate):
+    """Mean 列加上 Gate（gate = mean_gate() 的結果；None → 清掉、整個畫面）"""
+    for sl in slots:
+        if sl["param"] == "MEAN":
+            sl["gate"] = (gate[0], gate[1]) if gate else None
+            sl["tgate"] = gate[2] if gate else None
+    return slots
+
+
 def global_ch(model, ch):
     return CH_BASE.get(model, 0) + int(ch)
 
@@ -209,6 +249,11 @@ def local(sl, waves):
     if p == "MIN":
         return float(y.min())
     if p == "MEAN":
+        tg = sl.get("tgate")                       # 12-07：跟示波器 Gate 同一段（相對觸發的秒數）
+        if tg:
+            m = (t >= tg[0]) & (t <= tg[1])
+            if m.sum() >= 3:
+                return float(y[m].mean())
         return float(y.mean())
     if p == "PKPK":
         return float(y.max() - y.min())
@@ -297,6 +342,9 @@ def setup_cmds(slots, im):
             cmds.append(f'VBS \'app.Measure.P{i}.Source1 = "{fm[(sl["ch1"], sl["ch2"])]}"\'')
             continue
         cmds.append(f'VBS \'app.Measure.P{i}.Source1 = "C{sl["ch1"]}"\'')
+        g0, g1 = sl.get("gate") or (0.0, 10.0)               # 12-07：Mean 只算穩定段（Gate，水平格 0–10）；其他參數整個畫面
+        cmds.append(f"VBS 'app.Measure.P{i}.GateStart = {g0:.4g}'")
+        cmds.append(f"VBS 'app.Measure.P{i}.GateStop = {g1:.4g}'")
         if sl.get("ch2"):
             cmds.append(f'VBS \'app.Measure.P{i}.Source2 = "C{sl["ch2"]}"\'')
         if sl["param"] == "DTLEV":

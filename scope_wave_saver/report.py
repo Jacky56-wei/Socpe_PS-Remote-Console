@@ -154,6 +154,31 @@ def _uniq_join(parts):
     return out
 
 
+def m2_purpose(ch):
+    """2026-12-07 使用者：「是 M.2 為何還有 12 V」→ All in Test 的 Test ID 目的（u2core.vinsv.PURPOSE）寫的是 U.2 12 V；
+    這組 ARB 的 VIN 標稱 < 6 V（M.2 3.3 V）時改用 M.2 的說明（數值取這次 ARB 設定，不另造限值）。U.2 → None（照 All in Test）"""
+    try:
+        vin = float(str((ch or {}).get("vin") or "").split("/")[0])
+    except ValueError:
+        return None
+    tid = (ch or {}).get("test_id")
+    if not tid or vin >= 6.0:
+        return None
+    pct = str(ch.get("pct") or "").replace("/", "／")
+    txt = {
+        3: f"測量目的：Voltage ramp（M.2，VIN 標稱 {vin:g} V）。VIN 依 ARB 設定的 t1 斜率 Ramp up／Ramp down，確認各 rail 上／下電時序與認碟。",
+        5: f"測量目的：Reset Circuit（M.2，VIN 標稱 {vin:g} V）。M.2 沒有 Reset IC，V_RST_N 由 RT5147 nRESET 送出；"
+           "VIN 階梯看 RSTn 觸發時的 VIN 電壓與 VIN→RSTn 時間。",
+        10: f"測量目的：Voltage margin With VIN（M.2，VIN 標稱 {vin:g} V）。本次 ARB 準位 = 標稱 × {pct or '各百分比'} %"
+            "，每個準位上電後確認各 rail 時序、穩態電壓（P Mean）與認碟；設計檔沒寫的百分比不另造限值。",
+        11: f"測量目的：Power Instantaneous ON Off（M.2，VIN 標稱 {vin:g} V）。VIN ON 時間 t 後 OFF 2 s 再 ON，"
+            "輸出看 VIN、VBUS、RSTn，每個 case 後重掃碟盤、認碟。",
+        12: f"測量目的：Power Brownout（M.2，VIN 標稱 {vin:g} V）。VIN 以 1 ms 降到中間電位、停 Short／Long 後回到 {vin:g} V，"
+            "確認 PC recognition；每個 pattern 測完重掃碟盤、認碟。",
+    }.get(int(tid))
+    return txt
+
+
 def _cases(run_dir, caps, s_rows, col, t_rows):
     """每一次擷取（= 每個 ARB case）一段：判定、明細、實圖（兩台上下）、ARB 波形、各通道波形、原始檔連結。
     2026-12-02 使用者：「波形和實圖要放進 HTML，且 ARB CASE 也要有單一張波形」（取代同日「每次截取不用秀到 html」）"""
@@ -175,7 +200,8 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
         case = _uniq_join((f"Case {ch['case']}" if ch.get("case") else "", ch.get("case_label", ""), ch.get("sweep", "")))
         title = f"#{seq}　" + (f"{ch.get('template_name', '')}　{case}" if ch else "只擷取") + \
             (f"　{col(row, '方向')}" if col(row, "方向") else "")
-        kvs = [("觸發時間", str(js.get("time", "")).replace("T", " ")), ("觸發方式", col(row, "觸發方式")),
+        kvs = ([("目的", m2_purpose(ch))] if m2_purpose(ch) else []) + [
+               ("觸發時間", str(js.get("time", "")).replace("T", " ")), ("觸發方式", col(row, "觸發方式")),
                ("輔觸發", "Y" if js.get("slave_triggered") else "N"), ("方向", col(row, "方向")),
                ("ARB", " ".join(str(x) for x in (f"CH{ch.get('ch')}" if ch.get("ch") else "", ch.get("template_name", ""), case,
                                                 f"{ch['duration_s'] * 1e3:.1f} ms" if ch.get("duration_s") else "") if x)),
