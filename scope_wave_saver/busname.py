@@ -44,7 +44,13 @@ def label_off_cmds(ch):
 
 
 def probe_alias(query):
+    """2026-12-07 修：CMR? 是「上一個錯誤」累積值，先讀一次清掉（之前前面步驟留下的舊錯誤 → 誤判不支援 Alias，
+    結果只寫 Label、示波器底下通道名稱還是舊的，例：主 C1 留著 All in Test Test ID 1 的 VIN、C2 IVIN）"""
     try:
+        try:
+            query("CMR?")                                     # 清掉前面留下的舊錯誤碼
+        except Exception:  # noqa: BLE001
+            pass
         ok = bool(re.fullmatch(r"\d+", _vbs_val(query("VBS? 'return=Len(app.Acquisition.C1.Alias)'"))))
         if ok:
             nums = re.findall(r"-?\d+", str(query("CMR?")))
@@ -72,11 +78,31 @@ def set_names(write, query, pairs, mode="name", log=print, clear_empty=False):
             for c in (label_off_cmds(ch) if blank else label_cmds(ch, name)):
                 write(c)
         done.append((ch, "" if blank else label_text(name, ch)))
+    bad = []
+    if alias_ok and query is not None:                      # 12-07：寫完讀回 Alias，對不上就回報（不再一律 OK）
+        for ch, name in pairs:
+            want = alias_text(name, ch) if str(name or "").strip() else ""
+            if not want and not clear_empty:
+                continue
+            got = read_alias(query, ch)
+            if got is None or got != want:
+                bad.append(f"C{int(ch)} 通道名稱讀回「{got if got is not None else '?'}」≠「{want or '(清除)'}」")
     if log and done:
         how = {"name": "通道名稱 Alias", "label": "波形 Label", "both": "Alias + Label"}[mode]
         log(f"bus name（{how}）：" + "、".join(f"C{c}={n or '(清除)'}" for c, n in done)
             + ("" if alias_ok is not False else "；這台 MAUI 不支援 Alias → 改寫 Label"))
-    return {"alias": alias_ok, "set": done}
+    return {"alias": alias_ok, "set": done, "bad": bad}
+
+
+def read_alias(query, ch):
+    """讀回 Cn 的通道名稱（Alias）；沒設 → ""；讀不到 → None"""
+    try:
+        n = _vbs_val(query(f"VBS? 'return=Len(app.Acquisition.C{int(ch)}.Alias)'"))
+        if not re.fullmatch(r"\d+", n):
+            return None
+        return "" if int(n) == 0 else _vbs_val(query(f"VBS? 'return=app.Acquisition.C{int(ch)}.Alias'")).strip().strip('"')
+    except Exception:  # noqa: BLE001
+        return None
 
 
 def read_names(query, chs):
