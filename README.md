@@ -9,6 +9,14 @@
 
 ## 更新紀錄
 
+## 0.045 示波器通道名稱（Alias）沒改 修正（2026-12-07 使用者：「示波器底下 ch name 沒改？」）
+
+- 實機截圖（12-04 擷取）：主 8208HD 波形 Label 是對的（CORE、DDRVPP…），但 P 量測顯示 `max(VIN)`、`max(IVIN)` —— 主 C1／C2 的**通道名稱（Alias）還是 All in Test Test ID 1 留下的 VIN／IVIN**，連線背景設定卻一律顯示「bus name：OK」。
+- 原因：判斷支不支援 Alias 時讀 `CMR?`，讀到前面步驟留下的舊錯誤碼 → 誤判「不支援」→ 只寫 Label、不寫 Alias。
+- 修正（`busname.py`）：判斷前先讀一次 `CMR?` 清掉舊錯誤；連線時 Alias＋Label 兩個都寫（mode both）；**寫完讀回每個 CH 的 Alias**，對不上 → 背景設定那步顯示紅字（哪一 CH 讀回什麼），不再一律 OK；成功時顯示「C1=CORE、C2=DDRVPP…」。
+- 改完後 P 量測來源也會顯示訊號名稱（例：`mean(CORE)`）。
+- 測試：新增 `tests/test_busname_alias.py`（舊錯誤碼不再擋 Alias、讀回不符會回報）。**未實機**：重開程式連上後看示波器底下名稱與 ① 背景設定那行。
+
 ## 0.044 Auto scale 全自動（2026-12-07 使用者：「再確定 auto scale 波形要自動化」）
 
 - **不用勾選**：② 的「沒觸發也存波形＋Auto scale」勾選框拿掉，改成一行「Auto scale：自動（每次擷取後）」。沒觸發一律強制擷取存波形。

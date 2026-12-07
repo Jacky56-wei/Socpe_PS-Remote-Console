@@ -2606,8 +2606,17 @@ class WaveSaverUI(tk.Tk):
             return not bad, "；".join(bad) or ("AUX OUT = TriggerOut" if role == "master" else "EX10 0.5 V ↑")
 
         def names():
-            r = BN.set_names(dev.w, dev.q, self.snap["names"].get(m, []), mode="name", log=None)
-            return True, f"{len(r['set'])} CH"
+            # 12-07 使用者：「示波器底下 ch name 沒改？」→ 通道名稱（Alias，畫面底下 descriptor／P 量測來源名稱）＋波形 Label
+            # 兩個都寫（both），寫完讀回 Alias；不支援 Alias 或讀回不符 → 不再顯示 OK，紅字說哪一 CH
+            if dev.sim:
+                r = BN.set_names(dev.w, dev.q, self.snap["names"].get(m, []), mode="label", log=None)
+                return True, f"模擬：{len(r['set'])} CH"
+            r = BN.set_names(dev.w, dev.q, self.snap["names"].get(m, []), mode="both", log=None)
+            if r.get("bad"):
+                return False, "；".join(r["bad"][:3])
+            if r.get("alias") is False:
+                return False, f"這台 MAUI 不支援通道名稱（Alias）→ 只寫了波形 Label（{len(r['set'])} CH）"
+            return True, "、".join(f"C{c}={n}" for c, n in r["set"])
 
         def pmeas():
             # 12-05 使用者：「實圖波形要開 P 一起抓」→ 一連上就把固定 P 開在兩台（8208HD Mean CH1–CH8；
