@@ -60,7 +60,8 @@ def _num(s):
 
 
 LOW_FRAC = 0.1          # ARB 準位 ≤ 最高電壓 10 % 算「0 V／DUT 沒電」
-OFF_S_DEF = 1.0         # ramp up 前先下電：降到 0 V 後至少停這麼久（DUT 完全斷電）
+OFF_S_DEF = 5.0         # ramp up 前先下電：降到 0 V 後至少停這麼久（DUT 完全斷電）。12-07 使用者：「PLP 有放電時間，
+                        # 每次 PC on/off 時間要大於 3~5 秒」→ 1 s 改 5 s
 
 
 def _arb_levels(cfg):
@@ -149,6 +150,29 @@ def wait_idle(link, to=10.0):
             return None
 
 
+def ramp_timebase(t1, down, td0, dl0):
+    """Test ID 3 這次 case 的輔（VIN）時基 (T/div, Delay)。輔由主的觸發（RSTn 上升／下降）帶動：
+    · 使用者設的時基已經包得住整段 ramp（t1 ≤ 5.6 格）→ 照使用者的（短 ramp 跟 Test ID 10 一樣）
+    · 包不住 → T/div 取 1-2-5 刻度讓 ramp 佔約 5.6 格；Ramp up：RSTn 在 VIN 快到頂才拉高 → 觸發點放第 7.5 格
+      （前面 7.5 格看整段上升）；Ramp down：RSTn 在 VIN 掉到 UVLO 附近就拉低 → 觸發點放第 3.5 格（後面 6.5 格看下降到 0）"""
+    need = _snap125(1.25 * float(t1) / 7.0)
+    if not td0 or need <= td0:
+        return td0, dl0
+    return need, (-1.5 if down else 2.5) * need
+
+
+def _snap125(x):
+    """往上取到 1-2-5 刻度"""
+    import math
+    if x <= 0:
+        return 0.0
+    e = math.floor(math.log10(x))
+    for m in (1, 2, 5, 10):
+        if m * 10 ** e >= x * (1 - 1e-9):
+            return float(m * 10 ** e)
+    return float(10 ** (e + 1))
+
+
 def _tnum(r):
     """「TDIV 1E-2」「TRDL -15.2E-3S」→ float；讀不到 → None"""
     import re as _re
@@ -182,6 +206,7 @@ class Capture:
         self._hold_output = False              # 掉盤停止：N6705 只停 ARB、不關輸出
         self.gate_fails = []                   # 認碟關卡逾時、選「繼續下一個 case」的序號
         self._arb_end = {}                     # 各 ARB 通道上一個 case 結束時的電壓（None = 不知道，例如手動開著）
+        self._arb_off_t = {}                   # 12-07 各 ARB 通道開始停在 0 V 的時間（monotonic；PLP 放電要停滿 off_s）
         self._arb_off = False                  # 這次 ARB 結束在 0 V（下電 case）→ DUT 沒電，不認碟
         self._trig_how = "主觸發"
         self._tid_rows = []
@@ -264,6 +289,7 @@ class Capture:
             self.log(f"✗ 擷取停止（錯誤）：{type(e).__name__}: {e}")
             self.emit("error", {"msg": str(e)})
         finally:
+            self._restore_timebase()
             if self._host_on_release() is not None:
                 self.log("⏻ 停止時主機還關著 → PS_ON 拉低開機（背景等主機回來）")
             try:
@@ -654,6 +680,8 @@ class Capture:
             v0, v1, top = _arb_levels(cfg)
             self._arb_end[int(x["ch"])] = v1
             ends[int(x["ch"])] = (v1, top)
+            if top > 0 and v1 <= LOW_FRAC * top:             # 這次停在 0 V：ARB 跑完那一刻起算 PLP 放電時間
+                self._arb_off_t[int(x["ch"])] = time.monotonic() + dur
         # 所有 ARB 通道都停在 0 V（Ramp down 等）→ DUT 沒電，這次不認碟
         self._arb_off = bool(ends) and all(top > 0 and v1 <= LOW_FRAC * top for v1, top in ends.values())
         self._arb_txt = "；".join(txt)
@@ -670,17 +698,23 @@ class Capture:
         if top <= 0 or v0 > LOW_FRAC * top:
             return
         prev = self._arb_end.get(ch)
-        if prev is not None and prev <= LOW_FRAC * top:
-            return                                           # 上一個 case 已經停在 0 V
         hold = float(self.cfg["arb"].get("off_s", OFF_S_DEF))
+        if prev is not None and prev <= LOW_FRAC * top:      # 上一個 case 已經停在 0 V（Ramp down）→ 0 V 也要停滿 hold 秒（PLP 放電）
+            t_off = self._arb_off_t.get(ch)
+            rem = hold - (time.monotonic() - t_off) if t_off is not None else 0.0
+            if rem > 0:
+                self.log(f"⏬ 第 {seq} 次：上一個 case 停在 0 V 才 {hold - rem:.1f} s → 再停 {rem:.1f} s（PLP 放電，共 {hold:g} s）才跑")
+                self.stop_evt.wait(rem)
+            return
         thr = LOW_FRAC * top
-        v, waited = self.psu.call(lambda d: N.discharge(d, ch, thr, hold_s=hold, stop_evt=self.stop_evt))
+        v, waited = self.psu.call(lambda d: N.discharge(d, ch, thr, hold_s=hold, max_s=hold + 6.0, stop_evt=self.stop_evt))
         vt = "讀不到" if v is None else f"{v:.3f} V"
         ok = v is not None and v <= thr
         self.log(f"{'⏬' if ok else '⚠'} 第 {seq} 次 ARB 前先下電：CH{ch} 設 0 V、讀回 {vt}"
                  + (f"，停 {hold:g} s（DUT 完全斷電）" if ok else f"（{waited:.1f} s 內沒降到 {thr:.2f} V 以下）")
                  + " → 才跑這個 case")
         self._arb_end[ch] = v if v is not None else 0.0
+        self._arb_off_t[ch] = time.monotonic() - (hold if ok else 0.0)
 
     def _wait_links(self, seq, n_tot):
         down = [ln for ln in self._all_links() if not ln.up]
@@ -918,6 +952,99 @@ class Capture:
                 self.log("M.2（VIN < 6 V）槽不支援熱插拔：ARB 上電後主機開著不 rescan（一定認不到），直接 PS_ON 重開主機再認碟")
         return bool(self._nohot)
 
+    def _ramp_t1(self, seq):
+        """Test ID 3 這次 case 的 t1（秒）；不是 Ramp → None"""
+        import re
+        from . import arbtpl as T
+        x = (self.cfg.get("arb") or {}).get("chans", [{}])[0]
+        if x.get("tpl") != "SV3":
+            return None
+        try:
+            idx, _c = self._arb_build(seq, x)
+            lab = T.tid_cases("SV3", x["p"])[idx or 0]["label"]
+            m = re.search(r"t1\s*([\d.]+)\s*ms", lab)
+            return float(m.group(1)) / 1000.0 if m else None
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _case_timebase(self, seq):
+        """12-07 使用者：「Ramp up ＋ 8 CH on waveform；Ramp down ＋ 8 CH off waveform」→ 每個 case arm 前：
+          · Test ID 3：輔（VIN）時基包住整段 ramp（t1 最長 5 s；輔 T/div 不小於使用者設的）——Ramp up 觸發點放右邊
+            （第 8.5 格，前面看得到整段上升）、Ramp down 放左邊（第 1.5 格，後面看得到整段下降）；主（8 CH）照使用者時基
+          · 所有 Test ID：P Mean 的量測範圍依這次是上電還是下電（上電 = 觸發後、下電 = 觸發前），兩台都改
+        跑完整輪後 _restore_timebase 把輔時基改回使用者設的"""
+        from . import pmeas as PM
+        down = self._case_powers_off(seq)
+        ss = self.links["slave"]
+        t1 = self._ramp_t1(seq)
+        if t1 is not None:
+            try:
+                if getattr(self, "_slave_tb0", None) is None:
+                    self._slave_tb0 = (_tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?")))
+                td0, dl0 = self._slave_tb0[0] or 0.0, self._slave_tb0[1] or 0.0
+                td, dl = ramp_timebase(t1, down, td0, dl0)
+                if (td, dl) != getattr(self, "_slave_tb_cur", (td0, dl0)):
+                    ss.w(f"TIME_DIV {td:g}")
+                    ss.w(f"TRIG_DELAY {dl:g}")
+                    self._slave_tb_cur = (td, dl)
+                if td != td0:
+                    self.log(f"第 {seq} 次 Ramp t1 {t1 * 1e3:g} ms {'down' if down else 'up'}：輔 {td:g} s/div、"
+                             f"觸發點第 {5 + dl / td:g} 格（整段 VIN ramp 在畫面內）")
+            except Disconnected:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.log(f"⚠ 第 {seq} 次輔時基設定失敗：{type(e).__name__}: {e}")
+        slope = "NEG" if down else "POS"
+        tb = getattr(self, "_slave_tb_cur", None)
+        key = (slope, tb)
+        if key == getattr(self, "_gate_key", ("POS", None)):          # 跟上一次（或開跑時設的上電 Gate）一樣 → 不重送
+            return
+        self._gate_key = key
+        for ln in self.links.values():
+            slots = (getattr(self, "_pm_slots", {}) or {}).get(ln.model) or []
+            if not slots:
+                continue
+            try:
+                gate = PM.mean_gate(_tnum(ln.q("TIME_DIV?")), _tnum(ln.q("TRIG_DELAY?")), slope)
+                PM.apply_gate(slots, gate)
+                for i, sl in enumerate(slots, 1):
+                    if sl.get("param") == "MEAN" and sl.get("where", "scope") == "scope" and sl.get("p"):
+                        g0, g1 = sl.get("gate") or (0.0, 10.0)
+                        ln.w(f"VBS 'app.Measure.P{sl['p']}.GateStart = {g0:.4g}'")
+                        ln.w(f"VBS 'app.Measure.P{sl['p']}.GateStop = {g1:.4g}'")
+            except Disconnected:
+                raise
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _restore_timebase(self):
+        tb, self._slave_tb0 = getattr(self, "_slave_tb0", None), None
+        cur, self._slave_tb_cur = getattr(self, "_slave_tb_cur", None), None
+        self._gate_key = ("POS", None)
+        if not tb or not tb[0] or cur is None or cur == tb:
+            return
+        try:
+            ss = self.links["slave"]
+            ss.w(f"TIME_DIV {tb[0]:g}")
+            ss.w(f"TRIG_DELAY {tb[1] or 0:g}")
+            self.log(f"輔時基改回使用者設定：{tb[0]:g} s/div、Delay {tb[1] or 0:g} s")
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _case_powers_off(self, seq):
+        """這次 ARB 結束在 0 V（Ramp down、Instant OFF…）→ True。12-07 使用者：「Ramp 也要等同 Test ID 10 抓圖方式，
+        有 ramp up／ramp down」→ 下電 case 不關主機（DUT 停在上一個上電 case 的 VIN、主機開著已認到碟），
+        直接 arm → ARB 下電 → 抓 RSTn 下降；下電後 DUT 沒電，不認碟"""
+        try:
+            for x in self.cfg["arb"]["chans"]:
+                _idx, cfg = self._arb_build(seq, x)
+                _v0, v1, top = _arb_levels(cfg)
+                if top > 0 and v1 <= LOW_FRAC * top:
+                    return True
+        except Exception:  # noqa: BLE001
+            return False
+        return False
+
     def _host_off_begin(self, seq, prog=None):
         """12-07 使用者：「每個 case 是 power supply enable → Scope trigger stop → NVMe 認碟 → 結果」，選「主機關著上電」：
         PS_ON 放開（主機斷電、PERST# 反灌消失）→ DUT 放電到 0 V → ARB 在這個 case 的 VIN 上電＋示波器觸發、存檔
@@ -1100,12 +1227,14 @@ class Capture:
         self.log(f"⏻ 第 {seq} 個 case 完 → PS_ON 重開測試主機，主機斷電期間 DUT VIN 放電到 0 V（避免 PERST# 反灌 VBUS 約 1 V）")
         from . import n6705 as N
         chans = [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
+        hold = float((self.cfg.get("arb") or {}).get("off_s", OFF_S_DEF))   # 12-07：PLP 放電，0 V 停滿 off_s（預設 5 s）
 
         def dut_off():
             out = []
             for ch in chans:
                 try:
-                    v, _t = self.psu.call(lambda d, ch=ch: N.discharge(d, ch, 0.1, hold_s=1.0, stop_evt=self.stop_evt))
+                    v, _t = self.psu.call(lambda d, ch=ch: N.discharge(d, ch, 0.1, hold_s=hold, max_s=hold + 6.0,
+                                                                       stop_evt=self.stop_evt))
                     self._arb_end[ch] = 0.0
                     out.append(f"CH{ch} 放電到 {'—' if v is None else f'{v:.3f}'} V、停在 0 V")
                 except Exception as e:  # noqa: BLE001
@@ -1130,11 +1259,12 @@ class Capture:
 
     def _dut_cycle_fn(self):
         """12-04 實機 Test ID 10：80 % VIN 掉碟後，只重開主機（SSD 一直有電、沒 POR）之後每個 case 都認不到。
-        → 主機斷電期間 DUT VIN 也放電到 0 V、停 1 s，再回到這個 case 結束時的電壓，SSD 跟主機一起重新開機。"""
+        → 主機斷電期間 DUT VIN 也放電到 0 V、停 off_s（12-07 起預設 5 s，PLP 放電），再回到這個 case 結束時的電壓，SSD 跟主機一起重新開機。"""
         from . import n6705 as N
         chans = [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
         if not chans:
             return None
+        hold = float((self.cfg.get("arb") or {}).get("off_s", OFF_S_DEF))   # 12-07：PLP 放電，0 V 停滿 off_s（預設 5 s）
 
         def run():
             out = []
@@ -1145,9 +1275,10 @@ class Capture:
                 if back is None:
                     continue
                 try:
-                    vt = self.psu.call(lambda d, ch=ch: N.discharge(d, ch, 0.1 * max(back, 0.5), hold_s=1.0))[0]
+                    vt = self.psu.call(lambda d, ch=ch: N.discharge(d, ch, 0.1 * max(back, 0.5), hold_s=hold,
+                                                                    max_s=hold + 6.0, stop_evt=self.stop_evt))[0]
                     vb = self.psu.call(lambda d, ch=ch, back=back: N.set_dc(d, ch, back, output=True))
-                    out.append(f"CH{ch} 放電到 {vt if vt is None else f'{vt:.3f}'} V、停 1 s → 回到 {back:g} V"
+                    out.append(f"CH{ch} 放電到 {vt if vt is None else f'{vt:.3f}'} V、停 {hold:g} s（PLP 放電）→ 回到 {back:g} V"
                                + (f"（讀回 {vb:.3f} V）" if vb is not None else ""))
                     self._arb_end[ch] = back
                 except Exception as e:  # noqa: BLE001
@@ -1242,6 +1373,34 @@ class Capture:
             self.stop_evt.set()
         return res
 
+    def _vin_slew(self, seq, waves, s_ok):
+        """12-07 使用者：「ramp up／ramp down 要有 VIN slew rate」→ 輔示波器 VIN 波形 10 %–90 %（前後穩定值之間）的斜率
+        → {"VIN": V/ms（上升 +、下降 −）, "t1090_ms": …}；兩個交越點都要在畫面內，不然 {}（log 提醒時基太短）"""
+        from .figs import slew_rate
+        ss = self.links["slave"]
+        if not s_ok:
+            return {}
+        ch = next((c for c, nm in (self.cfg.get("chans") or {}).get(ss.model, []) if nm == "VIN"), None)
+        w = waves.get((ss.model, ch)) if ch is not None else None
+        if w is None:
+            return {}
+        full = None
+        try:
+            for x in self.cfg["arb"]["chans"]:
+                _i, cfg = self._arb_build(seq, x)
+                v0, v1, top = _arb_levels(cfg)
+                full = max(full or 0.0, abs(v1 - v0) if abs(v1 - v0) > 0 else 0.0) or None
+        except Exception:  # noqa: BLE001
+            full = None
+        r = slew_rate(w[0], w[1], full=full)
+        if r.get("why"):
+            if self._ramp_t1(seq) is not None:                     # 只有 Ramp（Test ID 3）才提醒；其他 Test ID 量得到才記
+                self.log(f"第 {seq} 次 VIN slew rate：{r['why']}")
+            return {}
+        self.log(f"第 {seq} 次 VIN slew rate：{r['VIN']:+.3g} V/ms（10–90 % {r['t1090_ms']:.3g} ms，"
+                 f"{r['v_from']:.3g} → {r['v_to']:.3g} V）")
+        return r
+
     def _means_from_scope(self, seq, means, pm_rows, waves):
         """Test Result 表的各訊號電壓：有示波器 P Mean（穩態量測範圍，12-07「Mean 是穩態後的值」）就用示波器的；
         PC 由波形算的跟示波器差很多（> 20 % 且 > 0.1 V）→ 這個通道讀回的波形有問題，記下來不做 Auto scale"""
@@ -1304,9 +1463,10 @@ class Capture:
         prog = lambda st, **kw: self.emit("progress", dict({"n": self.done, "N": n_tot, "seq": seq, "state": st},  # noqa: E731
                                                            **dict(self._cur_case, **kw)))
         if self._arb_on():
-            if self._no_hotplug():
+            if self._no_hotplug() and not self._case_powers_off(seq):
                 self._host_off_begin(seq, prog)                    # 12-07：主機關著上電（每個 case 只開機一次）
             self._arb_prepare(seq)                                 # 先下電（要的話），再 arm
+            self._case_timebase(seq)                               # 12-07 Ramp：輔時基包住整段 VIN ramp、Mean 依上／下電
         self._apply_trig(ms)
         self._pm_show()
         prog("arming")
@@ -1452,6 +1612,7 @@ class Capture:
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 第 {seq} 次合併波形圖失敗：{type(e).__name__}: {e}")
         means = self._means_from_scope(seq, means, pm_rows, waves)
+        slew = self._vin_slew(seq, waves, s_ok)
         if arb_info and getattr(self, "_arb_cfgs", None):
             try:
                 x, acfg = self._arb_cfgs[0]
@@ -1495,7 +1656,7 @@ class Capture:
         nvme_res = self._nvme_collect(seq, prog)
         info = {"seq": seq, "time": t_trig.isoformat(timespec="milliseconds"), "slave_triggered": s_ok,
                 "idn": idn, "trig": c.get("trig_text", ""), "gap_before": self._gap_note,
-                "channels": {m: c["chans"][m] for m in c["chans"]}, "direction": dtx, "means": means,
+                "channels": {m: c["chans"][m] for m in c["chans"]}, "direction": dtx, "means": means, "slew": slew,
                 "pmeas": pm_rows}
         if arb_info:
             info["arb"] = arb_info

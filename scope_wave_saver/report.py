@@ -259,6 +259,12 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case"):
                 a = avg(g[3], n)
                 cells += f"<td>{'—' if a is None else (f'{a:.3f}' if u == 'A' else f'{a:.2f}')}</td>"
             rows.append(f"<tr><td>{e(n)} ({u})</td>{cells}</tr>")
+        if any(it.get("slew") is not None for g in gs for it in g[3]):   # 12-07 使用者：ramp up／down 要有 VIN slew rate
+            cells = ""
+            for g in gs:
+                vals = [it["slew"] for it in g[3] if it.get("slew") is not None]
+                cells += f"<td>{'—' if not vals else f'{sum(vals) / len(vals):+.3g}'}</td>"
+            rows.append(f"<tr><td>VIN slew rate (V/ms)</td>{cells}</tr>")
         for i in range(ntry):
             cells = ""
             for g in gs:
@@ -322,7 +328,7 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
             vin = mv.group(1) if mv else ""
         label = _uniq_join((f"Case {ch['case']}" if ch.get("case") else "", ch.get("case_label", ""), ch.get("sweep", "")))
         items.append({"seq": seq, "case": ch.get("case"), "label": str(ch.get("case_label", "")), "full": label or f"#{seq}",
-                      "means": js.get("means") or {},
+                      "means": js.get("means") or {}, "slew": (js.get("slew") or {}).get("VIN"),
                       "img": img if img and os.path.isfile(img) else None, "how": col(row, "觸發方式"),
                       "nv": nv.get("result", ""), "link": nv.get("link", "")})
     if not items or not any(it["img"] for it in items):

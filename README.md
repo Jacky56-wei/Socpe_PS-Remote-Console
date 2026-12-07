@@ -9,6 +9,24 @@
 
 ## 更新紀錄
 
+## 0.058 Test ID 3 Ramp：跟 Test ID 10 一樣抓上電／下電波形、VIN slew rate、PLP 放電 5 s（2026-12-07 使用者）
+
+使用者：「Ramp 也可以等同 Test ID 10 抓圖方式，不過有 ramp up／ramp down，這也要有 VIN slew rate」
+「Ramp up ＋ 8CH on waveform；Ramp down ＋ 8CH off waveform」「PLP 有放電時間，所以每次 PC on/off 時間要大於 3~5 秒」
+
+- **Ramp up**：跟 Test ID 10 一樣——主機關著、DUT 放電到 0 V、等 RSTn 掉下來才 arm → ARB ramp up → 主（8 CH）抓上電波形 → 開主機認碟。
+- **Ramp down**：不關主機（DUT 停在上一個 Ramp up 的 VIN），直接 arm → ARB ramp down → 主抓 8 CH 下電波形；下電後 DUT 沒電、不認碟。
+- **輔（VIN）時基每個 case 自動調**：使用者設的時基包得住整段 ramp（t1 ≤ 5.6 格）就照使用者的；包不住（長 ramp，例 1000／5000 ms）
+  → T/div 取 1-2-5 刻度讓 ramp 約佔 5.6 格；Ramp up 觸發點放第 7.5 格（前面看整段上升）、Ramp down 放第 3.5 格（後面看到降到 0）。
+  主（8 CH）照使用者時基（10 ms/div）。整輪跑完把輔時基改回使用者設的。
+- **P Mean 量測範圍每個 case 依方向**：上電 = 觸發後的穩定段、下電 = 觸發前的穩定段（兩台都改；方向沒變就不重送）。
+- **VIN slew rate**：輔示波器 VIN 波形，前後 5 % 的中位數當起點／終點，10 %→90 % 交越時間 → V/ms（上升 +、下降 −）。
+  畫面內的變化不到這次 ARB 擺幅 70 %（只看到一段 ramp）或交越點不在畫面內 → 不算、log 提醒。
+  寫進 log、每次的 info.json（`slew`），報告 Test Result 表加一列「VIN slew rate (V/ms)」（各 case 平均）。
+- **PLP 放電時間**：DUT 0 V 停留由 1 s 改 **5 s**（`OFF_S_DEF`；ARB 前下電、主機斷電期間 DUT 上下電、case 間重開都一樣）；
+  上一個 case 已經停在 0 V（Ramp down）→ 從 ARB 跑完起算，停滿 5 s 才跑下一個 Ramp up。PS_ON 斷電原本就至少 5 s（`hostpower.OFF_S`）。
+- 測試：`tests/test_tid3_ramp_capture.py`（slew rate 上／下／只看到一段、時基計算、上下電判斷、每 case 時基與還原、PLP 停滿）。
+
 ## 0.057 示波器 Label 水平錯開、關掉的通道不讀（2026-12-07 使用者：「這個 label 要分開點（all test id）」「slave 我把 IBUS disable」）
 
 - 各通道 Label 以前都在觸發點（LabelsPosition 0），電壓接近的 rail（DDRVPP／GPIO、NFIO／PHYIO…）疊成一團。
