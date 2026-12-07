@@ -170,11 +170,12 @@ class ForcedCaptureTest(unittest.TestCase):
         self.assertEqual(len(glob.glob(os.path.join(cap.run_dir, "000*_*", "*_輔_6104B_C1_VIN.csv"))), 2)
         self.assertTrue(any("Auto scale" in x for x in logs), logs[-5:])
         # Auto scale 調完讀回 V/div → emit("vdiv") 帶回 GUI ③ 通道表
+        # 12-07「label 錯位」起：只放大削頂的通道、0 V 位置不動（輔 VIN 12 V 在 1 V/div 削頂）
         vd = [d for k, d in self._ev if k == "vdiv"]
-        self.assertTrue(vd and {d["model"] for d in vd} == {"8208HD", "6104B"})
+        self.assertTrue(vd and "6104B" in {d["model"] for d in vd})
         c1 = [r for d in vd if d["model"] == "6104B" for r in d["rows"] if r["ch"] == 1]
-        from u2core.scopescale import best_vdiv
-        self.assertEqual(c1[-1]["vdiv"], best_vdiv(14.4)[0])
+        self.assertGreaterEqual(c1[-1]["vdiv"] * 3.6, 14.4)
+        self.assertAlmostEqual(c1[-1]["offset"], 0.0, places=6)
         self.assertTrue(any("FRTR" in x for x in logs))
 
     def test_force_off_keeps_old_behavior(self):
