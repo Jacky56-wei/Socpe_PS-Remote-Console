@@ -483,6 +483,8 @@ def build(run_dir, out=None, log=None):
     end = _dt.datetime.fromtimestamp(os.path.getmtime(sp)).strftime("%Y-%m-%d %H:%M:%S") if os.path.isfile(sp) else ""
     # 12-07 使用者：標題「雙示波器 ＋ N6705 波形擷取」不要秀 → 只留 Test ID（下面一行已有 Test ID · 名稱、型號、序號）
     title = f"Test ID {info['test_id']}" if info.get("test_id") else (arb.get("name") or "波形擷取")
+    if info.get("temp_c") is not None:                 # 12-07 Test ID 10 溫度點（SU-221）：每個溫度一份報告
+        title += f" · {float(info['temp_c']):g} °C"
     cases = _cases(run_dir, caps, s_rows, col, t_rows)
     try:
         pseq = _power_seq(run_dir, caps, s_rows, col, info, HR._data_uri)
@@ -519,7 +521,7 @@ def run_info(cap):
     return {"start": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "demo": bool(nv.get("sim")) or any(
                 getattr(getattr(ln, "dev", None), "sim", False) for ln in cap.links.values()),
             "trig": c.get("trig_text", ""), "timebase": c.get("timebase_text", ""), "ref": c.get("ref", "VIN"),
-            "count": c.get("count"), "arb": arb, "instruments": inst, "pc": pc_info(),
+            "count": c.get("count"), "arb": arb, "instruments": inst, "pc": pc_info(), "temp_c": c.get("temp_c"),
             "nvme_host": ({"主機": nv.get("host", ""), "帳號": nv.get("user", ""), "os": dict(nv.get("host_os") or {}),
                            "自動 rescan": "開" if nv.get("auto") else "關", "預期 link": nv.get("expect") or "以第一次 OK 為基準"}
                           if nv.get("on") else None)}

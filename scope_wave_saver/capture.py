@@ -176,6 +176,9 @@ class Capture:
         self._pending = []
         self._nv = None                        # nvmecheck.AutoRescan（上電後自動 rescan 認盤，選用）
         self._nvme_last = None
+        self._nohot = None                                   # 12-07：M.2 不支援熱插拔 → 主機開著不 rescan、直接重開（None = 還沒判斷）
+        self._nohot_seq = None
+        self._hostoff = None                                 # 12-07 主機關著上電：{"seq", "done", "th", "box"}
         self._hold_output = False              # 掉盤停止：N6705 只停 ARB、不關輸出
         self.gate_fails = []                   # 認碟關卡逾時、選「繼續下一個 case」的序號
         self._arb_end = {}                     # 各 ARB 通道上一個 case 結束時的電壓（None = 不知道，例如手動開著）
@@ -232,10 +235,12 @@ class Capture:
                 try:
                     res = self.once(seq, n_tot)
                 except Disconnected as e:
+                    self._host_on_release()                  # 主機關著上電中斷 → 先讓主機開機
                     self.log(f"⚠ 第 {seq} 次擷取中斷線（{e}）→ 暫停，重連後重做第 {seq} 次")
                     self.emit("progress", {"n": self.done, "N": n_tot, "state": "paused", "msg": str(e)})
                     continue
                 except TriggerTimeout as e:
+                    self._host_on_release()
                     if self._arb_on():                       # ARB：沒觸發也是結果（例 Brownout 沒造成 reset）
                         self.log(f"⚠ 第 {seq} 次：{e}（ARB {self._arb_txt}）→ 記為未觸發，換下一個")
                         self._summary_miss(seq, str(e))
@@ -258,6 +263,8 @@ class Capture:
             self.log(f"✗ 擷取停止（錯誤）：{type(e).__name__}: {e}")
             self.emit("error", {"msg": str(e)})
         finally:
+            if self._host_on_release() is not None:
+                self.log("⏻ 停止時主機還關著 → PS_ON 拉低開機（背景等主機回來）")
             try:
                 self._flush_pending(final=True)
             except Exception:  # noqa: BLE001
@@ -744,6 +751,8 @@ class Capture:
             return "N/A", "沒有啟用自動認碟（NVMe rescan）"
         r = nv.get("result")
         if r == NV.OK:
+            if (nv.get("gate") or {}).get("host_off"):              # 12-07：主機關著 DUT 上電 → 開主機認到
+                return "PASS", "主機關著時 DUT 在這個 case 的 VIN 上電（示波器擷取）→ 開主機後認到（M.2 槽不支援熱插拔）"
             if (nv.get("gate") or {}).get("after_reboot"):          # 12-07：重開主機（DUT 一起上電）後才認到
                 return "PASS", "PS_ON 重開測試主機、DUT 一起在這個 case 的 VIN 重新上電後認到（主機開著 rescan 認不到：M.2 槽不支援熱插拔）"
             return "PASS", ""
@@ -784,9 +793,72 @@ class Capture:
                  for no, cond, pt in cases if no not in done]
         self._tid_write(extra)
 
+    def _no_hotplug(self):
+        """12-07 使用者：「Voltage margin case 間太久了」→ 每個 case 都是：主機開著 rescan 4 次（約 55 s）一定認不到
+        （M.2 槽不支援熱插拔）→ 重開主機才認到。M.2（ARB 標稱 VIN < 6 V），或已經有 case 要重開才認到 → 之後主機開著不 rescan，
+        直接 PS_ON 重開（主機斷電期間 DUT 放電、回到這個 case 的 VIN）再認碟。要有「認到才跑」＋重開主機才走這條。"""
+        cfg = self.cfg.get("nvme") or {}
+        if not (cfg.get("gate") and callable(cfg.get("reboot")) and self._arb_on()):
+            return False
+        if self._nohot is None:
+            try:
+                p = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("p") or {}
+                self._nohot = 0 < float(p.get("vin") or 0) < 6.0
+            except (TypeError, ValueError):
+                self._nohot = False
+            if self._nohot:
+                self.log("M.2（VIN < 6 V）槽不支援熱插拔：ARB 上電後主機開著不 rescan（一定認不到），直接 PS_ON 重開主機再認碟")
+        return bool(self._nohot)
+
+    def _host_off_begin(self, seq, prog=None):
+        """12-07 使用者：「每個 case 是 power supply enable → Scope trigger stop → NVMe 認碟 → 結果」，選「主機關著上電」：
+        PS_ON 放開（主機斷電、PERST# 反灌消失）→ DUT 放電到 0 V → ARB 在這個 case 的 VIN 上電＋示波器觸發、存檔
+        → PS_ON 拉低開機（DUT 停在這個 case 的 VIN）→ 認碟 → 結果。每個 case 只開機一次（以前認碟一次＋case 間一次）。
+        用 reboot(during_off=…)：斷電期間的動作 = 等擷取做完（_host_on_release）。開不起來 → False（退回舊流程）"""
+        import threading
+        fn = (self.cfg.get("nvme") or {}).get("reboot")
+        if not callable(fn) or self.stop_evt.is_set():
+            return False
+        ev_off, ev_done, box = threading.Event(), threading.Event(), {}
+
+        def during_off():
+            ev_off.set()
+            ev_done.wait(600.0)                                   # 擷取（含重試、存檔）最多 10 分鐘
+            return "主機關著：DUT 上電、示波器擷取完成 → 開主機"
+
+        def run():
+            try:
+                box["r"] = fn(self.log, self.stop_evt, during_off=during_off)
+            except Exception as e:  # noqa: BLE001
+                box["r"] = (False, f"測試主機重開失敗：{type(e).__name__}: {e}")
+            ev_off.set()
+        if prog:
+            prog("reboot", msg="PS_ON 放開：主機關著，DUT 放電後 ARB 上電")
+        th = threading.Thread(target=run, daemon=True, name=f"hostoff-{seq}")
+        th.start()
+        ev_off.wait(60.0)
+        if "r" in box or not th.is_alive():                       # 還沒進到斷電期間就結束 = 繼電器有問題
+            ev_done.set()
+            self.log(f"⚠ 第 {seq} 次：PS_ON 關主機失敗（{(box.get('r') or (False, '沒回應'))[1]}）→ 主機開著跑這個 case")
+            return False
+        self._hostoff = {"seq": seq, "done": ev_done, "th": th, "box": box}
+        self._arb_end.clear()                                     # 主機關著 → 一定先把 DUT 放電到 0 V
+        self.log(f"⏻ 第 {seq} 次：PS_ON 放開（主機關著）→ DUT 放電到 0 V → ARB 上電＋示波器觸發 → 開主機認碟")
+        return True
+
+    def _host_on_release(self):
+        """擷取做完（或中止）→ 讓 PS_ON 拉低開機；回傳等開機的 dict（沒有 → None）"""
+        ho, self._hostoff = self._hostoff, None
+        if ho is not None:
+            ho["done"].set()
+        return ho
+
     def _nvme_kick(self, seq, phase, delay_s):
         """上電事件：開背景執行緒做「等 settle → rescan → 判定」。沒啟用 → 什麼都不做（不連線、不 import paramiko）。"""
         if self._nv is None or not self._nv.enabled:
+            return
+        if self._no_hotplug():
+            self._nohot_seq = seq                             # 不 rescan；_nvme_collect 直接走重開主機
             return
         if self._nv.kick(seq, phase, delay_s):
             self.log(f"自動 rescan（第 {seq} 次，{phase}）：{delay_s:.1f} s 後在背景開始")
@@ -808,7 +880,8 @@ class Capture:
         except (TypeError, ValueError):
             limit = 120.0
         t0, k, first = time.monotonic(), 0, res.get("result")
-        while not self.stop_evt.is_set() and time.monotonic() - t0 < limit:
+        skip = not pre and bool(self._nohot) and callable(cfg.get("reboot"))      # 12-07：M.2 不再主機開著 rescan
+        while not skip and not self.stop_evt.is_set() and time.monotonic() - t0 < limit:
             k += 1
             if prog:
                 prog("nvme", msg=f"還沒認到 NVMe（{res.get('result')}）→ 再 rescan 第 {k} 次，"
@@ -839,8 +912,13 @@ class Capture:
                 n_rescan = k
                 res = dict(rb["res"])
                 res["reboot"] = reb
-                res["detail"] = ((res.get("detail") or "") + f"（ARB 上電後主機開著 rescan {n_rescan} 次認不到（等 {waited:.0f} s）"
-                                 "→ PS_ON 重開測試主機、DUT 一起在這個 case 的 VIN 重新上電後認到）").strip()
+                res["detail"] = ((res.get("detail") or "") + (
+                    "（M.2 槽不支援熱插拔：主機開著不 rescan" if skip else
+                    f"（ARB 上電後主機開著 rescan {n_rescan} 次認不到（等 {waited:.0f} s）")
+                    + "→ PS_ON 重開測試主機、DUT 一起在這個 case 的 VIN 重新上電後認到）").strip()
+                if not self._nohot:
+                    self._nohot = True
+                    self.log("之後的 case：主機開著 rescan 認不到、重開才認到（槽不支援熱插拔）→ 不再主機開著 rescan，直接重開主機")
                 res["gate"] = {"first": first, "rescans": n_rescan, "wait_s": round(waited, 1), "after_reboot": True}
                 self.log(f"✓ 第 {seq} 次：重開測試主機（DUT 一起在這個 case 的 VIN 重新上電）後認到 NVMe → 判 OK，繼續下一個 case")
                 return res
@@ -905,6 +983,8 @@ class Capture:
         fn = cfg.get("reboot_each")
         if not callable(fn) or not self._arb_on() or self.stop_evt.is_set() or (n_tot > 0 and seq >= n_tot):
             return
+        if self._nohot and callable(cfg.get("reboot")):
+            return                                           # 12-07：下一個 case 開始時主機會關著上電（不用另外重開）
         # 12-07：帶下一個 case → UI 標在下一列「▶ 重開主機 m:ss」（不蓋掉剛跑完那列的 ✓／✗）
         self.emit("progress", dict({"n": self.done, "N": n_tot, "seq": seq + 1, "state": "reboot",
                                     "msg": f"第 {seq} 個 case 完 → PS_ON 重開測試主機（DUT VIN 0 V，避免 VBUS 殘留 1 V）"},
@@ -989,12 +1069,42 @@ class Capture:
     def _nvme_collect(self, seq, prog=None):
         """等這一次的背景認盤結果 → 判定 dict（含 drives）；沒有做 → None。掉盤 + 勾「停止」→ 停止擷取、留住波形。"""
         self._nvme_last = None
-        if self._nv is None or not self._nv.pending(seq):
+        gated = False
+        ho = self._host_on_release() if (self._hostoff or {}).get("seq") == seq else None
+        if ho is not None:
+            gated = True
+            self._nohot_seq = None
+            if prog:
+                prog("nvme", msg="PS_ON 拉低開機 → 等測試主機回來認碟")
+            ho["th"].join(400.0)
+            ok, msg = ho["box"].get("r") or (False, "測試主機開機逾時")
+            self.log(("✓ " if ok else "✗ ") + msg)
+            if ok and self._nv is not None and not self.stop_evt.is_set():
+                self._nv.kick(seq, "主機關著上電後開機", 1.0)
+                res = self._nv.wait(seq)
+            else:
+                res = None
+            if res is None:
+                res = {"result": NV.ERR, "found": 0, "link": "", "drives": [], "attempts": 0, "seq": seq,
+                       "phase": "主機關著上電", "detail": msg if not ok else "認碟沒有結果"}
+            res = dict(res)
+            res["gate"] = {"host_off": True}
+            seen = res.get("result") == NV.OK or (res.get("found") and res.get("result") in (
+                NV.DOWN_SPEED, NV.DOWN_WIDTH, NV.DOWN_BOTH, NV.SMART_WARN))
+            if not seen and ok:
+                res = self._nvme_gate(seq, res, prog)              # 開機後還認不到：照舊再重開一次確認、記 FAIL
+        elif self._nv is not None and self._nohot_seq == seq:
+            self._nohot_seq = None
+            res = {"result": NV.DROP, "found": 0, "link": "", "drives": [], "attempts": 0, "seq": seq,
+                   "phase": "M.2 不支援熱插拔", "detail": "主機開著不 rescan（M.2 槽不支援熱插拔）"}
+        elif self._nv is None or not self._nv.pending(seq):
             return None
-        if prog:
-            prog("nvme", msg="等測試主機 rescan 認盤")
-        res = self._nv.wait(seq)
-        res = self._nvme_gate(seq, res, prog)
+        else:
+            if prog:
+                prog("nvme", msg="等測試主機 rescan 認盤")
+            res = self._nv.wait(seq)
+        if not gated:
+            res = self._nvme_gate(seq, res, prog)
         self._nvme_last = res
         if res is None:
             return None
@@ -1073,6 +1183,8 @@ class Capture:
         prog = lambda st, **kw: self.emit("progress", dict({"n": self.done, "N": n_tot, "seq": seq, "state": st},  # noqa: E731
                                                            **dict(self._cur_case, **kw)))
         if self._arb_on():
+            if self._no_hotplug():
+                self._host_off_begin(seq, prog)                    # 12-07：主機關著上電（每個 case 只開機一次）
             self._arb_prepare(seq)                                 # 先下電（要的話），再 arm
         self._apply_trig(ms)
         self._pm_show()
