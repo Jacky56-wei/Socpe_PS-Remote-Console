@@ -733,6 +733,8 @@ class Capture:
             return "N/A", "沒有啟用自動認碟（NVMe rescan）"
         r = nv.get("result")
         if r == NV.OK:
+            if (nv.get("gate") or {}).get("after_reboot"):          # 12-07：重開主機（DUT 一起上電）後才認到
+                return "PASS", "PS_ON 重開測試主機、DUT 一起在這個 case 的 VIN 重新上電後認到（主機開著 rescan 認不到：M.2 槽不支援熱插拔）"
             return "PASS", ""
         if r == NV.ERR:
             return "N/A", f"{r}：{nv.get('detail', '')}".strip("：")
@@ -817,7 +819,21 @@ class Capture:
                 res["detail"] = ((res.get("detail") or "") + "（rescan 認不到 → PS_ON 重開測試主機後認到）").strip()
         if rb is not None and not pre:
             after = (rb.get("res") or {}).get("result") if rb.get("ok") else None
-            res["reboot"] = {"ok": bool(rb.get("ok")), "msg": rb.get("msg", ""), "after": after}
+            reb = {"ok": bool(rb.get("ok")), "msg": rb.get("msg", ""), "after": after}
+            if rb.get("ok") and seen(rb.get("res")):
+                # 2026-12-07 使用者：「不可能全都認不到碟」→ 實機 Test ID 10（M.2，Linux 測試主機）每個 case 都是：
+                # ARB 上電後主機開著 rescan 認不到，PS_ON 重開（主機斷電期間 DUT 也上下電、回到這個 case 的 VIN）就認到 Gen5 x4。
+                # 這台主機的 M.2 槽不支援熱插拔：DUT 在主機開著時上電，PCIe 不會重新訓練，rescan 看不到——不是 DUT 在這個 VIN 不行。
+                # → 主機＋DUT 一起重新上電、在這個 case 的 VIN 認到 = 判 OK（PASS），備註寫清楚是重開後才認到。
+                n_rescan = k
+                res = dict(rb["res"])
+                res["reboot"] = reb
+                res["detail"] = ((res.get("detail") or "") + f"（ARB 上電後主機開著 rescan {n_rescan} 次認不到（等 {waited:.0f} s）"
+                                 "→ PS_ON 重開測試主機、DUT 一起在這個 case 的 VIN 重新上電後認到）").strip()
+                res["gate"] = {"first": first, "rescans": n_rescan, "wait_s": round(waited, 1), "after_reboot": True}
+                self.log(f"✓ 第 {seq} 次：重開測試主機（DUT 一起在這個 case 的 VIN 重新上電）後認到 NVMe → 判 OK，繼續下一個 case")
+                return res
+            res["reboot"] = reb
         if seen(res):
             res["detail"] = ((res.get("detail") or "") + f"（第一次 {first}，再 rescan {k} 次、等 {waited:.0f} s 才認到）").strip()
             res["gate"] = {"first": first, "rescans": k, "wait_s": round(waited, 1)}
