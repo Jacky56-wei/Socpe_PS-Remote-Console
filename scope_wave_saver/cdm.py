@@ -10,6 +10,7 @@
   Default：SEQ1M Q8T1、SEQ1M Q1T1、RND4K Q32T16、RND4K Q1T1
   NVMe SSD：SEQ1M Q8T1、SEQ128K Q32T1、RND4K Q32T16、RND4K Q1T1
 寫入測試直接寫裸碟（會蓋掉資料）；Linux 端先查 lsblk，有分割區或掛載點就不寫（系統碟保護）。
+讀＋寫模式：讀取前先把測試範圍循序寫滿一次（同 CDM 建測試檔），避免讀到沒寫過的 LBA 數字灌水（12-07）。
 組指令、解析、判定是純函式（tests/test_cdm.py）。
 """
 from __future__ import annotations
@@ -141,6 +142,33 @@ def parse_fio(out, write):
     return {"mbps": bw / 1e6, "iops": float(j.get("iops") or 0), "lat_us": None if lat is None else float(lat) / 1e3}
 
 
+# ---------------------------------------------------------------- 讀取前先寫滿測試範圍（12-07）
+# 使用者 12-07：「CDM 在 Linux／Win11 分數會一樣？」「發現 Win11 只有一半分數」→ 實機：寫入兩邊一樣（≈ 2.74 GB/s），
+# 讀取差很大，Linux SEQ1M Q8T1 讀 14.9 GB/s 已超過 Gen5 x4 實際上限 —— 讀的是「沒寫過的 LBA」（控制器不讀 NAND、直接回 0），
+# 數字灌水而且跟 OS／工具行為有關。CrystalDiskMark 是先建測試檔（寫入資料）再量讀取 → 這裡照做：
+# 讀取前先把測試範圍循序寫滿一次（結果不記），兩邊才都是讀真的資料。只讀模式不寫（碟上可能有資料）。
+def size_bytes(size):
+    m = re.match(r"^(\d+)([MG])$", str(size or ""))
+    if not m:
+        return 1 << 30
+    return int(m.group(1)) << (20 if m.group(2) == "M" else 30)
+
+
+def need_prep(mode):
+    return mode == "both"
+
+
+def fio_prep_cmd(dev, size):
+    return (f"sudo -n fio --name=cdmprep --filename={dev} --direct=1 --ioengine=libaio --rw=write --bs=1m "
+            f"--iodepth=8 --numjobs=1 --size={size} --output-format=json")
+
+
+def win_prep_cmd(dev, size):
+    """w2agent 沒有單獨的「寫滿」指令 → 借 @cdm 只寫 SEQ1M Q8T1 一次，秒數夠把範圍寫完至少一遍（以 1 GB/s 估）"""
+    dur = min(60, max(3, -(-size_bytes(size) // 1_000_000_000) + 2))
+    return f"@cdm {dev} --profile default --size {size} --runs 1 --dur {dur} --interval 0 --mode write --tests 0", dur
+
+
 # ---------------------------------------------------------------- 執行
 def run(host, dev, profile="default", mode="both", size="1G", runs=5, dur=5, interval=5, tests=None,
         on_step=None, stop=None, log=None, info=None):
@@ -183,6 +211,16 @@ def _run_win(host, dev, profile, mode, size, runs, dur, interval, tests, on_step
             else:
                 errs.append(v)
     ev = stop if stop is not None else threading.Event()
+    if need_prep(mode):
+        pc, pdur = win_prep_cmd(dev, size)
+        say(f"CDM 準備：先把前 {size} 寫滿一次（同 CrystalDiskMark 建測試檔；結果不記）：{pc}")
+        perr = []
+        host.h.stream(pc, lambda t: perr.extend(ln[5:].strip() for ln in str(t).splitlines() if ln.startswith("@ERR ")),
+                      ev, timeout=pdur + 120, idle_s=300.0)
+        if perr:
+            raise CdmError("準備（寫滿測試範圍）失敗：" + "；".join(perr)[:300])
+        if ev.is_set():
+            return []
     n = len(items(profile, mode, tests))
     rc = host.h.stream(cmd, on_text, ev, timeout=n * runs * (dur + interval + 15) + 180, idle_s=300.0)
     on_text("\n")
@@ -206,6 +244,12 @@ def _run_linux(host, dev, profile, mode, size, runs, dur, interval, tests, on_st
         if not ok:
             raise CdmError(f"{dev}：{why}")
     say(f"CDM（Linux · fio，CDM 同條件）：{dev}，{PROFILE_ZH[profile]}，{MODES[mode]}，{size}，{runs} 次 × {dur} s")
+    if need_prep(mode):
+        say(f"CDM 準備：先把前 {size} 寫滿一次（同 CrystalDiskMark 建測試檔；結果不記）")
+        rc, out, _e = host.run(fio_prep_cmd(dev, size), timeout=max(120, size_bytes(size) // 200_000_000 + 60))
+        if parse_fio(out, True) is None:
+            tail = str(out or "").strip().splitlines()[-1:] or [""]
+            raise CdmError(f"準備（寫滿測試範圍）失敗（rc={rc}）{tail[0][:160]}")
     rows = []
     for test, m in todo:
         _name, bs, qd, th, rnd = ps[test]

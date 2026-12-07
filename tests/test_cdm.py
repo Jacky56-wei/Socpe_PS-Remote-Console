@@ -73,6 +73,10 @@ class FakeWin:
             self.cmd = None
 
         def stream(self, cmd, on_text, stop, timeout=None, idle_s=None):
+            self.cmds = getattr(self, "cmds", []) + [cmd]
+            if "--mode write --tests 0" in cmd and "--interval 0" in cmd:       # 準備（寫滿）
+                on_text("@CDM_STEP SEQ1M_Q8T1 write 1/1 2700.00 2600.0 3000\n")
+                return 0
             self.cmd = cmd
             rows = []
             for t in ("SEQ1M Q8T1", "SEQ1M Q1T1", "RND4K Q32T16", "RND4K Q1T1"):
@@ -92,7 +96,8 @@ class Run(unittest.TestCase):
         rows = CD.run(h, "/dev/nvme1n1", runs=2, interval=0, on_step=lambda *a: steps.append(a))
         self.assertEqual(len(rows), 8)
         self.assertTrue(h.cmds[0].startswith("lsblk"))
-        self.assertEqual(len([c for c in h.cmds if "fio" in c]), 16)
+        self.assertEqual(len([c for c in h.cmds if "fio" in c]), 17)          # 12-07：先寫滿 1 次 + 16
+        self.assertIn("--name=cdmprep", h.cmds[1])                              # lsblk → 寫滿 → 量測
         self.assertEqual(len(steps), 16)
         self.assertAlmostEqual(rows[1]["mbps"], 6500.0)            # SEQ1M Q8T1 寫
 
@@ -101,6 +106,7 @@ class Run(unittest.TestCase):
         rows = CD.run(h, "/dev/nvme0n1", mode="read", runs=1, interval=0)
         self.assertEqual(len(rows), 4)
         self.assertFalse(any(c.startswith("lsblk") for c in h.cmds))
+        self.assertFalse(any("cdmprep" in c for c in h.cmds))                    # 只讀不寫滿
 
     def test_linux_system_disk_refused(self):
         with self.assertRaises(CD.CdmError) as cm:
@@ -117,8 +123,17 @@ class Run(unittest.TestCase):
         rows = CD.run(h, "/dev/nvme1n1", on_step=lambda *a: steps.append(a), info=info)
         self.assertEqual(info, {"型號": "SSSTC TEST", "序號": "SN1", "韌體": "F1"})
         self.assertTrue(h.h.cmd.startswith("@cdm /dev/nvme1n1 --profile default"))
+        self.assertEqual(len(h.h.cmds), 2)                                       # 先寫滿、再量
+        self.assertIn("--mode write --tests 0", h.h.cmds[0])
+        self.assertIn("--dur 4", h.h.cmds[0])                                    # 1G（1.07 GB）→ 2 s ＋ 2
         self.assertEqual(len(rows), 8)
         self.assertEqual(len(steps), 8)
+
+    def test_prep_sizes(self):
+        self.assertEqual(CD.size_bytes("512M"), 512 << 20)
+        self.assertEqual(CD.win_prep_cmd("/dev/nvme1n1", "64G")[1], 60)
+        self.assertIn("--rw=write", CD.fio_prep_cmd("/dev/nvme1n1", "1G"))
+        self.assertNotIn("time_based", CD.fio_prep_cmd("/dev/nvme1n1", "1G"))
 
     def test_text_csv(self):
         rows = CD.run(FakeLinux(), "/dev/nvme1n1", runs=1, interval=0)
