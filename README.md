@@ -9,6 +9,26 @@
 
 ## 更新紀錄
 
+## 0.059 DC margin（Test ID 10）帶入 EQ1／PJ2 設計值比較，加 OVP／UVLO 門檻（2026-12-07 使用者）
+
+使用者：「DC margin 帶入 EQ1／PJ2 比較」「OVP／UVLO spec in」
+
+- **DUT 自動選**：VIN 標稱 < 6 V → PJ2-GW3T84P（M.2 3.3 V）、否則 EQ1（U.2 12 V）。各 rail 設計值從 Autotest_tool
+  `dut_power/M2_3V3_PowerIC_DesignSpec.json`／`U2_12V_PowerIC_DesignSpec.json` 讀（單一來源；讀不到用內建備用值並註明）。
+- **報告 Test Result 表**（Test ID 10）：多一欄「設計值（PJ2／EQ1）」= typ 與 min–max；各 rail 平均在範圍內標綠、超出標紅
+  （有設計範圍時電壓顯示到 3 位小數）；加一列「PJ2／EQ1 設計範圍」：每個準位全部 rail 在範圍內 = Pass，否則 Fail＋列出偏高／偏低的 rail。
+  VIN 是 margin 設定本身、不判；設計檔沒有範圍的 rail（RSTn、VBUS…）只列 typ。
+- **VIN 保護／偵測門檻（OVP／UVLO）**：VIN 設定那列下面每個門檻一列，用實測 VIN 平均（沒量到用設定值）比門檻 min–max：
+  綠 未觸發、黃 臨界（落在 min–max 之間，看個體）、紅 越過。
+  - PJ2：MP5519 VIN UVLO ↓ 2.1–2.3、RT5147 AVIN UVLO ↓ 2.4–2.6、MP5519 VBUS_DET 2.74–2.91、BUSPG release ↑ 2.96–3.15、
+    RT5147 AVIN POK OV ↑（旗標）3.38–3.62、MP5519 VCLAMP（Input OVP，MODE LOW）3.7–3.95、RT5147 AVIN OV ↑ 3.8–4.0 V
+  - EQ1：Reset IC R3150N018A −VDET 5.91–6.09、SGM41664 VBUS_DET 8.11–8.83、BUSPG release ↑ 9.20–10.23、Input OVP（float 12 V）13.77–14.45 V
+  - PLP IC 的 VBUS_DET／BUSPG release／Input OVP 由 Autotest_tool `u2core.plpparams.calc` 依線路圖分壓算（最差組合）；RT5147 取 DS-P00 p.9。
+  - 對照 12-07 實機 PJ2：85 % 低於 BUSPG release、90／92.5 % 臨界（都 FAIL）；95–110 % 未觸發（PASS）；115 % VCLAMP 臨界、120 % 越過（沒觸發）。
+- **擷取 log**：Test ID 10 每個準位一行「PJ2 設計對照：全部在設計範圍內／⚠ 超出 …」，VIN 碰到門檻再一行「碰到保護門檻：…（臨界／越過）」。
+- 打包：`ScopeWaveSaver.spec` 加 `U2_12V_PowerIC_DesignSpec.json`。
+- 測試：`tests/test_dcmargin_design.py`；`tests/test_tid10_report.py` 更新表頭／VIN 列斷言。
+
 ## 0.058 Test ID 3 Ramp：跟 Test ID 10 一樣抓上電／下電波形、VIN slew rate、PLP 放電 5 s（2026-12-07 使用者）
 
 使用者：「Ramp 也可以等同 Test ID 10 抓圖方式，不過有 ramp up／ramp down，這也要有 VIN slew rate」

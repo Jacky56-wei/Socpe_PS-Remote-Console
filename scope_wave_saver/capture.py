@@ -1259,6 +1259,39 @@ class Capture:
             ok, msg = False, f"測試主機重開失敗：{type(e).__name__}: {e}"
         self.log(("✓ " if ok else "⚠ ") + msg + ("" if ok else " → 照樣跑下一個 case"))
 
+    def _dc_design_log(self, seq, means):
+        """12-07 使用者：「DC margin 帶入 EQ1／PJ2 比較」→ Test ID 10 每個準位擷取完，各 rail 穩態平均對 DUT 設計範圍
+        （VIN 標稱 < 6 V = PJ2 M.2、否則 EQ1 U.2；designref.dc_ref）寫一行 log；報告 Test Result 表也有同樣的對照"""
+        x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
+        if x.get("tpl") != "SV10" or not means:
+            return
+        try:
+            from . import designref as DR
+            ref = DR.dc_ref((x.get("p") or {}).get("vin"))
+        except Exception:  # noqa: BLE001
+            return
+        if not ref:
+            return
+        ok, bad = [], []
+        for n, v in means.items():
+            j = DR.dc_judge(ref, n, v)
+            if j is None:
+                continue
+            _t, lo, hi = ref["volt"][n]
+            (ok if j == "in" else bad).append(f"{n} {v:.4g} V（{lo:g}–{hi:g}）" + ("" if j == "in" else
+                                                                               " 偏低" if j == "low" else " 偏高"))
+        if ok or bad:
+            self.log(f"第 {seq} 次 {ref['dut']} 設計對照：" + ("全部在設計範圍內" if not bad else "⚠ 超出 " + "、".join(bad))
+                     + (f"；範圍內 {len(ok)} 個" if bad and ok else ""))
+        v = means.get("VIN")                                   # 12-07「OVP／UVLO spec in」：VIN 碰到哪些保護門檻
+        hits = []
+        for lim in ref.get("limits") or []:
+            j = DR.vin_judge(lim, v)
+            if j in ("edge", "hit"):
+                hits.append(f"{lim['name']} {lim['lo']:.3g}–{lim['hi']:.3g} V（{'臨界' if j == 'edge' else '越過'}）")
+        if hits:
+            self.log(f"第 {seq} 次 VIN {v:.4g} V 碰到保護門檻：" + "、".join(hits))
+
     def _vin_nominal(self, ch):
         """這個 ARB 通道的 VIN 標稱（Test ID 參數 vin）；沒有 → None"""
         for x in (self.cfg.get("arb") or {}).get("chans") or []:
@@ -1657,6 +1690,7 @@ class Capture:
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 第 {seq} 次合併波形圖失敗：{type(e).__name__}: {e}")
         means = self._means_from_scope(seq, means, pm_rows, waves)
+        self._dc_design_log(seq, means)
         slew = self._vin_slew(seq, waves, s_ok)
         if arb_info and getattr(self, "_arb_cfgs", None):
             try:
