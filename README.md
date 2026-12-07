@@ -23,6 +23,11 @@
 - **VIN slew rate**：輔示波器 VIN 波形，前後 5 % 的中位數當起點／終點，10 %→90 % 交越時間 → V/ms（上升 +、下降 −）。
   畫面內的變化不到這次 ARB 擺幅 70 %（只看到一段 ramp）或交越點不在畫面內 → 不算、log 提醒。
   寫進 log、每次的 info.json（`slew`），報告 Test Result 表加一列「VIN slew rate (V/ms)」（各 case 平均）。
+- **Ramp down 觸發前要包住 PLP 撐住的時間**（12-07 實機 case 2／4：VIN 掉到 0 V 之後 DUT PLP 還撐住 RSTn ≥ 96 ms，觸發時 VIN 早就是 0，
+  畫面看不到下降）→ Ramp down 觸發點放第 9 格，觸發前包住 1.3 ×（t1 ＋ PLP 撐住時間）；第一次先猜 0.5 s，
+  之後每個 Ramp down 從波形量「VIN 降到 0 → RSTn ↓」更新（量不到 = 畫面還不夠長 → 加倍）。報告 Test Result 表加「VIN 0 V → RSTn ↓ (ms)」。
+- **N6705 模組跟不上提醒**：12-07 實機 CH3 N6773A，t1 1.65／3.3 ms 的 VIN 10–90 % 都量到約 13 ms（模組本身的反應，不是 ARB 斜坡）
+  → 量到的 10–90 % 時間 > 2 × 0.8·t1 ＋ 1 ms 就 log「這個通道的模組跟不上這個斜坡」。實機改用 CH1 N6754A（高效能，上升 < 1 ms）。
 - **PLP 放電時間**：DUT 0 V 停留由 1 s 改 **5 s**（`OFF_S_DEF`；ARB 前下電、主機斷電期間 DUT 上下電、case 間重開都一樣）；
   上一個 case 已經停在 0 V（Ramp down）→ 從 ARB 跑完起算，停滿 5 s 才跑下一個 Ramp up。PS_ON 斷電原本就至少 5 s（`hostpower.OFF_S`）。
 - 測試：`tests/test_tid3_ramp_capture.py`（slew rate 上／下／只看到一段、時基計算、上下電判斷、每 case 時基與還原、PLP 停滿）。

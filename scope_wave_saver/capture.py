@@ -150,15 +150,26 @@ def wait_idle(link, to=10.0):
             return None
 
 
-def ramp_timebase(t1, down, td0, dl0):
+PLP_HOLD_GUESS_S = 0.5   # Ramp down：VIN 掉到 0 之後 DUT PLP 撐住 RSTn 的時間（第一次猜；之後由波形量到的值更新）
+
+
+def ramp_timebase(t1, down, td0, dl0, hold=PLP_HOLD_GUESS_S):
     """Test ID 3 這次 case 的輔（VIN）時基 (T/div, Delay)。輔由主的觸發（RSTn 上升／下降）帶動：
-    · 使用者設的時基已經包得住整段 ramp（t1 ≤ 5.6 格）→ 照使用者的（短 ramp 跟 Test ID 10 一樣）
-    · 包不住 → T/div 取 1-2-5 刻度讓 ramp 佔約 5.6 格；Ramp up：RSTn 在 VIN 快到頂才拉高 → 觸發點放第 7.5 格
-      （前面 7.5 格看整段上升）；Ramp down：RSTn 在 VIN 掉到 UVLO 附近就拉低 → 觸發點放第 3.5 格（後面 6.5 格看下降到 0）"""
-    need = _snap125(1.25 * float(t1) / 7.0)
+    · Ramp up：RSTn 在 VIN 快到頂才拉高。使用者設的時基包得住整段 ramp（t1 ≤ 5.6 格）→ 照使用者的；
+      包不住 → T/div 取 1-2-5 刻度讓 ramp 約佔 5.6 格、觸發點放第 7.5 格（前面看整段上升）
+    · Ramp down：12-07 實機（case 2 t1 1.65 ms）：DUT PLP 在 VIN 掉到 0 之後還撐住 RSTn ≥ 96 ms，觸發時 VIN 早就是 0 V，
+      畫面看不到下降。→ 觸發點放第 9 格，觸發前要包住 1.3 ×（t1 ＋ PLP 撐住時間 hold）；使用者的時基夠就照用"""
+    t1 = float(t1)
+    if down:
+        span = 1.3 * (t1 + max(float(hold or 0.0), 0.0))
+        if td0 and (5.0 + float(dl0 or 0.0) / td0) * td0 >= span:
+            return td0, dl0
+        need = max(_snap125(span / 9.0), td0 or 0.0)
+        return need, 4.0 * need
+    need = _snap125(1.25 * t1 / 7.0)
     if not td0 or need <= td0:
         return td0, dl0
-    return need, (-1.5 if down else 2.5) * need
+    return need, 2.5 * need
 
 
 def _snap125(x):
@@ -982,14 +993,16 @@ class Capture:
                 if getattr(self, "_slave_tb0", None) is None:
                     self._slave_tb0 = (_tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?")))
                 td0, dl0 = self._slave_tb0[0] or 0.0, self._slave_tb0[1] or 0.0
-                td, dl = ramp_timebase(t1, down, td0, dl0)
+                td, dl = ramp_timebase(t1, down, td0, dl0, getattr(self, "_plp_hold", PLP_HOLD_GUESS_S))
                 if (td, dl) != getattr(self, "_slave_tb_cur", (td0, dl0)):
                     ss.w(f"TIME_DIV {td:g}")
                     ss.w(f"TRIG_DELAY {dl:g}")
                     self._slave_tb_cur = (td, dl)
                 if td != td0:
+                    hold = getattr(self, "_plp_hold", PLP_HOLD_GUESS_S)
                     self.log(f"第 {seq} 次 Ramp t1 {t1 * 1e3:g} ms {'down' if down else 'up'}：輔 {td:g} s/div、"
-                             f"觸發點第 {5 + dl / td:g} 格（整段 VIN ramp 在畫面內）")
+                             f"觸發點第 {5 + dl / td:g} 格（整段 VIN ramp 在畫面內"
+                             + (f"；含 PLP 撐住 RSTn 約 {hold * 1e3:.0f} ms" if down else "") + "）")
             except Disconnected:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -1393,13 +1406,45 @@ class Capture:
         except Exception:  # noqa: BLE001
             full = None
         r = slew_rate(w[0], w[1], full=full)
+        ramp = self._ramp_t1(seq) is not None
+        down = ramp and self._case_powers_off(seq)
         if r.get("why"):
-            if self._ramp_t1(seq) is not None:                     # 只有 Ramp（Test ID 3）才提醒；其他 Test ID 量得到才記
+            if ramp:                                               # 只有 Ramp（Test ID 3）才提醒；其他 Test ID 量得到才記
                 self.log(f"第 {seq} 次 VIN slew rate：{r['why']}")
+            if down:
+                self._plp_learn(seq, w, None)
             return {}
         self.log(f"第 {seq} 次 VIN slew rate：{r['VIN']:+.3g} V/ms（10–90 % {r['t1090_ms']:.3g} ms，"
                  f"{r['v_from']:.3g} → {r['v_to']:.3g} V）")
+        t1 = self._ramp_t1(seq) if ramp else None
+        if t1 and r["t1090_ms"] > 2.0 * 0.8 * t1 * 1e3 + 1.0:        # 12-07 實機：N6773A t1 1.65／3.3 ms 都量到 13 ms
+            r["slow"] = True
+            self.log(f"⚠ 第 {seq} 次：VIN 10–90 % 量到 {r['t1090_ms']:.3g} ms，設定 t1 {t1 * 1e3:g} ms（應約 {0.8 * t1 * 1e3:.3g} ms）"
+                     f"→ N6705 這個通道的模組跟不上這個斜坡（改用高效能模組，例 N6754A）")
+        if down:
+            r["hold_ms"] = self._plp_learn(seq, w, r)
         return r
+
+    def _plp_learn(self, seq, w, r):
+        """Ramp down：VIN 降到 90 %（接近 0 V）→ 主觸發（RSTn ↓，t = 0）的時間 = DUT PLP 撐住的時間，
+        下一個 Ramp down 的輔時基照這個量（× 1.3）開。量不到（整個畫面 VIN 都已經是 0）→ 觸發前的畫面還不夠長，加倍"""
+        old = getattr(self, "_plp_hold", PLP_HOLD_GUESS_S)
+        if r is not None and r.get("t90_s") is not None and r["t90_s"] <= 0:
+            hold = -float(r["t90_s"])
+            self._plp_hold = max(hold, 0.005)
+            self.log(f"第 {seq} 次 Ramp down：VIN 掉到 0 V 後 {hold * 1e3:.1f} ms RSTn 才拉低（DUT PLP 撐住）")
+            return round(hold * 1e3, 3)
+        try:
+            pre = -float(w[0][0])
+            y = w[1]
+            flat0 = float(np.max(np.abs(y))) < 0.3
+        except Exception:  # noqa: BLE001
+            return None
+        if flat0:
+            self._plp_hold = max(2.0 * old, 2.0 * pre)
+            self.log(f"第 {seq} 次 Ramp down：觸發前 {pre * 1e3:.0f} ms 內 VIN 都已經是 0 V（PLP 撐住 RSTn 更久）"
+                     f"→ 下一個 Ramp down 觸發前的畫面拉長到約 {1.3 * self._plp_hold * 1e3:.0f} ms")
+        return None
 
     def _means_from_scope(self, seq, means, pm_rows, waves):
         """Test Result 表的各訊號電壓：有示波器 P Mean（穩態量測範圍，12-07「Mean 是穩態後的值」）就用示波器的；

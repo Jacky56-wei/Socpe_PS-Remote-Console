@@ -50,16 +50,25 @@ class SlewRate(unittest.TestCase):
 class RampTimebase(unittest.TestCase):
     def test_short_ramp_keeps_user(self):
         self.assertEqual(C.ramp_timebase(0.00165, False, 0.01, 0.06), (0.01, 0.06))
-        self.assertEqual(C.ramp_timebase(0.0033, True, 0.01, 0.06), (0.01, 0.06))
+        self.assertEqual(C.ramp_timebase(0.00165, True, 0.01, 0.06, 0.05), (0.01, 0.06))   # 觸發前 110 ms 夠包 PLP 50 ms
 
-    def test_long_ramp_fits(self):
+    def test_long_ramp_fits_up(self):
         for t1 in (0.1, 1.0, 5.0):
-            for down in (False, True):
-                td, dl = C.ramp_timebase(t1, down, 0.01, 0.06)
-                self.assertLessEqual(t1 / td, 7.0 + 1e-9)            # 整段 ramp ≤ 7 格
-                trig = 5 + dl / td
-                self.assertAlmostEqual(trig, 3.5 if down else 7.5)
-                self.assertIn(round(td / 10 ** np.floor(np.log10(td)), 6), (1.0, 2.0, 5.0))
+            td, dl = C.ramp_timebase(t1, False, 0.01, 0.06)
+            self.assertLessEqual(t1 / td, 7.0 + 1e-9)                # 整段 ramp ≤ 7 格
+            self.assertAlmostEqual(5 + dl / td, 7.5)
+            self.assertIn(round(td / 10 ** np.floor(np.log10(td)), 6), (1.0, 2.0, 5.0))
+
+    def test_down_covers_plp_hold(self):
+        """12-07 實機：Ramp down 觸發（RSTn ↓）在 VIN 掉到 0 之後 ≥ 96 ms → 觸發前要包住 t1 ＋ PLP 撐住時間"""
+        for t1 in (0.00165, 0.1, 5.0):
+            for hold in (0.1, 0.5, 2.0):
+                td, dl = C.ramp_timebase(t1, True, 0.02, -0.0036, hold)
+                pre = (5 + dl / td) * td
+                self.assertGreaterEqual(pre, 1.3 * (t1 + hold) - 1e-9)
+                self.assertAlmostEqual(5 + dl / td, 9.0)
+        # 使用者時基觸發前已經夠長 → 照用
+        self.assertEqual(C.ramp_timebase(0.00165, True, 0.5, 2.0, 0.1), (0.5, 2.0))
 
     def test_snap(self):
         self.assertEqual(C._snap125(0.17), 0.2)
@@ -112,6 +121,7 @@ class CaseTimebase(unittest.TestCase):
             def q(self, c):
                 return {"TIME_DIV?": f"{self.td:E}", "TRIG_DELAY?": f"{self.dl:E}"}.get(c, "")
         cap.links = {"slave": L("slave", "6104B", 0.01, 0.0), "master": L("master", "8208HD", 0.01, 0.0)}
+        cap._plp_hold = 0.1
         cap._pm_slots = {"8208HD": [{"p": 1, "param": "MEAN", "where": "scope", "ch1": 1}],
                          "6104B": [{"p": 1, "param": "MEAN", "where": "scope", "ch1": 1}]}
         cap.log = lambda *_a: None
@@ -122,8 +132,8 @@ class CaseTimebase(unittest.TestCase):
         cap, sent, labs = self._cap()
         seq = next(i + 1 for i, lb in enumerate(labs) if "1000" in lb and "down" in lb.lower())
         cap._case_timebase(seq)
-        self.assertIn("TIME_DIV 0.2", sent["slave"])
-        self.assertTrue(any(c.startswith("TRIG_DELAY -0.3") for c in sent["slave"]))
+        self.assertIn("TIME_DIV 0.2", sent["slave"])                # 1.3 × (1 s ＋ 0.1 s) / 9 → 0.2 s/div
+        self.assertIn("TRIG_DELAY 0.8", sent["slave"])               # 觸發點第 9 格
         self.assertFalse(any(c.startswith("TIME_DIV") for c in sent["master"]))   # 主（8 CH）照使用者時基
         # 下電 → Mean 在觸發前
         g = [c for c in sent["master"] if "GateStart" in c]
@@ -139,6 +149,32 @@ class CaseTimebase(unittest.TestCase):
         self.assertFalse(sent["master"])                     # 上電 Gate 跟開跑時一樣 → 不重送
         cap._restore_timebase()
         self.assertFalse(sent["slave"])
+
+
+class PlpLearn(unittest.TestCase):
+    def _cap(self):
+        cap = C.Capture.__new__(C.Capture)
+        logs = []
+        cap.log = logs.append
+        return cap, logs
+
+    def test_measured(self):
+        cap, logs = self._cap()
+        t = np.linspace(-0.5, 0.5, 20001)
+        y = np.where(t < -0.3, 3.3, np.where(t < -0.29, 3.3 * (-0.29 - t) / 0.01, 0.0))   # 10 ms 下降，-290 ms 到 0
+        r = slew_rate(t, y, full=3.3)
+        self.assertLess(r["VIN"], 0)
+        h = cap._plp_learn(2, (t, y), r)
+        self.assertAlmostEqual(h, 291, delta=2)
+        self.assertAlmostEqual(cap._plp_hold, 0.291, delta=0.002)
+
+    def test_flat_zero_doubles(self):
+        cap, logs = self._cap()
+        t = np.linspace(-0.0964, 0.1036, 1000)
+        cap._plp_learn(2, (t, np.full(1000, 0.02)), None)
+        self.assertGreaterEqual(cap._plp_hold, 2 * 0.0964)
+        self.assertGreaterEqual(cap._plp_hold, 2 * C.PLP_HOLD_GUESS_S)
+        self.assertTrue(any("PLP" in s for s in logs))
 
 
 class PlpHold(unittest.TestCase):

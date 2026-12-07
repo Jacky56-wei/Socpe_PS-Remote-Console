@@ -240,4 +240,5 @@ def slew_rate(t, y, edge=0.05, min_dv=0.3, full=None):
     dt = t90 - t10
     if dt <= 0:
         return {"why": "10 %–90 % 時間為 0"}
-    return {"VIN": round(0.8 * dv / (dt * 1e3), 4), "t1090_ms": round(dt * 1e3, 4), "v_from": round(v0, 4), "v_to": round(v1, 4)}
+    return {"VIN": round(0.8 * dv / (dt * 1e3), 4), "t1090_ms": round(dt * 1e3, 4), "v_from": round(v0, 4), "v_to": round(v1, 4),
+            "t10_s": t10, "t90_s": t90}
