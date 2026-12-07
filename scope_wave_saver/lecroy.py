@@ -56,6 +56,32 @@ def model_from_idn(idn):
 
 
 # ---------------------------------------------------------------- WAVEDESC
+def first_block(raw: bytes) -> bytes:
+    """12-07 實機：8208HD 有時一次回兩個 IEEE 區塊（完整波形後面再黏一個只有 WAVEDESC 的 #9000000346 區塊）
+    → 只留第一個區塊（存 .trc／解析都用這個）。不是 #9 開頭 → 原樣"""
+    i = raw.find(b"#9")
+    if i < 0 or len(raw) < i + 11:
+        return raw
+    try:
+        n = int(raw[i + 2:i + 11])
+    except ValueError:
+        return raw
+    end = i + 11 + n
+    return raw[:end] if len(raw) > end + 8 and raw.find(b"WAVEDESC", end) >= 0 else raw
+
+
+def saturated(y, frac=0.95):
+    """波形讀值是不是飽和（ADC 碼頂到 ±32767：一大段都是同一個最大／最小值）→ 讀值無效，不算平均、不做 Auto scale。
+    12-07 實機：CORE 讀成整段 23.06 V（5 V/div）、465 V（100 V/div），示波器畫面自己量的是 0.13 V"""
+    import numpy as _np
+    y = _np.asarray(y, float)
+    if y.size < 8:
+        return False
+    if float(_np.ptp(y)) == 0.0:
+        return True
+    return bool((y == y.max()).mean() >= frac or (y == y.min()).mean() >= frac)
+
+
 def parse_wavedesc(raw: bytes):
     """LeCroy WAVEDESC（示波器回傳或 .trc）→ (t, v, meta)。8 通道版（WAVE_SOURCE 0..7 = C1..C8）"""
     p = raw.find(b"WAVEDESC")

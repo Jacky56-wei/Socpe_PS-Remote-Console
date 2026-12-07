@@ -79,9 +79,9 @@ class _HostS:
 
 class WaveSaverUI(tk.Tk):
     TRIG_RUN_STATES = ("waiting", "arb")          # 觸發燈條流水的時機：已 arm 等觸發、N6705 ARB 跑中
-    STATE_SHORT = {"nvme": "認碟中", "arb": "ARB 跑中", "arming": "arm", "waiting": "等觸發", "reading": "存檔中",
+    STATE_SHORT = {"nvme": "認碟中", "reboot": "重開主機", "arb": "ARB 跑中", "arming": "arm", "waiting": "等觸發", "reading": "存檔中",
                    "paused": "暫停"}                    # case 表「進度」欄用的短字
-    STATE_TXT = {"nvme": "等測試主機 rescan 認盤", "arb": "N6705 ARB 啟動", "arming": "arm 中（輔 → 主）",
+    STATE_TXT = {"nvme": "等測試主機 rescan 認盤", "reboot": "PS_ON 重開測試主機（DUT VIN 0 V）", "arb": "N6705 ARB 啟動", "arming": "arm 中（輔 → 主）",
                  "waiting": "已 arm，等觸發", "reading": "讀取 / 存檔中", "paused": "⏸ 暫停"}
 
     def __init__(self, demo=True, layout="", settings=None):
@@ -2944,13 +2944,18 @@ class WaveSaverUI(tk.Tk):
             st = d.get("state", "")
             self._set_trig("run" if st in self.TRIG_RUN_STATES else "ABORTED" if st == "paused" else "idle",
                            {"waiting": "等觸發", "arb": "ARB 跑中，等觸發", "paused": "暫停（斷線）", "reading": "讀波形／存檔",
-                            "arming": "arm 中", "nvme": "等認盤"}.get(st, "擷取中"))
-            if d.get("case_idx") is not None and d.get("case_idx") != self._run_case:
-                self._run_case, self._run_t0 = d["case_idx"], time.monotonic()
+                            "arming": "arm 中", "nvme": "等認盤", "reboot": "重開測試主機"}.get(st, "擷取中"))
+            # 12-07 使用者：「這要update」（已跑完的 case 卡在「▶ 認碟中 0:00」）
+            # → 換 case、或同一 case 已結束又再跑（循環）都重新計時；沒帶 case 的進度（開始前認碟）不蓋 case 表，
+            #   已結束的 case 保留 ✓／✗ 結果
+            ci = d.get("case_idx")
+            if ci is not None and (ci != self._run_case or self._run_t0 is None):
+                self._run_case, self._run_t0 = ci, time.monotonic()
             self._prog_d = d
             txt = self._prog_text(d.get("n", 0), N, st, d.get("msg", ""), d)
             self.v_prog.set(txt)
-            self._case_mark(self._run_case, f"▶ {self.STATE_SHORT.get(st, st)} {self._mmss(self._run_t0)}", "st_run")
+            if self._run_t0 is not None:
+                self._case_mark(self._run_case, f"▶ {self.STATE_SHORT.get(st, st)} {self._mmss(self._run_t0)}", "st_run")
             self.v_status.set(f"擷取 {txt}")
             bad = st == "paused"
             self.lb_v.configure(text="暫停" if bad else "擷取中", fg=(ERR_C if bad else PASS_C)[0], bg=(ERR_C if bad else PASS_C)[1])

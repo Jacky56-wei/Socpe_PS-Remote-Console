@@ -481,7 +481,8 @@ def build(run_dir, out=None, log=None):
             kp.append(("", "Rail 時序（平均）", "；".join(parts)))
     sp = os.path.join(run_dir, "summary.csv")
     end = _dt.datetime.fromtimestamp(os.path.getmtime(sp)).strftime("%Y-%m-%d %H:%M:%S") if os.path.isfile(sp) else ""
-    title = (f"Test ID {info['test_id']} · " if info.get("test_id") else "") + "雙示波器 ＋ N6705 波形擷取"
+    # 12-07 使用者：標題「雙示波器 ＋ N6705 波形擷取」不要秀 → 只留 Test ID（下面一行已有 Test ID · 名稱、型號、序號）
+    title = f"Test ID {info['test_id']}" if info.get("test_id") else (arb.get("name") or "波形擷取")
     cases = _cases(run_dir, caps, s_rows, col, t_rows)
     try:
         pseq = _power_seq(run_dir, caps, s_rows, col, info, HR._data_uri)

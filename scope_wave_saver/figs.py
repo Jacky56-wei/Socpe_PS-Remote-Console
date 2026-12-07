@@ -204,5 +204,8 @@ def tail_means(waves, chans, frac=0.25):
                 continue
             y = np.asarray(w[1], float)
             n = max(1, int(len(y) * frac))
+            from .lecroy import saturated
+            if saturated(y):                           # 12-07：飽和讀值（整段 0x7FFF）不算 → 表格顯示「—」
+                continue
             out[nm] = round(float(np.mean(y[-n:])), 4)
     return out

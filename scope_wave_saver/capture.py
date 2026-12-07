@@ -41,7 +41,7 @@ from . import composite as CP
 from . import nvmecheck as NV
 from . import nvmehost as NH
 from . import sequencing as SQ
-from .lecroy import parse_wavedesc
+from .lecroy import first_block, parse_wavedesc, saturated
 from .link import Disconnected
 
 POLL_S = 0.015
@@ -584,14 +584,25 @@ class Capture:
         self.log(f"▶ 繼續擷取：{names} 已重連，空檔 {gap:.1f} s")
 
     # ---------------------------------------------------------------- 一次
-    def _apply_trig(self, link):
-        """把這次擷取快照的主觸發（預設 C8 VIN）寫到主示波器；示範模式改 SimBus.trig"""
+    def _apply_trig(self, link, retry=0):
+        """把這次擷取快照的主觸發（預設 C8 VIN）寫到主示波器；示範模式改 SimBus.trig
+        retry ≥ 1（12-07：ARB 跑完沒觸發的重試）：上升沿、觸發通道有標稱電壓 → 準位至少拉到標稱 75 %
+        （主機開著時 PERST# 等訊號經 DUT pull-up 反灌約 0.9–1 V，50 % 的 0.89 V 可能一開始就已經在上面、等不到上升沿）"""
         t = self.cfg.get("trig") or {}
         src = str(t.get("src") or "C8").split()[0]
         level = t.get("level")
         slope = str(t.get("slope") or "NEG").upper()
         if level is None:
             level = 0.9
+        if retry and slope == "POS":
+            from . import pmeas as PM
+            from .rails import VNOM
+            chn = PM.ch_of(src) or 8
+            nm = next((n for c_, n in (self.cfg.get("chans") or {}).get(link.model, []) if int(c_) == chn), "")
+            vn = VNOM.get(nm, 0) or 0
+            if vn and float(level) < 0.75 * vn:
+                level = round(0.75 * vn, 3)
+                self.log(f"↻ 重試觸發準位：{src} {nm} 拉到 {level:g} V（標稱 {vn:g} V 的 75 %，避開反灌電壓）")
         dev = getattr(link, "dev", None)
         if dev is not None and getattr(dev, "sim", False) and getattr(dev, "bus", None):
             dev.bus.set_trig(src, float(level), slope)
@@ -894,8 +905,10 @@ class Capture:
         fn = cfg.get("reboot_each")
         if not callable(fn) or not self._arb_on() or self.stop_evt.is_set() or (n_tot > 0 and seq >= n_tot):
             return
-        self.emit("progress", {"n": self.done, "N": n_tot, "seq": seq + 1, "state": "nvme",
-                               "msg": f"第 {seq} 個 case 完 → PS_ON 重開測試主機（DUT VIN 0 V，避免 VBUS 殘留 1 V）"})
+        # 12-07：帶下一個 case → UI 標在下一列「▶ 重開主機 m:ss」（不蓋掉剛跑完那列的 ✓／✗）
+        self.emit("progress", dict({"n": self.done, "N": n_tot, "seq": seq + 1, "state": "reboot",
+                                    "msg": f"第 {seq} 個 case 完 → PS_ON 重開測試主機（DUT VIN 0 V，避免 VBUS 殘留 1 V）"},
+                                   **self._case_of(seq + 1)))
         self.log(f"⏻ 第 {seq} 個 case 完 → PS_ON 重開測試主機，主機斷電期間 DUT VIN 放電到 0 V（避免 PERST# 反灌 VBUS 約 1 V）")
         from . import n6705 as N
         chans = [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
@@ -998,11 +1011,65 @@ class Capture:
             self.stop_evt.set()
         return res
 
+    def _means_from_scope(self, seq, means, pm_rows, waves):
+        """Test Result 表的各訊號電壓：有示波器 P Mean（穩態量測範圍，12-07「Mean 是穩態後的值」）就用示波器的；
+        PC 由波形算的跟示波器差很多（> 20 % 且 > 0.1 V）→ 這個通道讀回的波形有問題，記下來不做 Auto scale"""
+        out = dict(means)
+        from .rails import NAMES
+        for r in pm_rows or []:
+            if r.get("參數") != "MEAN" or "→" in str(r.get("訊號", "")):
+                continue
+            sv, pc, sig = r.get("示波器值"), r.get("PC 計算"), r.get("訊號")
+            if sv is None:
+                continue
+            try:
+                sv = float(sv)
+            except (TypeError, ValueError):
+                continue
+            if abs(sv) > 1e3:                                       # 9.9e37 之類 = 示波器量不到
+                continue
+            out[sig] = round(sv, 4)
+            try:
+                pcv = float(pc)
+            except (TypeError, ValueError):
+                pcv = None
+            if pcv is not None and abs(pcv - sv) > max(0.1, 0.2 * abs(sv)):
+                m = r.get("示波器")
+                ch = (NAMES.get(m) or []).index(sig) + 1 if sig in (NAMES.get(m) or []) else None
+                if ch is not None:
+                    self._bad_w.add((m, ch))
+                self.log(f"⚠ 第 {seq} 次 {m} {sig}：讀回波形算的 {pcv:.3g} V 跟示波器 P Mean {sv:.3g} V 不符 → 表格用示波器值、這個通道不做 Auto scale")
+        return out
+
+    def _read_wave(self, ln, ch, nm, seq):
+        """讀一個通道波形 → (t, y, meta, raw)。
+        12-07 實機（Test ID 10 表格 CORE 23.06／465 V、DDRIO 110 V）：8208HD 有時回整段 0x7FFF（飽和、不是真的電壓，
+        示波器畫面自己量 0.13 V），而且後面多黏一個只有 WAVEDESC 的區塊 → 只留第一個區塊；整段飽和 → 等示波器閒下來重讀一次，
+        還是飽和 → 記下來（這個通道這次不算平均、不做 Auto scale，表格用示波器 P Mean）"""
+        raw = ln.call(lambda d: d.read_raw_wave(f"C{ch}"))
+        cut = first_block(raw)
+        if len(cut) != len(raw):
+            self.log(f"⚠ 第 {seq} 次 {ln.model} C{ch} {nm}：回應多一個區塊（{len(raw) - len(cut)} bytes）→ 只用第一個")
+        t, y, meta = parse_wavedesc(cut)
+        if saturated(y):
+            wait_idle(ln)
+            raw2 = first_block(ln.call(lambda d: d.read_raw_wave(f"C{ch}")))
+            t2, y2, meta2 = parse_wavedesc(raw2)
+            if not saturated(y2):
+                self.log(f"⚠ 第 {seq} 次 {ln.model} C{ch} {nm}：波形讀值整段飽和 → 重讀一次 OK")
+                return t2, y2, meta2, raw2
+            self._bad_w.add((ln.model, ch))
+            self.log(f"⚠ 第 {seq} 次 {ln.model} C{ch} {nm}：波形讀值整段飽和（{float(y2[0]):.3g} V，不是真的電壓）"
+                     "→ 這次不算平均、不做 Auto scale")
+            return t2, y2, meta2, raw2
+        return t, y, meta, cut
+
     def once(self, seq, n_tot=0):
         c = self.cfg
         ms, ss = self.links["master"], self.links["slave"]
         # 12-04 使用者：「每個在跑 test case 沒有進度嗎?」→ 進度帶上這次是哪個 case（UI 標在 case 表、顯示已花時間）
         self._cur_case = self._case_of(seq)
+        self._bad_w = set()                                         # 這次讀值無效的 (model, ch)
         prog = lambda st, **kw: self.emit("progress", dict({"n": self.done, "N": n_tot, "seq": seq, "state": st},  # noqa: E731
                                                            **dict(self._cur_case, **kw)))
         if self._arb_on():
@@ -1019,19 +1086,40 @@ class Capture:
         if self.stop_evt.wait(settle):
             raise Stopped()
         arb_info, tmo = None, float(c.get("trig_timeout_s") or 0)
+        hit = None
         if self._arb_on():
-            prog("arb", msg="已 arm（輔 → 主）→ N6705 ARB 啟動")
-            arb_info, dur = self._arb_go(seq)
-            tmo = dur + 1.0
+            # 12-07 實機（Test ID 10 七個 case 只有 1 個真的觸發，其他都是強制擷取 → 波形是上電後的平線，每次不一樣）
+            # 使用者：「pass 也要有波形」→ ARB 跑完沒觸發：DUT 放電到 0 V、停住，兩台重新 arm、ARB 再跑一次；還是沒觸發才強制擷取
+            for k in range(1 + int(c.get("arb_retry", 2))):
+                if k:
+                    self.log(f"↻ 第 {seq} 次：ARB 跑完主沒觸發 → DUT 放電到 0 V、重新 arm 再跑一次（第 {k} 次重試）")
+                    prog("arming", msg=f"沒觸發 → 重試 {k}")
+                    for x in c["arb"]["chans"]:
+                        self._arb_end.pop(int(x["ch"]), None)        # 不管上一次停在哪，一定先放電
+                    self._arb_prepare(seq)
+                    self._apply_trig(ms, retry=k)
+                    arm_single(ss, self.stop_evt)
+                    arm_single(ms, self.stop_evt)
+                    if self.stop_evt.wait(settle):
+                        raise Stopped()
+                prog("arb", msg="已 arm（輔 → 主）→ N6705 ARB 啟動")
+                t_go = time.time()
+                arb_info, dur = self._arb_go(seq)
+                tmo = dur + 1.0
+                prog("waiting", msg="已 arm（輔 → 主），等觸發" + (f"（ARB {self._arb_txt}）" if arb_info else ""))
+                hit = wait_trig(ms, tmo, self.stop_evt)
+                if hit:
+                    break
             if self._arb_off:
                 if self._nv is not None and self._nv.enabled:
                     self.log(f"第 {seq} 次 ARB 結束在 0 V（下電 case，DUT 沒電）→ 這次不認碟")
             else:
                 self._nvme_kick(seq, self.ARB_PHASE.get(c["arb"]["chans"][0].get("tpl"), "ARB 結束後"),
-                                dur + (self._nv.n["settle_s"] if self._nv else 0.0))
-        prog("waiting", msg="已 arm（輔 → 主），等觸發" + (f"（ARB {self._arb_txt}）" if arb_info else ""))
+                                max(0.0, dur + (self._nv.n["settle_s"] if self._nv else 0.0) - (time.time() - t_go)))
+        else:
+            prog("waiting", msg="已 arm（輔 → 主），等觸發")
         forced = False
-        if not wait_trig(ms, tmo, self.stop_evt):
+        if not (hit if hit is not None else wait_trig(ms, tmo, self.stop_evt)):
             if not (arb_info and c.get("force_on_miss", True)):
                 raise TriggerTimeout(f"等主觸發逾時 {tmo:g} s" + ("（ARB 跑完主都沒觸發）" if arb_info else ""))
             self.log(f"⚠ 第 {seq} 次：ARB 跑完 {tmo:g} s 內主沒觸發（{self._arb_txt}）→ 強制擷取（FRTR）並存波形")
@@ -1067,8 +1155,7 @@ class Capture:
             if m == ss.model and not s_ok:
                 continue
             for ch, nm in c["chans"][m]:
-                raw = ln.call(lambda d, ch=ch: d.read_raw_wave(f"C{ch}"))
-                t, y, meta = parse_wavedesc(raw)
+                t, y, meta, raw = self._read_wave(ln, ch, nm, seq)
                 waves[(m, ch)] = (t, y)
                 raws[(m, ch)] = (raw, meta, nm)
         # ---- 畫面：上下無縫實圖
@@ -1131,6 +1218,7 @@ class Capture:
             means = FG.tail_means(waves, c["chans"])
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 第 {seq} 次合併波形圖失敗：{type(e).__name__}: {e}")
+        means = self._means_from_scope(seq, means, pm_rows, waves)
         if arb_info and getattr(self, "_arb_cfgs", None):
             try:
                 x, acfg = self._arb_cfgs[0]
@@ -1188,7 +1276,7 @@ class Capture:
         self._summary(seq, t_trig, s_ok, folder, dtx, len(files))
         self._tid_row(seq, self._trig_how, folder)
         self._gap_note = ""
-        self._auto_range(seq, waves, s_ok)              # 12-07：每次擷取後自動 Auto scale（削頂／出畫面／太小的通道）
+        self._auto_range(seq, {k: w for k, w in waves.items() if k not in self._bad_w}, s_ok)   # 12-07：每次擷取後自動 Auto scale（削頂／出畫面／太小的通道）
         self.log(f"✓ 第 {seq}{'' if n_tot <= 0 else f'/{n_tot}'} 次 {t_trig:%H:%M:%S}：存 {len(files)} 個檔 → {folder}"
                  + ("" if s_ok else "（輔未觸發）") + ("（未觸發 → 強制擷取）" if forced else "") + (f"；{dtx}" if dtx else ""))
         return {"forced": forced, "seq": seq, "N": n_tot, "time": t_trig.strftime("%H:%M:%S"), "folder": folder, "files": files,
