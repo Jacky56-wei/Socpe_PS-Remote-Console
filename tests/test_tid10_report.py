@@ -76,15 +76,19 @@ class Tid10Test(unittest.TestCase):
         self.assertAlmostEqual(info["means"]["VIN"], 3.3, delta=0.15)      # case 2 = 100 % = 3.3 V
         self.assertEqual(sum("ARB 前先下電" in x for x in logs), 4)          # 每個 case 都冷開機
         html = open(os.path.join(cap.run_dir, "報告.html"), encoding="utf-8").read()
-        self.assertIn("<th>Input Voltage Percentage</th><th>設計值（PJ2）</th><th>90 %</th><th>100 %</th>", html)
-        self.assertIn("<td>VIN 設定 (V)</td><td>3.3<br>3.135–3.465</td><td><b>2.97</b></td><td><b>3.3</b></td>", html)
-        self.assertIn("<td>CORE (V)</td><td>0.78<br>0.7683–0.7917</td>", html)   # 12-07「DC margin 帶入 EQ1／PJ2 比較」
-        self.assertIn("<td>PJ2 設計範圍</td>", html)
-        self.assertIn("PJ2-GW3T84P", html)
-        self.assertEqual(sum("PJ2 設計對照" in x for x in logs), 4, "\n".join(logs[-8:]))
-        self.assertIn("NVMe 認碟 #1", html)
-        self.assertIn("NVMe 認碟 #2", html)
-        self.assertIn("PLP（BUSPG &gt; 1 V）", html)
+        # 12-07「全部對齊 All in Test」：Test ID 10 結果表 = All in Test vinsv.id10_report_tables 同樣兩張表
+        self.assertIn("Test ID 10 · Test pattern 與結果", html)
+        self.assertIn("Test ID 10 Voltage margin with VIN 3.3V", html)        # M.2：12V 換成標稱
+        self.assertIn("VIN Margin 3.3V", html)
+        self.assertNotIn("VIN Margin 12V", html)
+        self.assertIn("Voltage · VIN (CH1)", html)
+        self.assertIn("Voltage · CORE", html)
+        self.assertIn("PCIe Gen5 Recognition Result", html)
+        self.assertIn("設計值與 VIN 保護門檻（PJ2-GW3T84P", html)
+        self.assertIn("MP5519 VCLAMP", html)
+        self.assertNotIn("Input Voltage Percentage", html)                      # 舊的自組 Test Result 表拿掉
+        self.assertNotIn("設計範圍</td>", html)
+        self.assertEqual(sum("設計值對照（參考，不判）" in x for x in logs), 4, "\n".join(logs[-8:]))
         self.assertIn("VIN = 2.97 V（90 %）", html)
         self.assertIn("Test Result Waveform（主＋輔同一張）", html)
 

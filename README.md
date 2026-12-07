@@ -9,6 +9,19 @@
 
 ## 更新紀錄
 
+## 0.060 Test ID 10 報告對齊 All in Test：同樣兩張表，設計值／OVP／UVLO 只列參考不判（2026-12-07 使用者選「全部對齊 All in Test」）
+
+- Test ID 10 的結果表改用 All in Test `u2core.vinsv.id10_report_tables`（同一份程式）：
+  ① Test pattern 與結果（Case｜t｜Point｜PC recognition｜Notes）；② Voltage margin with VIN 矩陣（P Mean、Voltage · VIN／VBUS／VSTR、
+  PCIe Gen5 Recognition Result）。這裡多量到的 rail 用同格式「Voltage · CORE」「Current · IBUS」接在認碟列前；
+  M.2 時表頭／標題的「12V」換成這次的 VIN 標稱（3.3V）。
+- 0.059 的設計值欄、綠／紅／黃底色、「設計範圍 Pass／Fail」列拿掉（All in Test 的 Test ID 10 不拿設計範圍判）；
+  改成另一張參考表「設計值與 VIN 保護門檻（PJ2／EQ1；只列參考、不判）」：各 rail typ／min／max ＋ OVP／UVLO 門檻與出處。
+- 原本自組的 Test Result 表（Input Voltage Percentage）Test ID 10 不再出；通道對照＋波形一列三張照舊。
+  其他 Test ID（3／5／11／12）的 Test Result 表不變。
+- 擷取 log 文字改「設計值對照（參考，不判）」。
+- 之後流程（使用者 12-07）：先在這個小 UI 確認 Abnormal VIN，再移植到 All in Test。
+
 ## 0.059 DC margin（Test ID 10）帶入 EQ1／PJ2 設計值比較，加 OVP／UVLO 門檻（2026-12-07 使用者）
 
 使用者：「DC margin 帶入 EQ1／PJ2 比較」「OVP／UVLO spec in」
