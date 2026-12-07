@@ -224,17 +224,14 @@ RAMP_RE = re.compile(r"t1\s*([\d.]+)\s*ms\s*Ramp\s*(up|down)", re.I)
 
 MARGIN_RE = re.compile(r"([\d.]+)\s*%\s*=\s*([\d.]+)\s*V")
 PF_STYLE = {True: "background:#DAFBE1;color:#1A7F37", False: "background:#FFEBE9;color:#CF222E"}   # UI 狀態色（PASS／FAIL）
-WARN_STYLE = "background:#FFF8C5;color:#9A6700"      # 12-07 OVP／UVLO：落在門檻 min–max 之間（看個體）
 PLP_PG_V = 1.0       # PLP（BUSPG）判定：BUSPG 平均 > 1.0 V = 拉高 = PLP OK（12-04 使用者：「BUSPG OK」；沒量 VSTR）
 
 
-def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case", design=None):
+def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case"):
     """12-04 使用者人工報告（Test ID 10）→「照這樣方式做」→「這些輸出 IO 都會看同樣的」（Test ID 3／5／10／11／12）：
     ① Test Result：一欄一個 test case，列 = VIN 設定（有的話）、各訊號平均、每一次認碟（#1、#2…）、PLP（BUSPG）
     ② Waveform：一格一個 case（主＋輔疊同一張），一列三格
-    groups = [(欄名, 圖標題, VIN 設定 or None, [items])]；欄位多時每 8 欄一張表。
-    design（12-07 使用者：「DC margin 帶入 EQ1／PJ2 比較」）= designref.dc_ref()：多一欄設計值，各 rail 平均在設計範圍內標綠、
-    超出標紅，最後加一列「設計範圍」判定（VIN 是 margin 刺激本身，不判）。"""
+    groups = [(欄名, 圖標題, VIN 設定 or None, [items])]；欄位多時每 8 欄一張表。"""
     from .rails import SIGNAL_ORDER, UNIT_A
     names = [n for n in SIGNAL_ORDER if any(n in it["means"] for g in groups for it in g[3])]
     ntry = max(len(g[3]) for g in groups)
@@ -247,85 +244,43 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case", 
         # 12-04 使用者：「正常要 gen5 4lane」→ 認碟格附上實際 link（Gen5 x4），降速 / 降寬一眼看得到
         lk = f"<br>{e(link)}" if link else ""
         return f"<td style='{PF_STYLE[ok]}'><b>{'Pass' if ok else 'Fail'}</b>{lk}</td>"
-    from . import designref as DR
-
-    def dref(n):
-        typ, lo, hi = (design["volt"].get(n) or (None, None, None)) if design else (None, None, None)
-        if typ is None:
-            return "—"
-        return f"{typ:g}" + (f"<br>{lo:g}–{hi:g}" if lo is not None and hi is not None else "")
-
-    def dcol(txt="—"):
-        return f"<td>{txt}</td>" if design else ""
     tables = []
     for c0 in range(0, len(groups), 8):
         gs = groups[c0:c0 + 8]
-        th = (f"<th>設計值（{e(design['dut'])}）</th>" if design else "") + "".join(f"<th>{e(g[0])}</th>" for g in gs)
+        th = "".join(f"<th>{e(g[0])}</th>" for g in gs)
         rows = []
         if any(g[2] is not None for g in gs):
-            rows.append("<tr><td>VIN 設定 (V)</td>" + dcol(dref("VIN")) +
-                        "".join(f"<td><b>{'—' if g[2] is None else f'{g[2]:g}'}</b></td>" for g in gs) + "</tr>")
-        for lim in (design or {}).get("limits") or []:      # 12-07「OVP／UVLO spec in」：VIN 對各 IC 保護門檻
-            cells = ""
-            for g in gs:
-                v = avg(g[3], "VIN")
-                v = g[2] if v is None else v
-                j = DR.vin_judge(lim, v)
-                if j is None:
-                    cells += "<td>—</td>"
-                    continue
-                txt = {"ok": "未觸發", "edge": "臨界", "hit": "低於門檻" if lim["kind"] == "uv" else "超過門檻"}[j]
-                st = {"ok": PF_STYLE[True], "edge": WARN_STYLE, "hit": PF_STYLE[False]}[j]
-                cells += f"<td style='{st}'>{txt}</td>"
-            rows.append(f"<tr><td>{e(lim['name'])}</td>"
-                        + dcol(f"{lim['lo']:.3g}–{lim['hi']:.3g}<br>typ {lim['typ']:.3g}") + cells + "</tr>")
+            rows.append("<tr><td>VIN 設定 (V)</td>" + "".join(f"<td><b>{'—' if g[2] is None else f'{g[2]:g}'}</b></td>"
+                                                           for g in gs) + "</tr>")
         for n in names:
             u = "A" if n in UNIT_A else "V"
             cells = ""
             for g in gs:
                 a = avg(g[3], n)
-                txt = '—' if a is None else (f'{a:.3f}' if u == 'A' or design else f'{a:.2f}')
-                j = DR.dc_judge(design, n, a) if u == "V" else None
-                cells += f"<td style='{PF_STYLE[j == 'in']}'>{txt}</td>" if j else f"<td>{txt}</td>"
-            rows.append(f"<tr><td>{e(n)} ({u})</td>{dcol(dref(n) if u == 'V' else '—')}{cells}</tr>")
-        if design:                                           # 每個準位：所有有設計範圍的 rail 都在範圍內 → Pass
-            cells = ""
-            for g in gs:
-                bad, n_ok = [], 0
-                for n in names:
-                    j = DR.dc_judge(design, n, avg(g[3], n))
-                    if j == "in":
-                        n_ok += 1
-                    elif j:
-                        bad.append(f"{n} {'偏低' if j == 'low' else '偏高'}")
-                cells += "<td>—</td>" if not bad and not n_ok else \
-                    (f"<td style='{PF_STYLE[not bad]}'><b>{'Pass' if not bad else 'Fail'}</b>"
-                     + (f"<br>{e('、'.join(bad))}" if bad else "") + "</td>")
-            rows.append(f"<tr><td>{e(design['dut'])} 設計範圍</td>{dcol()}{cells}</tr>")
+                cells += f"<td>{'—' if a is None else (f'{a:.3f}' if u == 'A' else f'{a:.2f}')}</td>"
+            rows.append(f"<tr><td>{e(n)} ({u})</td>{cells}</tr>")
         for i in range(ntry):
             cells = ""
             for g in gs:
                 its = g[3]
                 cells += "<td>—</td>" if i >= len(its) or not its[i]["nv"] else \
                     pf(its[i]["nv"] == "OK", its[i].get("link", ""))
-            rows.append(f"<tr><td>NVMe 認碟 #{i + 1}</td>{dcol()}{cells}</tr>")
+            rows.append(f"<tr><td>NVMe 認碟 #{i + 1}</td>{cells}</tr>")
         cells = ""
         for g in gs:
             a = avg(g[3], "BUSPG")
             cells += "<td>—</td>" if a is None else pf(a > PLP_PG_V)
-        rows.append(f"<tr><td>PLP（BUSPG &gt; {PLP_PG_V:g} V）</td>{dcol()}{cells}</tr>")
+        rows.append(f"<tr><td>PLP（BUSPG &gt; {PLP_PG_V:g} V）</td>{cells}</tr>")
         tables.append(f"<div class='tw'><table><thead><tr><th>{e(unit_head)}</th>{th}</tr></thead>"
                       f"<tbody>{''.join(rows)}</tbody></table></div>")
     result = ("<h2>Test Result" + (f" · {e(tname)}" if tname else "") + (f"（VIN 標稱 {e(vin)} V）" if vin else "") + "</h2>"
               + "".join(tables) +
-              "<p class='note'>電壓 = 每次擷取畫面最後 25 % 的平均（穩定值），多次取平均；PLP 用 BUSPG 是否拉高判定（沒量 VSTR）。</p>"
-              + (f"<p class='note'>設計值（{e(design['name'])}）：typ／min–max，出處 {e(design['src'])}；"
-                 "設計值非正式規格，只做對照。綠 = 在設計範圍內、紅 = 超出；VIN 是 margin 設定本身不判；"
-                 "設計檔沒有範圍的 rail 只列 typ、不判。</p>" if design else "")
-              + ("<p class='note'>VIN 保護／偵測門檻（OVP、UVLO、VBUS_DET、BUSPG release…）：用實測 VIN 平均（沒量到用設定值）比門檻 min–max；"
-                 "綠 = 離門檻夠遠、黃 = 落在 min–max 之間（看個體）、紅 = 一定越過（UV 類低於 min、OV 類高於 max）。出處："
-                 + e("；".join(f"{x['name'].split('（')[0]}：{x['src']}" for x in design["limits"])) + "</p>"
-                 if design and design.get("limits") else ""))
+              "<p class='note'>電壓 = 每次擷取畫面最後 25 % 的平均（穩定值），多次取平均；PLP 用 BUSPG 是否拉高判定（沒量 VSTR）。</p>")
+    return result + ch_tbl + _wave_grid(groups, e, img_src)
+
+
+def _wave_grid(groups, e, img_src):
+    """Test Result Waveform：一格一個 case（主＋輔疊同一張），一列三格"""
     figs = []
     for g in groups:
         its = g[3]
@@ -336,10 +291,99 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case", 
         figs.append(f"<td><b>{e(g[1])}</b>{body}</td>")
     grid = "".join("<tr>" + "".join(figs[i:i + 3]) + "<td></td>" * (3 - len(figs[i:i + 3])) + "</tr>"
                    for i in range(0, len(figs), 3))
-    wave = ("<h2>Test Result Waveform（主＋輔同一張）</h2>"
+    return ("<h2>Test Result Waveform（主＋輔同一張）</h2>"
             "<div class='tw'><table><colgroup><col style='width:33.3%'><col style='width:33.3%'><col style='width:33.3%'>"
             f"</colgroup><tbody>{grid}</tbody></table></div>")
-    return result + ch_tbl + wave
+
+
+IO_MAX_PTS = 5000     # IO 統一表「到正常輸出」用的取樣點數上限（每根波形等距抽點）
+
+
+def _case_waves(run_dir, seq):
+    """這一次擷取各通道的波形 → [(角色 主／輔, CH, 名稱, y)]（讀 .trc；沒有 → 讀 .csv）"""
+    import numpy as np
+    from .lecroy import first_block, parse_wavedesc
+    folder = next((d for d in glob.glob(os.path.join(run_dir, f"{int(seq):04d}_*")) if os.path.isdir(d)), None)
+    out = []
+    if not folder:
+        return out
+    pat = re.compile(rf"^{int(seq):04d}_(主|輔)_[^_]+_C(\d+)_(.+)\.(trc|csv)$")
+    seen = set()
+    for fn in sorted(os.listdir(folder), key=lambda x: (not x.endswith(".trc"), x)):
+        m = pat.match(fn)
+        if not m or (m.group(1), m.group(2)) in seen:
+            continue
+        try:
+            if m.group(4) == "trc":
+                with open(os.path.join(folder, fn), "rb") as f:
+                    _t, y, _m = parse_wavedesc(first_block(f.read()))
+            else:
+                y = np.loadtxt(os.path.join(folder, fn), delimiter=",", skiprows=1)[:, 1]
+        except Exception:  # noqa: BLE001
+            continue
+        y = np.asarray(y, dtype=float)
+        if len(y) > IO_MAX_PTS:
+            y = y[np.linspace(0, len(y) - 1, IO_MAX_PTS).astype(int)]
+        seen.add((m.group(1), m.group(2)))
+        out.append((m.group(1), int(m.group(2)), m.group(3), y))
+    return out
+
+
+def _tid10_tables(caps, info, t_rows, run_dir="", log=None):
+    """12-07 使用者：「HTML report 跟 All in Test 一樣擺設」→ 選「全部對齊 All in Test」。
+    All in Test 的 Test ID 10 報告（plpspecs._vin_export_extra → u2core.iotable.report_parts，11-12 使用者核准的
+    IO Measurement 統一表）：① 結果摘要（一個準位一列：判定／VIN 對 ARB／到正常輸出 = DesignSpec min／max）
+    ② VIN 對保護門檻（OVP／UVLO；Autotest_tool 0.304，有這版才有）③ IO Measurement 明細（收合）④ 門檻定義（收合）。
+    這裡把每一次擷取組成同樣的 IO 紀錄（通道波形取 .trc、P Mean 放 means），直接呼叫 u2core.iotable 出表——同一份程式，不另做版面。
+    DUT 設計表：照 VIN 標稱選（powerprofile.match_vin；M.2 → M2_3V3、U.2 → U2_12V），出完表還原。
+    不是 Test ID 10（case 名稱不是「95 % = 3.135 V」）→ None"""
+    from u2core import iotable as IOT
+    from u2core import powerprofile as PP
+    from .rails import UNIT_A
+    pcr = {r[0]: r[6] for r in t_rows if len(r) > 6}
+    ents, vin = [], None
+    for js in caps:
+        ch = ((js.get("arb") or {}).get("channels") or [{}])[0]
+        m = MARGIN_RE.search(str(ch.get("case_label", "")))
+        if not m or ch.get("test_id") not in (10, "10"):
+            return None
+        vin = vin or ch.get("vin")
+        seq = js.get("seq")
+        nv = js.get("nvme") or {}
+        rec = pcr.get(str(seq), "")
+        if rec not in ("PASS", "FAIL"):
+            rec = ("PASS" if nv.get("result") == "OK" else "FAIL") if nv.get("result") else "N/A"
+        notes = " ".join(str(x) for x in (f"#{seq}", nv.get("link") or "", nv.get("detail") or "") if x)
+        found = []
+        for role, c, nm, y in (_case_waves(run_dir, seq) if run_dir and seq is not None else []):
+            found.append({"label": f"{'Master' if role == '主' else 'Slave'} · {nm}", "sig": nm, "samples": list(y),
+                          "ch": c, "scope": "A" if role == "主" else "B", "kind": "I" if nm in UNIT_A else "V"})
+        temp = info.get("temp_c")
+        var = f"Test ID 10 · {float(m.group(1)):g} %（VIN {float(m.group(2)):g} V" + \
+            (f" @ {float(temp):g} °C" if temp is not None else "") + "）"
+        ents.append({"var": var, "found": found, "missing": [],
+                     "res": {"rec": rec, "notes": notes, "means": js.get("means") or {}}})
+    if not ents:
+        return None
+    st = {10: ents}
+    old = PP.get()
+    try:
+        prof = PP.match_vin(float(str(vin).split("/")[0])) if vin else None
+    except (TypeError, ValueError):
+        prof = None
+    try:
+        if prof:
+            PP.set_current(prof)
+        sums = [(f"Test ID 10 · 結果摘要（一個輸入變因一列；到正常輸出 = DesignSpec min／max）",
+                 list(IOT.SUMMARY_HEAD), IOT.summary_rows(st, 10), {"verdict_col": 2, "wrap": {1, 3, 5, 6}})]
+        vl = IOT.vin_limit_tables(st, 10) if hasattr(IOT, "vin_limit_tables") else []
+        if not vl and log:
+            log("ℹ Autotest_tool 還沒有 0.304（VIN 對保護門檻表）→ 報告先不放 OVP／UVLO 表")
+        detail = [(IOT.title(10), IOT.head(), IOT.rows(st, 10), {"verdict_col": 7, "wrap": {1, 4, 8}, "collapsed": True})]
+        return sums + vl[:1] + detail + vl[1:]
+    finally:
+        if prof:
+            PP.set_current(old)
 
 
 def _power_seq(run_dir, caps, s_rows, col, info, img_src):
@@ -416,10 +460,10 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
         if mm:
             margin.setdefault((float(mm.group(1)), float(mm.group(2))), []).append(it)
     if margin and sum(len(v) for v in margin.values()) == len(items):          # Test ID 10：一欄一個 %
+        # 12-07 使用者選「全部對齊 All in Test」：結果表改用 All in Test 同樣兩張表（build() 的 tables，tid10_tables），
+        # 這裡只留通道對照＋波形
         groups = [(f"{p_:g} %", f"VIN = {v_:g} V（{p_:g} %）", v_, margin[(p_, v_)]) for p_, v_ in sorted(margin)]
-        from . import designref as DR
-        return _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Input Voltage Percentage",
-                            design=DR.dc_ref(vin))
+        return ch_tbl + _wave_grid(groups, e, img_src)
     order = {}                                                                   # 其他 Test ID：一欄一個 case
     for it in items:
         order.setdefault((it["case"], it["label"]), []).append(it)
@@ -478,7 +522,15 @@ def build(run_dir, out=None, log=None):
                                    ("時基", info.get("timebase", "")), ("Δt 參考", info.get("ref", "")),
                                    ("資料夾", run_dir)])]
     tables = []
-    if t_rows:
+    try:
+        tid10 = _tid10_tables(caps, info, t_rows, run_dir, log)
+    except Exception as e:  # noqa: BLE001
+        tid10 = None
+        if log:
+            log(f"⚠ Test ID 10 結果表（All in Test 格式）失敗：{type(e).__name__}: {e}")
+    if tid10:                                        # 12-07「全部對齊 All in Test」：Test ID 10 用 All in Test 同樣的表
+        tables += tid10
+    elif t_rows:
         tables.append(("Test ID 結果（TestID_結果.csv）", t_head, t_rows,
                        {"verdict_col": t_head.index("PC recognition") if "PC recognition" in t_head else None, "wrap": {7}}))
     if r_rows:                                       # CSV 有 20 欄 → 報告收成「平均（最小–最大）」一格，不用橫捲

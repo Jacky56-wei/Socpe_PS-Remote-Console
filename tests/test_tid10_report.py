@@ -55,7 +55,7 @@ class Tid10Test(unittest.TestCase):
                    chans={"8208HD": [(i + 1, n) for i, n in enumerate(["CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn"])],
                           "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "IBUS")]},
                    units={"6104B": {4: "A"}},
-                   fmt={"png": True, "trc": False, "csv": False, "npz": False}, legend="",
+                   fmt={"png": True, "trc": True, "csv": False, "npz": False}, legend="",
                    trig={"src": "C8", "level": 0.9, "slope": "POS"}, trig_text="",
                    nvme={"on": True, "sim": True, "host": "sim", "auto": True, "settle_s": "0.1", "timeout_s": "1",
                          "retries": "0", "wait_s": 0.1, "gate": False, "sim_seq": "ok,drop"},
@@ -76,15 +76,15 @@ class Tid10Test(unittest.TestCase):
         self.assertAlmostEqual(info["means"]["VIN"], 3.3, delta=0.15)      # case 2 = 100 % = 3.3 V
         self.assertEqual(sum("ARB 前先下電" in x for x in logs), 4)          # 每個 case 都冷開機
         html = open(os.path.join(cap.run_dir, "報告.html"), encoding="utf-8").read()
-        self.assertIn("<th>Input Voltage Percentage</th><th>設計值（PJ2）</th><th>90 %</th><th>100 %</th>", html)
-        self.assertIn("<td>VIN 設定 (V)</td><td>3.3<br>3.135–3.465</td><td><b>2.97</b></td><td><b>3.3</b></td>", html)
-        self.assertIn("<td>CORE (V)</td><td>0.78<br>0.7683–0.7917</td>", html)   # 12-07「DC margin 帶入 EQ1／PJ2 比較」
-        self.assertIn("<td>PJ2 設計範圍</td>", html)
-        self.assertIn("PJ2-GW3T84P", html)
-        self.assertEqual(sum("PJ2 設計對照" in x for x in logs), 4, "\n".join(logs[-8:]))
-        self.assertIn("NVMe 認碟 #1", html)
-        self.assertIn("NVMe 認碟 #2", html)
-        self.assertIn("PLP（BUSPG &gt; 1 V）", html)
+        # 12-07「全部對齊 All in Test」：Test ID 10 = All in Test u2core.iotable 的表（結果摘要／VIN 對保護門檻／IO 明細）
+        self.assertIn("Test ID 10 · 結果摘要（一個輸入變因一列；到正常輸出 = DesignSpec min／max）", html)
+        self.assertIn("IO Measurement 結果", html)
+        self.assertIn("正常值（DesignSpec）", html)
+        self.assertIn("M2_3V3_PowerIC_DesignSpec", html)                        # M.2 → 用 M2 設計表判
+        self.assertIn("VIN 對保護門檻（OVP／UVLO", html)
+        self.assertNotIn("Input Voltage Percentage", html)                      # 舊的自組 Test Result 表拿掉
+        self.assertNotIn("設計範圍</td>", html)
+        self.assertEqual(sum("設計值對照（參考，不判）" in x for x in logs), 4, "\n".join(logs[-8:]))
         self.assertIn("VIN = 2.97 V（90 %）", html)
         self.assertIn("Test Result Waveform（主＋輔同一張）", html)
 

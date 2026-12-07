@@ -9,6 +9,19 @@
 
 ## 更新紀錄
 
+## 0.060 Test ID 10 報告對齊 All in Test：直接用 All in Test 的 IO Measurement 統一表（2026-12-07 使用者選「全部對齊 All in Test」）
+
+- All in Test 的 Test ID 10 報告實際是 `u2core.iotable.report_parts`（11-12 使用者核准的 IO Measurement 統一表），這裡直接呼叫同一份程式：
+  ① **結果摘要**（一個準位一列：判定、VIN 對 ARB、到正常輸出 = DesignSpec min／max「是 n／判 m」、沒到／缺的通道、備註）
+  ② **VIN 對保護門檻（OVP／UVLO）**（Autotest_tool 0.304 才有；舊版 Autotest_tool → 不放、log 提醒）
+  ③ **IO Measurement 明細**（一個準位 × 一根通道：示波器 · CH、訊號名、正常值（DesignSpec）、實測 mean／min／max、到正常輸出；收合）
+  ④ **VIN 保護門檻定義**（收合）
+- 每一次擷取 = 一筆 IO 紀錄：各通道波形讀這次存的 .trc（沒有讀 .csv，等距抽 5000 點）、P Mean 放 means、認碟結果照原判定。
+- DUT 設計表照 VIN 標稱選（`powerprofile.match_vin`：M.2 → M2_3V3、U.2 → U2_12V），出完表改回原本的設計表。
+- 0.059 的自組 Test Result 表、設計值欄、底色、設計範圍 Pass／Fail 列拿掉（改由 All in Test 的「到正常輸出」）；通道對照＋波形一列三張照舊。
+  其他 Test ID（3／5／11／12）的 Test Result 表不變。擷取 log 文字改「設計值對照（參考，不判）」。
+- 之後流程（使用者 12-07）：先在這個小 UI 確認 Abnormal VIN，再移植到 All in Test。
+
 ## 0.059 DC margin（Test ID 10）帶入 EQ1／PJ2 設計值比較，加 OVP／UVLO 門檻（2026-12-07 使用者）
 
 使用者：「DC margin 帶入 EQ1／PJ2 比較」「OVP／UVLO spec in」
