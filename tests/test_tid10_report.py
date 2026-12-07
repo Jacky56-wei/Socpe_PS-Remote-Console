@@ -76,8 +76,12 @@ class Tid10Test(unittest.TestCase):
         self.assertAlmostEqual(info["means"]["VIN"], 3.3, delta=0.15)      # case 2 = 100 % = 3.3 V
         self.assertEqual(sum("ARB 前先下電" in x for x in logs), 4)          # 每個 case 都冷開機
         html = open(os.path.join(cap.run_dir, "報告.html"), encoding="utf-8").read()
-        self.assertIn("<th>Input Voltage Percentage</th><th>90 %</th><th>100 %</th>", html)
-        self.assertIn("<td>VIN 設定 (V)</td><td><b>2.97</b></td><td><b>3.3</b></td>", html)
+        self.assertIn("<th>Input Voltage Percentage</th><th>設計值（PJ2）</th><th>90 %</th><th>100 %</th>", html)
+        self.assertIn("<td>VIN 設定 (V)</td><td>3.3<br>3.135–3.465</td><td><b>2.97</b></td><td><b>3.3</b></td>", html)
+        self.assertIn("<td>CORE (V)</td><td>0.78<br>0.7683–0.7917</td>", html)   # 12-07「DC margin 帶入 EQ1／PJ2 比較」
+        self.assertIn("<td>PJ2 設計範圍</td>", html)
+        self.assertIn("PJ2-GW3T84P", html)
+        self.assertEqual(sum("PJ2 設計對照" in x for x in logs), 4, "\n".join(logs[-8:]))
         self.assertIn("NVMe 認碟 #1", html)
         self.assertIn("NVMe 認碟 #2", html)
         self.assertIn("PLP（BUSPG &gt; 1 V）", html)

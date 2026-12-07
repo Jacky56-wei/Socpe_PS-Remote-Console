@@ -75,6 +75,104 @@ def load():
             "src": f"{SRC_SCH}；{SRC_JSON}；{SRC_POR}" + ("（讀不到 Autotest_tool，用內建備用值）" if fb else "")}
 
 
+# 2026-12-07 使用者：「DC margin 帶入 EQ1／PJ2 比較」→ 各 rail 穩態電壓的設計範圍（DUT 依 VIN 標稱自動選）
+DC_DUT = {"PJ2": ("PJ2-GW3T84P（M.2 3.3 V）", "dut_power/M2_3V3_PowerIC_DesignSpec.json"),
+          "EQ1": ("EQ1（U.2 12 V）", "dut_power/U2_12V_PowerIC_DesignSpec.json")}
+DC_FALLBACK = {   # 讀不到 Autotest_tool 時的備用值（2026-12-07 自 dut_power/*.json 抄出；以 Autotest_tool 為準）
+    "PJ2": FALLBACK["volt"],
+    "EQ1": {"VIN": (12.0, 11.4, 13.2), "CORE": (0.84, 0.8443, 0.8703), "DDRVPP": (2.5, 2.4629, 2.5439),
+            "GPIO": (1.8, 1.772, 1.8298), "DDRIO": (1.2, 1.1874, 1.2126), "PHYIO": (1.2, None, None),
+            "NFIO": (1.2, 1.1874, 1.2126), "NFCORE": (2.5, 2.4632, 2.5168), "VBUS": (12.0, None, None),
+            "BUSPG": (1.8, None, None), "RSTn": (1.8, None, None)},
+}
+
+
+def dc_dut(vin):
+    """VIN 標稱 → "PJ2"（M.2，< 6 V）／"EQ1"（U.2 12 V）；讀不到 → None"""
+    try:
+        v = float(str(vin).split("/")[0])
+    except (TypeError, ValueError):
+        return None
+    return "PJ2" if v < 6.0 else "EQ1"
+
+
+def dc_ref(vin=None, dut=None):
+    """DC 穩態電壓設計值 → {"dut": "PJ2"/"EQ1", "name", "volt": {rail: (typ, min, max)}, "src", "fallback"}；
+    設計值從 Autotest_tool dut_power/*.json 讀（單一來源），讀不到用 DC_FALLBACK。設計值非正式規格。"""
+    import sys
+    from . import tooldir
+    key = dut or dc_dut(vin)
+    if key not in DC_DUT:
+        return None
+    name, rel = DC_DUT[key]
+    volt, fb = dict(DC_FALLBACK[key]), False
+    roots = [tooldir.setup() or os.environ.get("U2_TOOL_DIR", ""), getattr(sys, "_MEIPASS", "")]
+    p = next((os.path.join(r, rel) for r in roots if r and os.path.isfile(os.path.join(r, rel))), None)
+    try:
+        with open(p, encoding="utf-8") as f:
+            volt = {r["ch"]: (r.get("nom"), r.get("min"), r.get("max")) for r in json.load(f)["rails"]}
+    except Exception:  # noqa: BLE001
+        fb = True
+    return {"dut": key, "name": name, "volt": volt, "fallback": fb, "limits": vin_limits(key),
+            "src": rel + ("（讀不到 Autotest_tool，用內建備用值）" if fb else "")}
+
+
+# 12-07 使用者：「OVP／UVLO spec in」→ DC margin 的 VIN 準位對 DUT 上各 IC 的 VIN 保護／偵測門檻。
+#   kind "uv"：VIN 要高於這個門檻才正常（UVLO、VBUS_DET、BUSPG release、Reset IC）；"ov"：要低於（OVP、VCLAMP、AVIN OV）
+#   PLP IC 門檻（VBUS_DET／BUSPG release／Input OVP）由 Autotest_tool u2core.plpparams.calc 依線路圖分壓算（最差組合），
+#   其他照 datasheet 表（出處寫在 src）。M.2 上 VBUS ≈ VIN（MP5519 eFuse 導通），RT5147 AVIN 接 VBUS。
+VIN_LIMITS_FALLBACK = {
+    "PJ2": [("MP5519 VIN UVLO ↓（MODE LOW）", "uv", 2.1, 2.2, 2.3, "MP5519 Rev.1.0 p.7"),
+            ("RT5147 AVIN UVLO ↓", "uv", 2.4, 2.5, 2.6, "RT5147 DS-P00 p.9"),
+            ("MP5519 VBUS_DET（BUSPG ↓，PLP 接手）", "uv", 2.7365, 2.8222, 2.9101, "MP5519 p.8 × FBD 100k/27k"),
+            ("MP5519 BUSPG release ↑", "uv", 2.9622, 3.0531, 3.1463, "MP5519 p.7 × FBD 100k/27k"),
+            ("RT5147 AVIN POK OV ↑（旗標，REG0x10 b7=0）", "ov", 3.38, 3.5, 3.62, "RT5147 DS-P00 p.9"),
+            ("MP5519 VCLAMP（Input OVP，MODE LOW）", "ov", 3.7, 3.7, 3.95, "MP5519 Rev.1.0 p.7"),
+            ("RT5147 AVIN OV ↑", "ov", 3.8, 3.9, 4.0, "RT5147 DS-P00 p.9")],
+    "EQ1": [("Reset IC R3150N018A −VDET（VBUS ↓）", "uv", 5.91, 6.0, 6.09, "DesignSpec_MD/ResetIC_Spec.md"),
+            ("SGM41664 VBUS_DET（BUSPG ↓，PLP 接手）", "uv", 8.1081, 8.47, 8.8286, "SGM41664 p.5–6 × FBD 分壓"),
+            ("SGM41664 BUSPG release ↑", "uv", 9.1952, 9.7367, 10.233, "SGM41664 p.5 × FBR 分壓"),
+            ("SGM41664 Input OVP（OVP pin float = 12 V）", "ov", 13.77, 14.10, 14.45, "SGM41664 p.5")],
+}
+
+
+def vin_limits(dut):
+    """DUT（"PJ2"／"EQ1"）→ [{"name","kind","lo","typ","hi","src"}]；PLP IC 門檻優先用 Autotest_tool plpparams 算"""
+    rows = [dict(zip(("name", "kind", "lo", "typ", "hi", "src"), r)) for r in VIN_LIMITS_FALLBACK.get(dut, [])]
+    try:
+        from u2core import plpparams as P
+        d = P.m2_mp_design() if dut == "PJ2" else P.Design()
+        o = P.calc(d)
+        live = {"VBUS_DET": o["det_w"], "BUSPG release": o["rel_w"], "Input OVP": o["ovp_in"], "VCLAMP": o["ovp_in"]}
+        for r in rows:
+            for k, w in live.items():
+                if k in r["name"] and r["name"].startswith(("MP5519", "SGM41664")):
+                    r["lo"], r["typ"], r["hi"] = (float(x) for x in w)
+    except Exception:  # noqa: BLE001
+        pass
+    return rows
+
+
+def vin_judge(lim, v):
+    """VIN 對一個門檻 → "ok"（離門檻夠遠）／"edge"（落在 min–max 之間，看個體）／"hit"（一定越過）；v 沒有 → None"""
+    if v is None:
+        return None
+    lo, hi = lim["lo"], lim["hi"]
+    if lim["kind"] == "uv":
+        return "ok" if v > hi else ("edge" if v >= lo else "hit")
+    return "ok" if v < lo else ("edge" if v <= hi else "hit")
+
+
+def dc_judge(ref, rail, v):
+    """實測穩態 v 對設計範圍 → "in"／"low"／"high"；沒有範圍（或 VIN：DC margin 刻意偏離）→ None"""
+    if not ref or v is None or rail == "VIN":
+        return None
+    typ, lo, hi = ref["volt"].get(rail) or (None, None, None)
+    if lo is None or hi is None:
+        return None
+    return "low" if v < lo else ("high" if v > hi else "in")
+
+
 def measured(rows, rf_lo=10.0, rf_hi=90.0):
     """sequencing.analyze 的列 → {rail: {v, t0(10 % 時間 s), ss(0–100 % 換算 ms), dir}}；只取上電"""
     out = {}

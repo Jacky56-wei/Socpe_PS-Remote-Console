@@ -45,7 +45,8 @@ a = Analysis(
     pathex=[os.path.abspath("."), TOOL, os.path.join(TOOL, "lrc_win"), os.path.join(TOOL, "lrc_scope")],
     datas=[(os.path.join("scope_wave_saver", "assets"), os.path.join("scope_wave_saver", "assets")),
            (os.path.join(TOOL, "assets", "ssstc_logo_28.png"), "assets"),    # HTML 報告抬頭 logo（u2core.htmlreport._asset）
-           (os.path.join(TOOL, "dut_power", "M2_3V3_PowerIC_DesignSpec.json"), "dut_power")]   # 12-03 PJ2 設計對照
+           (os.path.join(TOOL, "dut_power", "M2_3V3_PowerIC_DesignSpec.json"), "dut_power"),   # 12-03 PJ2 設計對照
+           (os.path.join(TOOL, "dut_power", "U2_12V_PowerIC_DesignSpec.json"), "dut_power")]   # 12-07 EQ1 DC margin 對照
           # 12-07：w2agent 原始碼一起打包（u2core.w2update 讀 <u2core 上一層>/w2agent）→ exe 版連上 Win11 也會自動更新 w2agent
           + [(f, os.path.join("w2agent", os.path.relpath(os.path.dirname(f), os.path.join(TOOL, "w2agent"))))
              for f in glob.glob(os.path.join(TOOL, "w2agent", "**", "*"), recursive=True)
