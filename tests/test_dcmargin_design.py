@@ -45,7 +45,7 @@ class DcRef(unittest.TestCase):
 
 
 class Tid10Tables(unittest.TestCase):
-    """12-07「全部對齊 All in Test」：Test ID 10 用 All in Test 的表，設計值／門檻只列參考"""
+    """12-07「全部對齊 All in Test」：Test ID 10 直接用 All in Test u2core.iotable 出表（結果摘要／VIN 對保護門檻／IO 明細）"""
     def _caps(self, vin="3.3", core_hi=0.80):
         caps = []
         for seq, (pct, v, core, nv) in enumerate(((95, 3.135, 0.777, "OK"), (110, 3.63, core_hi, "FAIL")), 1):
@@ -56,30 +56,23 @@ class Tid10Tables(unittest.TestCase):
         return caps
 
     def test_tables(self):
+        from u2core import iotable as IOT
+        from u2core import powerprofile as PP
+        old = PP.get()
         tabs = R._tid10_tables(self._caps(), {}, [])
-        self.assertEqual(len(tabs), 3)
-        t1, t2, t3 = tabs
-        self.assertEqual(t1[1], ["Case", "t", "Point", "PC recognition", "Notes"])
-        self.assertEqual([r[3] for r in t1[2]], ["PASS", "FAIL"])
-        self.assertEqual(t2[0], "Test ID 10 Voltage margin with VIN 3.3V")
-        self.assertEqual(t2[1], ["VIN Margin 3.3V", "95%", "110%"])
-        labels = [r[0] for r in t2[2]]
-        self.assertEqual(labels[0], "Scope CH")
-        self.assertIn("Voltage · CORE", labels)
-        self.assertIn("Current · IBUS", labels)
-        self.assertEqual(labels[-1], "PCIe Gen5 Recognition Result")
-        core = next(r for r in t2[2] if r[0] == "Voltage · CORE")
-        self.assertEqual(core[1:], ["0.777", "0.8"])                     # 不上色、不判
-        self.assertIn("只列參考、不判", t3[0])
-        names = [r[0] for r in t3[2]]
-        self.assertIn("CORE", names)
-        self.assertIn("MP5519 VCLAMP（Input OVP，MODE LOW）", names)
-        self.assertIsNone(t3[3]["verdict_col"])
-
-    def test_eq1_keeps_12v(self):
-        tabs = R._tid10_tables(self._caps(vin="12"), {}, [])
-        self.assertEqual(tabs[1][1][0], "VIN Margin 12V")
-        self.assertIn("EQ1", tabs[2][0])
+        self.assertEqual(PP.get(), old)                                   # 設計表還原
+        titles = [t[0] for t in tabs]
+        self.assertIn("結果摘要", titles[0])
+        self.assertEqual(tabs[0][1], list(IOT.SUMMARY_HEAD))
+        self.assertEqual([r[2] for r in tabs[0][2]], ["PASS", "FAIL"])     # 原判定照抄
+        det = next(t for t in tabs if t[0] == IOT.title(10))
+        self.assertTrue(det[3]["collapsed"])
+        if hasattr(IOT, "vin_limit_tables"):                               # Autotest_tool 0.304
+            lim = next(t for t in tabs if "VIN 對保護門檻" in t[0])
+            self.assertEqual(lim[2][0][2], "3.135")
+            self.assertIn("MP5519 BUSPG release", lim[2][0][3])            # 95 %：臨界
+            self.assertIn("RT5147 AVIN POK OV", lim[2][1][3])
+            self.assertTrue(any("VIN 保護門檻定義（M.2 PJ2" in t for t in titles))
 
     def test_not_tid10(self):
         caps = [{"seq": 1, "arb": {"channels": [{"test_id": 3, "case_label": "t1 1.65 ms Ramp up"}]}}]

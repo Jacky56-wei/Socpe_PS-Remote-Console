@@ -296,76 +296,94 @@ def _wave_grid(groups, e, img_src):
             f"</colgroup><tbody>{grid}</tbody></table></div>")
 
 
-def _tid10_tables(caps, info, t_rows):
-    """12-07 使用者：「HTML report 跟 All in Test 一樣擺設」→ 選「全部對齊 All in Test」：Test ID 10 的結果表直接用
-    All in Test u2core.vinsv.id10_report_tables（同樣兩張表：① Case｜t｜Point｜PC recognition｜Notes；
-    ② Voltage margin with VIN 矩陣：P Mean、Voltage · …、PCIe Gen5 Recognition Result），不另做版面。
-      · 矩陣基本列照 All in Test（VIN／VBUS／VSTR，沒量 = N/A），這裡多量到的 rail 用同格式「Voltage · CORE」接在認碟列前
-      · VIN 標稱不是 12 V（M.2）→ 表頭／標題的 12V 換成這次的標稱（12-07「是 M.2 為何還有 12 V」）
-      · ③ 設計值（PJ2／EQ1）＋ VIN 保護門檻（OVP／UVLO）：只列出來當參考，不上色、不判（同 All in Test：Test ID 10 不拿設計範圍判）
+IO_MAX_PTS = 5000     # IO 統一表「到正常輸出」用的取樣點數上限（每根波形等距抽點）
+
+
+def _case_waves(run_dir, seq):
+    """這一次擷取各通道的波形 → [(角色 主／輔, CH, 名稱, y)]（讀 .trc；沒有 → 讀 .csv）"""
+    import numpy as np
+    from .lecroy import first_block, parse_wavedesc
+    folder = next((d for d in glob.glob(os.path.join(run_dir, f"{int(seq):04d}_*")) if os.path.isdir(d)), None)
+    out = []
+    if not folder:
+        return out
+    pat = re.compile(rf"^{int(seq):04d}_(主|輔)_[^_]+_C(\d+)_(.+)\.(trc|csv)$")
+    seen = set()
+    for fn in sorted(os.listdir(folder), key=lambda x: (not x.endswith(".trc"), x)):
+        m = pat.match(fn)
+        if not m or (m.group(1), m.group(2)) in seen:
+            continue
+        try:
+            if m.group(4) == "trc":
+                with open(os.path.join(folder, fn), "rb") as f:
+                    _t, y, _m = parse_wavedesc(first_block(f.read()))
+            else:
+                y = np.loadtxt(os.path.join(folder, fn), delimiter=",", skiprows=1)[:, 1]
+        except Exception:  # noqa: BLE001
+            continue
+        y = np.asarray(y, dtype=float)
+        if len(y) > IO_MAX_PTS:
+            y = y[np.linspace(0, len(y) - 1, IO_MAX_PTS).astype(int)]
+        seen.add((m.group(1), m.group(2)))
+        out.append((m.group(1), int(m.group(2)), m.group(3), y))
+    return out
+
+
+def _tid10_tables(caps, info, t_rows, run_dir="", log=None):
+    """12-07 使用者：「HTML report 跟 All in Test 一樣擺設」→ 選「全部對齊 All in Test」。
+    All in Test 的 Test ID 10 報告（plpspecs._vin_export_extra → u2core.iotable.report_parts，11-12 使用者核准的
+    IO Measurement 統一表）：① 結果摘要（一個準位一列：判定／VIN 對 ARB／到正常輸出 = DesignSpec min／max）
+    ② VIN 對保護門檻（OVP／UVLO；Autotest_tool 0.304，有這版才有）③ IO Measurement 明細（收合）④ 門檻定義（收合）。
+    這裡把每一次擷取組成同樣的 IO 紀錄（通道波形取 .trc、P Mean 放 means），直接呼叫 u2core.iotable 出表——同一份程式，不另做版面。
+    DUT 設計表：照 VIN 標稱選（powerprofile.match_vin；M.2 → M2_3V3、U.2 → U2_12V），出完表還原。
     不是 Test ID 10（case 名稱不是「95 % = 3.135 V」）→ None"""
-    from u2core import vinsv as SV
-    from . import designref as DR
-    from .rails import SIGNAL_ORDER, UNIT_A
+    from u2core import iotable as IOT
+    from u2core import powerprofile as PP
+    from .rails import UNIT_A
     pcr = {r[0]: r[6] for r in t_rows if len(r) > 6}
-    by, vin = {}, None
+    ents, vin = [], None
     for js in caps:
         ch = ((js.get("arb") or {}).get("channels") or [{}])[0]
         m = MARGIN_RE.search(str(ch.get("case_label", "")))
         if not m or ch.get("test_id") not in (10, "10"):
             return None
         vin = vin or ch.get("vin")
-        k = (float(m.group(1)), float(m.group(2)))
+        seq = js.get("seq")
         nv = js.get("nvme") or {}
-        rec = pcr.get(str(js.get("seq")), "")
+        rec = pcr.get(str(seq), "")
         if rec not in ("PASS", "FAIL"):
-            rec = ("PASS" if nv.get("result") == "OK" else "FAIL") if nv.get("result") else ""
-        by.setdefault(k, {"case": ch.get("case"), "its": []})["its"].append((js.get("means") or {}, rec, nv.get("link") or ""))
-    if not by:
+            rec = ("PASS" if nv.get("result") == "OK" else "FAIL") if nv.get("result") else "N/A"
+        notes = " ".join(str(x) for x in (f"#{seq}", nv.get("link") or "", nv.get("detail") or "") if x)
+        found = []
+        for role, c, nm, y in (_case_waves(run_dir, seq) if run_dir and seq is not None else []):
+            found.append({"label": f"{'Master' if role == '主' else 'Slave'} · {nm}", "sig": nm, "samples": list(y),
+                          "ch": c, "scope": "A" if role == "主" else "B", "kind": "I" if nm in UNIT_A else "V"})
+        temp = info.get("temp_c")
+        var = f"Test ID 10 · {float(m.group(1)):g} %（VIN {float(m.group(2)):g} V" + \
+            (f" @ {float(temp):g} °C" if temp is not None else "") + "）"
+        ents.append({"var": var, "found": found, "missing": [],
+                     "res": {"rec": rec, "notes": notes, "means": js.get("means") or {}}})
+    if not ents:
         return None
+    st = {10: ents}
+    old = PP.get()
     try:
-        vnom = float(str(vin).split("/")[0])
+        prof = PP.match_vin(float(str(vin).split("/")[0])) if vin else None
     except (TypeError, ValueError):
-        vnom = 12.0
-    temp = info.get("temp_c")
-    results, extra = [], [n for n in SIGNAL_ORDER if n not in ("VIN", "VBUS", "VSTR")]
-    for (pct, v), d in sorted(by.items()):
-        means = {}
-        for n in set(k_ for mm, _r, _l in d["its"] for k_ in mm):
-            vals = [mm[n] for mm, _r, _l in d["its"] if mm.get(n) is not None]
-            if vals:
-                means[n] = sum(vals) / len(vals)
-        recs = [r for _m, r, _l in d["its"] if r]
-        rec = "FAIL" if "FAIL" in recs else ("PASS" if recs else "N/A")
-        links = _uniq_join(l_ for _m, _r, l_ in d["its"])
-        notes = (f"rescan {len(d['its'])} 次：PASS {recs.count('PASS')}" if len(d["its"]) > 1 else "") + \
-            (f"{'，' if len(d['its']) > 1 else ''}{links}" if links else "")
-        results.append({"case": d["case"], "pct": pct, "temp": temp, "rec": rec, "notes": notes, "means": means,
-                        "point": f"VIN {v:.4g} V" + (f" @ {float(temp):g} °C" if temp is not None else "")})
-    tabs = SV.id10_report_tables(results)
-    vtxt = f"{vnom:g}V"
-    title, heads, rows, opt = tabs[1]
-    have = [n for n in extra if any(r["means"].get(n) is not None for r in results)]
-    add = [[f"{'Current' if n in UNIT_A else 'Voltage'} · {n}"] + [SV._id10_mean_cell(r["means"].get(n)) for r in results]
-           for n in have]
-    rows = rows[:-1] + add + rows[-1:]
-    if vtxt != "12V":
-        title, heads = title.replace("12V", vtxt), [h.replace("12V", vtxt) for h in heads]
-    opt = dict(opt, wrap=set(range(1, len(heads))))
-    out = [tabs[0], (title, heads, rows, opt)]
-    ref = DR.dc_ref(vnom)
-    if ref:
-        rrows = []
-        for n in ["VIN"] + have:
-            typ, lo, hi = ref["volt"].get(n) or (None, None, None)
-            if typ is not None:
-                rrows.append([n, f"{typ:g}", "—" if lo is None else f"{lo:g}", "—" if hi is None else f"{hi:g}",
-                              f"{ref['src']}"])
-        for lim in ref.get("limits") or []:
-            rrows.append([lim["name"], f"{lim['typ']:.4g}", f"{lim['lo']:.4g}", f"{lim['hi']:.4g}", lim["src"]])
-        out.append((f"設計值與 VIN 保護門檻（{ref['name']}；設計值，非正式規格，只列參考、不判）",
-                    ["項目", "typ (V)", "min (V)", "max (V)", "出處"], rrows, {"verdict_col": None, "wrap": {4}}))
-    return out
+        prof = None
+    try:
+        if prof:
+            PP.set_current(prof)
+        sums = [(f"Test ID 10 · 結果摘要（一個輸入變因一列；到正常輸出 = DesignSpec min／max）",
+                 list(IOT.SUMMARY_HEAD), IOT.summary_rows(st, 10), {"verdict_col": 2, "wrap": {1, 3, 5, 6}})]
+        vl = IOT.vin_limit_tables(st, 10) if hasattr(IOT, "vin_limit_tables") else []
+        if not vl and log:
+            log("ℹ Autotest_tool 還沒有 0.304（VIN 對保護門檻表）→ 報告先不放 OVP／UVLO 表")
+        detail = [(IOT.title(10), IOT.head(), IOT.rows(st, 10), {"verdict_col": 7, "wrap": {1, 4, 8}, "collapsed": True})]
+        return sums + vl[:1] + detail + vl[1:]
+    finally:
+        if prof:
+            PP.set_current(old)
 
 
 def _power_seq(run_dir, caps, s_rows, col, info, img_src):
@@ -505,7 +523,7 @@ def build(run_dir, out=None, log=None):
                                    ("資料夾", run_dir)])]
     tables = []
     try:
-        tid10 = _tid10_tables(caps, info, t_rows)
+        tid10 = _tid10_tables(caps, info, t_rows, run_dir, log)
     except Exception as e:  # noqa: BLE001
         tid10 = None
         if log:
