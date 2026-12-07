@@ -9,6 +9,14 @@
 
 ## 更新紀錄
 
+## 0.063 Test ID 3 報告：波形每個 t1 一列、Power On／Power Off 並排；Ramp down 的 PLP 列不判 Fail（2026-12-07 看示範報告後使用者「改成你建議」）
+
+- **Test Result Waveform**：Test ID 3 改照 12-04 人工報告——每個 t1 一列，左 Power On（Ramp up：VIN 上升＋8 CH 上電）、
+  右 Power Off（Ramp down：VIN 下降＋8 CH 下電），主＋輔同一張；缺的 case 寫「—（沒有這個 case）」。其他 Test ID 照舊一列三張。
+
+- Test Result 表「PLP（BUSPG > 1 V）」：Ramp down 是下電，BUSPG 本來就會掉，原本顯示紅色 Fail 會被誤會 → 改成「—（下電）」、不判。
+  Ramp up 照舊判。測試：`tests/test_tid3_ramp_capture.py` 加 `ReportDownPlp`。
+
 ## 0.062 CDM 顯示 w2agent 背後診斷（2026-12-07 使用者：「CDM Linux／Win11 有落差」「Agent 不能看出問題嗎」「背後診斷就好」）
 
 - All in Test w2agent 2.3（Autotest_tool 0.305）每次 `@cdm` 跑完自動診斷：環境（I/O 優先順序、電源計畫、ASPM、link、驅動）、

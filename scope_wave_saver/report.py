@@ -242,7 +242,13 @@ PF_STYLE = {True: "background:#DAFBE1;color:#1A7F37", False: "background:#FFEBE9
 PLP_PG_V = 1.0       # PLP（BUSPG）判定：BUSPG 平均 > 1.0 V = 拉高 = PLP OK（12-04 使用者：「BUSPG OK」；沒量 VSTR）
 
 
-def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case"):
+def _is_down(g):
+    """這一欄是 Test ID 3 的 Ramp down（下電）case"""
+    m = RAMP_RE.search(str(g[0]))
+    return bool(m and m.group(2).lower() == "down")
+
+
+def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case", wave=None):
     """12-04 使用者人工報告（Test ID 10）→「照這樣方式做」→「這些輸出 IO 都會看同樣的」（Test ID 3／5／10／11／12）：
     ① Test Result：一欄一個 test case，列 = VIN 設定（有的話）、各訊號平均、每一次認碟（#1、#2…）、PLP（BUSPG）
     ② Waveform：一格一個 case（主＋輔疊同一張），一列三格
@@ -296,6 +302,9 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case"):
         cells = ""
         for g in gs:
             a = avg(g[3], "BUSPG")
+            if _is_down(g):                            # 12-07：Ramp down 是下電，BUSPG 本來就會掉 → 不判（不是 Fail）
+                cells += "<td>—（下電）</td>"
+                continue
             cells += "<td>—</td>" if a is None else pf(a > PLP_PG_V)
         rows.append(f"<tr><td>PLP（BUSPG &gt; {PLP_PG_V:g} V）</td>{cells}</tr>")
         tables.append(f"<div class='tw'><table><thead><tr><th>{e(unit_head)}</th>{th}</tr></thead>"
@@ -303,7 +312,33 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case"):
     result = ("<h2>Test Result" + (f" · {e(tname)}" if tname else "") + (f"（VIN 標稱 {e(vin)} V）" if vin else "") + "</h2>"
               + "".join(tables) +
               "<p class='note'>電壓 = 每次擷取畫面最後 25 % 的平均（穩定值），多次取平均；PLP 用 BUSPG 是否拉高判定（沒量 VSTR）。</p>")
-    return result + ch_tbl + _wave_grid(groups, e, img_src)
+    return result + ch_tbl + (wave if wave is not None else _wave_grid(groups, e, img_src))
+
+
+def _fig(it, e, img_src, alt):
+    if not it:
+        return "<div>—（沒有這個 case）</div>"
+    cap_ = f"#{it['seq']}　{e(it['how'] or '')}" + (f"　認碟 {e(it['nv'])}" if it["nv"] else "")
+    if not it["img"]:
+        return f"<div>{cap_}（沒有波形）</div>"
+    return (f"<figure class='tblimg'><img style='width:100%' src='{img_src(it['img'])}' alt='{e(alt)}'>"
+            f"<figcaption>{cap_}</figcaption></figure>")
+
+
+def _ramp_wave_grid(ramp, e, img_src):
+    """12-07 使用者（看示範報告後「改成你建議」）：Test ID 3 波形照 12-04 人工報告——每個 t1 一列，
+    Power On（Ramp up：VIN 上升＋8 CH 上電）、Power Off（Ramp down：VIN 下降＋8 CH 下電）兩張並排"""
+    rows = []
+    for t1 in sorted(ramp):
+        d = ramp[t1]
+        up = next((x for x in d["up"] if x["img"]), (d["up"] or [None])[0])
+        dn = next((x for x in d["down"] if x["img"]), (d["down"] or [None])[0])
+        rows.append(f"<tr><td><b>t1 {t1:g} ms</b></td><td>{_fig(up, e, img_src, f't1 {t1:g} ms Power On')}</td>"
+                    f"<td>{_fig(dn, e, img_src, f't1 {t1:g} ms Power Off')}</td></tr>")
+    return ("<h2>Test Result Waveform（每個 t1 一列：Power On ＝ Ramp up、Power Off ＝ Ramp down；主＋輔同一張）</h2>"
+            "<div class='tw'><table><colgroup><col style='width:8%'><col style='width:46%'><col style='width:46%'>"
+            "</colgroup><thead><tr><th>t1</th><th>Power On（Ramp up）</th><th>Power Off（Ramp down）</th></tr></thead>"
+            f"<tbody>{''.join(rows)}</tbody></table></div>")
 
 
 def _wave_grid(groups, e, img_src):
@@ -499,7 +534,9 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
         lab = its[0]["full"]
         rm = RAMP_RE.search(its[0]["label"])
         groups.append((lab, lab, vset if rm else None, its))
-    return _result_html(groups, e, img_src, tname, vin, ch_tbl)
+    wave = _ramp_wave_grid(ramp, e, img_src) if ramp and sum(len(v["up"]) + len(v["down"]) for v in ramp.values()) == len(items) \
+        else None                                                                # Test ID 3：每個 t1 一列、up／down 並排
+    return _result_html(groups, e, img_src, tname, vin, ch_tbl, wave=wave)
 
 
 def build(run_dir, out=None, log=None):
