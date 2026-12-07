@@ -82,7 +82,8 @@ def judge(y, vdiv, offset, vplan=None):
     vp = float(vplan) if vplan else 0.0
     sat = ymax == ymin or _flat_frac(y) >= 0.95                 # 整段（≥ 95 %）都是同一個 ADC 頂值：讀值無效
     # 上限看「預期電壓」和「這次量到的穩定值」較大者（通道名稱跟實際探棒對不上時，例 NFCORE 量到 2.5 V，不會被卡死）
-    cap = ceiling(max(vp, 0.0 if (sat or hi or lo) else max(abs(ymax), abs(ymin))))
+    # 沒有預期電壓（電流通道 IBUS 等）→ 不設上限、不做「刻度過大」（12-07 實機：IBUS 20 mA/div 被拉成 1 mA/div）
+    cap = ceiling(max(vp, 0.0 if (sat or hi or lo) else max(abs(ymax), abs(ymin)))) if vp > 0 else None
     if cap and (hi or lo) and not sat:
         cap = max(cap, ceiling(max(abs(ymax), abs(ymin))) or cap)
     pos0 = offset / vdiv

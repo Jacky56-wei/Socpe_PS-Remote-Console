@@ -518,9 +518,77 @@ class Capture:
     def _arb_prepare(self, seq):
         """arm 示波器之前：這次 ARB 從 0 V 開始、輸出可能還在高電壓 → 先下電（12-04 實機：下電放在 arm 之後，
         示波器被放電的下降沿觸發／佔掉，抓到的是放電不是 ramp）"""
+        cold = False
         for x in self.cfg["arb"]["chans"]:
             _idx, cfg = self._arb_build(seq, x)
             self._pre_discharge(seq, x, cfg)
+            v0, _v1, top = _arb_levels(cfg)
+            cold = cold or (top > 0 and v0 <= LOW_FRAC * top)
+        if cold:
+            self._wait_trig_low(seq)
+
+    DUT_OFF_MAX_S = 30.0       # 等觸發通道真的掉下來最多幾秒
+    DUT_OFF_POLL_S = 0.5
+
+    def _trig_level_now(self, ms):
+        """主示波器觸發通道現在的電壓：SINGLE → FRTR 強制擷取一次 → Cn:PAVA? MEAN。讀不到 → None"""
+        import re
+        src = str((self.cfg.get("trig") or {}).get("src") or "C8").split()[0].upper()
+        if not re.match(r"^C\d+$", src):
+            return None
+        ms.w("TRIG_MODE SINGLE")
+        ms.w("FRTR")
+        wait_idle(ms, 2.0)
+        r = str(ms.q(f"{src}:PAVA? MEAN"))
+        m = re.search(r"MEAN,\s*([-+0-9.Ee]+)", r)
+        if not m:
+            return None
+        v = float(m.group(1))
+        return None if abs(v) > 1e3 else v
+
+    def _wait_trig_low(self, seq):
+        """12-07 實機（交給 Claude 操作 DC margin，case 4 跑 3 輪）：每一輪第 1 次 ARB 都沒觸發、重試才有。
+        DUT 有 PLP，VIN 放電到 0 V 停 1 s 時 RSTn 還被撐在高電位，沒有上升沿可以觸發；前一輪上電越久（PLP 充越飽）撐越久。
+        → arm 之前先看主觸發通道（RSTn）：用主示波器強制擷取讀 Mean，掉到準位一半以下（真的斷電）才 arm、跑 ARB；
+        最多等 30 s。讀不到（模擬、舊韌體）→ 照舊不等。"""
+        ms = self.links["master"]
+        t = self.cfg.get("trig") or {}
+        try:
+            lv = abs(float(t.get("level") if t.get("level") is not None else 0.9))
+        except (TypeError, ValueError):
+            lv = 0.9
+        thr = max(0.5 * lv, 0.05)
+        t0 = time.monotonic()
+        v = None
+        try:
+            while not self.stop_evt.is_set():
+                v = self._trig_level_now(ms)
+                if v is None:
+                    return
+                if v <= thr or time.monotonic() - t0 >= self.DUT_OFF_MAX_S:
+                    break
+                time.sleep(self.DUT_OFF_POLL_S)
+        except Disconnected:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 第 {seq} 次：讀主觸發通道電壓失敗（{type(e).__name__}: {e}）→ 不等")
+            return
+        finally:
+            try:
+                ms.w("CLEAR_SWEEPS")                         # 強制擷取不算進 P 量測統計
+            except Disconnected:
+                raise
+            except Exception:  # noqa: BLE001
+                pass
+        if v is None:
+            return
+        dt = time.monotonic() - t0
+        src = str(t.get("src") or "C8").split()[0]
+        if v <= thr:
+            if dt >= 1.0:
+                self.log(f"⏬ 第 {seq} 次：等主觸發 {src} 掉到 {thr:.2f} V 以下（DUT PLP 撐著）{dt:.1f} s → 現在 {v:.3f} V，才 arm")
+        else:
+            self.log(f"⚠ 第 {seq} 次：等 {dt:.0f} s 主觸發 {src} 還在 {v:.3f} V（沒掉到 {thr:.2f} V 以下）→ 照跑，可能等不到觸發")
 
     def _arb_go(self, seq):
         """下載（這次的掃描值）→ 同一個 *TRG 啟動所有通道。回傳 (info dict, 長度 s)"""
@@ -1009,6 +1077,17 @@ class Capture:
             ok, msg = False, f"測試主機重開失敗：{type(e).__name__}: {e}"
         self.log(("✓ " if ok else "⚠ ") + msg + ("" if ok else " → 照樣跑下一個 case"))
 
+    def _vin_nominal(self, ch):
+        """這個 ARB 通道的 VIN 標稱（Test ID 參數 vin）；沒有 → None"""
+        for x in (self.cfg.get("arb") or {}).get("chans") or []:
+            if int(x.get("ch", 0)) == int(ch):
+                try:
+                    v = float((x.get("p") or {}).get("vin") or 0)
+                    return v if v > 0 else None
+                except (TypeError, ValueError):
+                    return None
+        return None
+
     def _dut_cycle_fn(self):
         """12-04 實機 Test ID 10：80 % VIN 掉碟後，只重開主機（SSD 一直有電、沒 POR）之後每個 case 都認不到。
         → 主機斷電期間 DUT VIN 也放電到 0 V、停 1 s，再回到這個 case 結束時的電壓，SSD 跟主機一起重新開機。"""
@@ -1021,6 +1100,8 @@ class Capture:
             out = []
             for ch in chans:
                 back = self._arb_end.get(ch)
+                if back is None:                             # 12-07：開始前 DUT 沒電（不知道停在哪）→ 開到 VIN 標稱再認碟
+                    back = self._vin_nominal(ch)
                 if back is None:
                     continue
                 try:

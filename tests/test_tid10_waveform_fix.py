@@ -77,6 +77,49 @@ class MeansFromScope(unittest.TestCase):
         self.assertTrue(any("不符" in x for x in logs))
 
 
+class WaitTrigLow(unittest.TestCase):
+    """12-07 實機：DUT PLP 撐著 RSTn，放電 1 s 後還在高電位 → 第 1 次 ARB 都沒觸發。arm 前先等 RSTn 真的掉下來"""
+    def _cap(self, vals):
+        from scope_wave_saver.capture import Capture
+        cap = Capture.__new__(Capture)
+        import threading
+        cap.stop_evt = threading.Event()
+        cap.cfg = {"trig": {"src": "C8", "level": 0.68, "slope": "EITHER"}}
+        logs, sent = [], []
+        cap.log = logs.append
+        it = iter(vals)
+
+        class L:
+            model = "8208HD"
+
+            def w(self, c):
+                sent.append(c)
+
+            def q(self, c):
+                if "PAVA" in c:
+                    return f"C8:PAVA MEAN,{next(it)} V,OK"
+                return "1"
+        cap.links = {"master": L()}
+        cap.DUT_OFF_POLL_S = 0.0
+        return cap, logs, sent
+
+    def test_waits_until_low(self):
+        cap, logs, sent = self._cap(["1.76E+00", "1.70E+00", "0.80E+00", "0.05E+00"])
+        cap._wait_trig_low(1)
+        self.assertEqual(sum(c == "FRTR" for c in sent), 4)
+        self.assertIn("CLEAR_SWEEPS", sent)
+
+    def test_already_low_no_wait(self):
+        cap, logs, sent = self._cap(["0.01E+00"])
+        cap._wait_trig_low(1)
+        self.assertEqual(sum(c == "FRTR" for c in sent), 1)
+        self.assertFalse(logs)
+
+    def test_ibus_not_pulled(self):
+        # 電流通道沒有預期電壓 → 不做「刻度過大」
+        self.assertIsNone(AR.judge(np.random.default_rng(5).normal(0.0002, 0.00005, 1000), 0.02, -0.06, None))
+
+
 HAVE_U2 = os.path.isdir(os.path.join(_TOOL, "u2core"))
 
 

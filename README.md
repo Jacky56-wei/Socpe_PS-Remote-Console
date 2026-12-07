@@ -9,6 +9,17 @@
 
 ## 更新紀錄
 
+## 0.056 Test ID 10 每個 case 第 1 次都沒觸發：等 RSTn 真的掉下來才 arm（2026-12-07 交給 Claude 實機操作 DC margin）
+
+- 實機（case 4 100 % 連跑 3 輪，主觸發 C8 RSTn Either 0.68 V）：**每一輪第 1 次 ARB 都沒觸發**，重試 1～2 次才觸發；
+  DUT 已經在 0 V 停很久的那次第 1 次就觸發。原因：DUT 有 PLP，VIN 放電到 0 V 只停 1 s，RSTn 還被撐在高電位，ARB 上電時沒有上升沿。
+- 修正：ARB 從 0 V 開始的 case，arm 之前先用主示波器強制擷取讀觸發通道的 Mean（`C8:PAVA? MEAN`），
+  **掉到觸發準位一半以下才 arm、跑 ARB**（最多等 30 s，等超過照跑並記 log）；讀完清掉 P 量測統計（`CLEAR_SWEEPS`），不影響 P Mean。
+- 開始前認碟時 DUT 沒電（例如上一次停止後輸出 0 V）：主機重開期間 DUT 開到 VIN 標稱再認碟（以前沒開，開始前一定認不到、不開始）。
+- Auto scale：沒有預期電壓的通道（IBUS 電流）不做上限／「刻度過大」（以前 IBUS 20 mA/div 被拉成 1 mA/div）。
+- 輔 6104B：實機改成 0.02 s/div、Delay 0.06 s（觸發點在右邊 80 %，VIN 上升整段在畫面左半邊；使用者：「輔視窗往前移」）。
+- 測試：`test_tid10_waveform_fix.WaitTrigLow`。
+
 ## 0.055 Test ID 10 溫度點：SU-221 0／25／50 °C 自動控溫（2026-12-07 使用者：「在 DC margin 加入 SU-221 0/25/50 degree 控制，會量三種溫度下的 DC margin」）
 
 - ② Test ID 10 參數下多兩列（共用元件 `u2core.chamberpanel`，跟 All in Test Test ID 10 同一個樣子、同一份溫箱設定）：
