@@ -57,7 +57,10 @@ class PowerSeqReportTest(unittest.TestCase):
         self.assertIn("PLP（BUSPG &gt; 1 V）", html)
         i = html.index("<h2>Test Result Waveform")
         seg = html[i:]
-        self.assertEqual(len(re.findall(r"<img style='width:100%' src='data:image/png;base64,", seg[:seg.index("</table>")])), 4)
+        tb = seg[:seg.index("</table>")]
+        imgs = re.findall(r"<img style='width:100%' src='data:image/png;base64,[^']*' alt='([^']*)'", tb)
+        self.assertEqual(len([a for a in imgs if "VIN ramp 放大" not in a]), 4)          # 每個 case 一張主＋輔
+        self.assertTrue(all("Power" in a for a in imgs if "VIN ramp 放大" in a))      # 12-08：放大圖跟在同一格
         self.assertIn("C8　<b>RSTn</b>", html)
 
     def test_no_image_no_section(self):

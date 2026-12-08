@@ -229,6 +229,8 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
             ([("判定", "只記錄（Ramp down 下電，不判）")] if rec_only else [])
         img = os.path.join(folder, f"{pre}畫面_上下.png")
         extra = [(cap_, os.path.join(folder, f"{pre}{fn}")) for cap_, fn in (("ARB 波形（這個 case）", "ARB波形.png"),
+                                                                           ("VIN ramp 放大（slew）／VBUS 放電（PC 繪圖）",
+                                                                            "VIN_ramp放大.png"),
                                                                            ("各通道波形（PC 繪圖）", "波形.png"))
                  if os.path.isfile(os.path.join(folder, f"{pre}{fn}"))]
         links = [(os.path.basename(p_).replace(pre, ""), p_) for p_ in sorted(glob.glob(os.path.join(folder, f"{pre}*.csv")))
@@ -296,6 +298,14 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case", 
                 vals = [it["hold"] for it in g[3] if it.get("hold") is not None]
                 cells += f"<td>{'—' if not vals else f'{sum(vals) / len(vals):.1f}'}</td>"
             rows.append(f"<tr><td>VIN 0 V → RSTn ↓ (ms)</td>{cells}</tr>")
+        if any(it.get("vbus_dis") is not None or it.get("vbus_end") is not None for g in gs for it in g[3]):
+            cells = ""                                                # 12-08：Ramp down VBUS 放電到 0 V
+            for g in gs:
+                vals = [it["vbus_dis"] for it in g[3] if it.get("vbus_dis") is not None]
+                ends = [it["vbus_end"] for it in g[3] if it.get("vbus_dis") is None and it.get("vbus_end") is not None]
+                cells += ("<td>" + (f"{sum(vals) / len(vals):.0f}" if vals else (f"未到 0 V（{max(ends):.2f} V）" if ends else "—"))
+                          + "</td>")
+            rows.append(f"<tr><td>RSTn ↓ → VBUS ≤ 0.1 V (ms)</td>{cells}</tr>")
         for i in range(ntry):
             cells = ""
             for g in gs:
@@ -325,8 +335,12 @@ def _fig(it, e, img_src, alt):
     cap_ = f"#{it['seq']}　{e(it['how'] or '')}" + (f"　認碟 {e(it['nv'])}" if it["nv"] else "")
     if not it["img"]:
         return f"<div>{cap_}（沒有波形）</div>"
+    zoom = it.get("zoom")                      # 12-08：VIN ramp 放大（slew）／Ramp down VBUS 放電
+    zf = (f"<figure class='tblimg'><img style='width:100%' src='{img_src(zoom)}' alt='{e(alt)} VIN ramp 放大'>"
+          f"<figcaption>VIN ramp 放大" + ("／VBUS 放電" if "down" in str(it.get("label", "")).lower() else "")
+          + "（PC 繪圖）</figcaption></figure>") if zoom else ""
     return (f"<figure class='tblimg'><img style='width:100%' src='{img_src(it['img'])}' alt='{e(alt)}'>"
-            f"<figcaption>{cap_}</figcaption></figure>")
+            f"<figcaption>{cap_}</figcaption></figure>" + zf)
 
 
 def _ramp_wave_grid(ramp, e, img_src):
@@ -504,6 +518,9 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
         label = _uniq_join((f"Case {ch['case']}" if ch.get("case") else "", ch.get("case_label", ""), ch.get("sweep", "")))
         items.append({"seq": seq, "case": ch.get("case"), "label": str(ch.get("case_label", "")), "full": label or f"#{seq}",
                       "means": js.get("means") or {}, "slew": (js.get("slew") or {}).get("VIN"), "hold": (js.get("slew") or {}).get("hold_ms"),
+                      "vbus_dis": (js.get("slew") or {}).get("vbus_dis_ms"), "vbus_end": (js.get("slew") or {}).get("vbus_end_v"),
+                      "zoom": next((p_ for p_ in ([os.path.join(folder, f"{int(seq):04d}_VIN_ramp放大.png")] if folder else [])
+                                    if os.path.isfile(p_)), None),
                       "img": img if img and os.path.isfile(img) else None, "how": col(row, "觸發方式"),
                       "nv": nv.get("result", ""), "link": nv.get("link", "")})
     if not items or not any(it["img"] for it in items):
