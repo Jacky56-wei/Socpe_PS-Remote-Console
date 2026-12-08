@@ -1547,8 +1547,9 @@ class Capture:
         if prev - end < 0.02:                                       # 最後 10 % 畫面掉不到 20 mV → 停住了
             near = np.flatnonzero(yp <= end + 0.05)
             self._vbus_dis = min(max(float(tp[near[0]]) if near.size else span, 0.02), VBUS_DIS_MAX_S)
-            self.log(f"⚠ 第 {seq} 次 Ramp down：VBUS 停在 {end:.2f} V 沒放到 0 V（RSTn ↓ 後 {span:.2g} s 內；"
-                     "主機開著時 PERST#／CLKREQ# 經 DUT pull-up 反灌 VBUS？）")
+            # 12-08 使用者確認實機 VBUS 停在 0.89 V：「是 DUT 斷電後，主板漏電」（主機開著，PERST# 等經 DUT pull-up 反灌）
+            self.log(f"第 {seq} 次 Ramp down：VBUS 停在 {end:.2f} V（RSTn ↓ 後 {span:.2g} s 內；DUT 斷電後主機板漏電，"
+                     "主機開著時正常現象）")
             return {"vbus_dis_ms": None, "vbus_end_v": round(end, 3), "vbus_stuck": True}
         est = 2.0 * max(span, old)
         ia = n // 2

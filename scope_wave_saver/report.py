@@ -302,8 +302,10 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case", 
             cells = ""                                                # 12-08：Ramp down VBUS 放電到 0 V
             for g in gs:
                 vals = [it["vbus_dis"] for it in g[3] if it.get("vbus_dis") is not None]
-                ends = [it["vbus_end"] for it in g[3] if it.get("vbus_dis") is None and it.get("vbus_end") is not None]
-                cells += ("<td>" + (f"{sum(vals) / len(vals):.0f}" if vals else (f"未到 0 V（{max(ends):.2f} V）" if ends else "—"))
+                ends = [it for it in g[3] if it.get("vbus_dis") is None and it.get("vbus_end") is not None]
+                end = max((it["vbus_end"] for it in ends), default=None)
+                why = "主機板漏電" if any(it.get("vbus_stuck") for it in ends) else "還在放電"
+                cells += ("<td>" + (f"{sum(vals) / len(vals):.0f}" if vals else (f"停在 {end:.2f} V（{why}）" if ends else "—"))
                           + "</td>")
             rows.append(f"<tr><td>RSTn ↓ → VBUS ≤ 0.1 V (ms)</td>{cells}</tr>")
         for i in range(ntry):
@@ -519,6 +521,7 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
         items.append({"seq": seq, "case": ch.get("case"), "label": str(ch.get("case_label", "")), "full": label or f"#{seq}",
                       "means": js.get("means") or {}, "slew": (js.get("slew") or {}).get("VIN"), "hold": (js.get("slew") or {}).get("hold_ms"),
                       "vbus_dis": (js.get("slew") or {}).get("vbus_dis_ms"), "vbus_end": (js.get("slew") or {}).get("vbus_end_v"),
+                      "vbus_stuck": (js.get("slew") or {}).get("vbus_stuck"),
                       "zoom": next((p_ for p_ in ([os.path.join(folder, f"{int(seq):04d}_VIN_ramp放大.png")] if folder else [])
                                     if os.path.isfile(p_)), None),
                       "img": img if img and os.path.isfile(img) else None, "how": col(row, "觸發方式"),

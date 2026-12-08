@@ -323,7 +323,7 @@ def ramp_zoom_png(named, r, path, title="", down=False, vbus=None):
             ax.axvline(td_ * k, color="#8250DF", lw=0.8, ls="--")
             notes.append(f"RSTn ↓ → VBUS ≤ 0.1 V {vb['vbus_dis_ms']:.0f} ms")
         elif vb.get("vbus_end_v") is not None:
-            notes.append(f"VBUS 畫面結束 {vb['vbus_end_v']:.2f} V" + ("（停住沒到 0 V）" if vb.get("vbus_stuck") else "（還在放電）"))
+            notes.append(f"VBUS 畫面結束 {vb['vbus_end_v']:.2f} V" + ("（停住：主機板漏電）" if vb.get("vbus_stuck") else "（還在放電）"))
         if notes:
             ax.text(0.98, 0.97, "\n".join(notes), transform=ax.transAxes, ha="right", va="top", fontsize=8, color="#0B5394",
                     bbox={"facecolor": "#FFFFFF", "alpha": 0.9, "edgecolor": "#9EC5E8", "pad": 2})
