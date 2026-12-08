@@ -9,6 +9,13 @@
 
 ## 更新紀錄
 
+## 0.072 Ramp down t1 長（≥ 數百 ms）：觸發後也包住整段 t1（2026-12-08 實機 Test ID 3 #26）
+
+- #26（t1 5000 ms down）：PLP 撐不到 VIN 掉完，RSTn 在 ramp 中間就拉低（= 觸發），觸發後 VIN 還要再掉約 3–4 s；輔畫面觸發後只留了 VBUS 放電的 1.3 × 1.4 s
+  → 只看到一段 ramp（slew 沒算到：「畫面內 VIN 只變化 −2.02 V」）。
+- `ramp_timebase` Ramp down：觸發後長度 = 1.3 × max（VBUS 放電時間, t1）。
+- 測試：`tests/test_ramp_down_vbus.py` 加 `LongDownPost`。
+
 ## 0.071 主機關著上電流程：測試主機開機後連不回來（2026-12-08 實機 Test ID 3 #21／#23／#25、Test ID 10 #4／#5）
 
 - 現象：PS_ON 拉低開機後 240 s 都沒連回（log 連「測試主機：」狀態變化都沒有），但使用者重開 ScopeWaveSaver 後 1 分鐘內就連上 → 主機本身有開機，是程式的自動重連卡住。
