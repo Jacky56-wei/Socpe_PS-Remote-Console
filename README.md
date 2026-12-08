@@ -9,6 +9,14 @@
 
 ## 更新紀錄
 
+## 0.074 輔時基中途沒還原 → 下次開始擷取先改回（2026-12-08 使用者：「6104 波形怪」「VIN／VBUS」）
+
+- 實機：Test ID 3 補跑到一半停止、程式重開（關程式時 VISA 卡住直接結束，`_restore_timebase` 沒跑到），輔 6104B 停在 Ramp 用的 1 s/div、Delay −1 s；
+  重開後讀回當成使用者設定，Test ID 10 輔畫面 10 s 寬，VIN／VBUS 上電看起來是平線。
+- Ramp 第一次改輔時基前，把使用者原本的時基寫到 `%APPDATA%\scope_wave_saver\slave_timebase_restore.json`；正常還原後刪掉。
+  開始擷取時這個檔還在 = 上次沒還原 → 先把輔時基改回去、log 註明。
+- 測試：`tests/test_slave_tb_pending.py`。
+
 ## 0.073 VBUS「放電到 0 V」門檻 0.1 → 0.2 V（2026-12-08 使用者：「VBUS 現在是 100 mV」）
 
 - 主機板漏電改善後，Ramp down 後 VBUS 殘留約 100 mV，剛好卡在舊門檻 0.1 V → 有時算放到 0 V、有時寫「停在 0.10 V」，報告不一致。
