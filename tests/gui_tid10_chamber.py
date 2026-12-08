@@ -10,6 +10,7 @@ from __future__ import annotations
 import glob
 import json
 import os
+import re
 import tempfile
 import time
 import unittest
@@ -86,8 +87,8 @@ class Tid10ChamberTest(unittest.TestCase):
         while (a._temp_active or (a.cap is not None and a.cap.running)) and time.time() - t < 240:
             self._spin(0.2)
         self.assertFalse(a._temp_active, "溫度點流程沒跑完")
-        dirs = sorted(glob.glob(os.path.join(self.tmp, "*C_*")))
-        tags = sorted(os.path.basename(d).split("_")[1] for d in dirs)
+        dirs = sorted(glob.glob(os.path.join(self.tmp, "TestID10_*C_*")))   # 12-09：TestID10_Voltage margin_25C_日期
+        tags = sorted(re.search(r"_(-?\d+(?:\.\d+)?C)_", os.path.basename(d)).group(1) for d in dirs)
         self.assertEqual(tags, ["0C", "25C", "50C"], dirs)
         for d in dirs:
             info = json.load(open(os.path.join(d, "run_info.json"), encoding="utf-8"))

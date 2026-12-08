@@ -3244,8 +3244,7 @@ class WaveSaverUI(tk.Tk):
         if arb:
             cfg["arb"] = arb
         if temp is not None:                              # 12-07 溫度點：資料夾名稱、報告標題帶溫度
-            cfg["temp_c"] = float(temp)
-            cfg["prefix"] = "_".join(x for x in (cfg.get("prefix", ""), f"{float(temp):g}C") if x)
+            cfg["temp_c"] = float(temp)                   # 12-09：整輪資料夾名稱由 capture.run_name 帶溫度（…_25C_日期）
         m = self.master_model.get()
         s = SLAVE_DEF if m == MASTER_DEF else MASTER_DEF
         self.cap = Capture({"master": self.links[m], "slave": self.links[s]}, cfg, log=self.log,

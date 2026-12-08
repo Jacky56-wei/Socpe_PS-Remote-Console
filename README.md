@@ -9,6 +9,16 @@
 
 ## 更新紀錄
 
+## 0.085 整輪資料夾名稱：Test ID＋SV item＋日期（2026-12-09 使用者：「主資料夾名稱：Test ID sv item_日期」）
+
+- 以前：`<前綴>_<日期時間>_連續`（例 `960GB_20261208_145906_連續`）。現在（`capture.run_name`）：
+  - Test ID → `TestID10_Voltage margin_20261209`、`TestID3_Voltage ramp_20261209`、`TestID11_Instant ON-OFF_20261209`（`/` 不能當資料夾名稱，改 `-`）；
+  - 溫箱溫度點 → `TestID10_Voltage margin_25C_20261209`；
+  - 其他 ARB 範本 → 範本名稱（例 `自訂 ARB（N6705 全形狀）_20261209`）；沒有 ARB（只擷取）→ `擷取_20261209`。
+- 同一天同一個 Test ID 再跑 → 後面加 `_2`、`_3`（`capture.unique_dir`），不會蓋掉前一次。
+- 「前綴」欄位不再用在整輪資料夾（只剩工具列「📷 存上下實圖」手動存檔的資料夾名稱用）。
+- 測試：`tests/test_run_folder_name.py`；`tests/gui_tid10_chamber.py` 改成從新名稱讀溫度。
+
 ## 0.084 每次擷取的資料夾用 Test case 編號，不用時間（2026-12-09 使用者：「輸出結果資料夾可以有 test case 編號嗎 不要用時間」）
 
 - 以前：`0001_145945`（序號＋觸發時間）。現在：

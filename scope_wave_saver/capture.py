@@ -24,7 +24,7 @@
   7b. 上電後自動 NVMe rescan（選用，nvmecheck.py 背景執行）→ 判定寫入 summary.csv、info.json、nvme_check.log
   8. summary.csv 加一列（序號、時間、上電 / 下電、觸發方式、輔有沒有觸發、ARB、NVMe 認碟判定）
   9. 全部結束 → 報告.html（report.py：測試資訊、儀器型號、中控電腦、結果總覽、Test ID 結果、Rail 時序整理、每次上下實圖）
-資料夾：<存到>\\<前綴>_<日期時間>_連續\\0001_Case01\\0001_畫面_上下.png …、summary.csv 在 _連續 資料夾。
+資料夾：<存到>\\TestID10_Voltage margin_20261209\\0001_Case01\\0001_畫面_上下.png …、summary.csv 在整輪資料夾。
 """
 from __future__ import annotations
 
@@ -32,6 +32,7 @@ import csv
 import datetime as _dt
 import json
 import os
+import re
 import threading
 import time
 
@@ -269,6 +270,43 @@ def _tnum(r):
     return float(m.group()) if m else None
 
 
+_BAD_CH = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
+
+
+def run_name(cfg, today=None):
+    """整輪資料夾名稱。12-09 使用者：「主資料夾名稱：Test ID sv item_日期」
+    → TestID10_Voltage margin_20261209；溫箱溫度點 → TestID10_Voltage margin_25C_20261209；
+    非 Test ID 的 ARB → 範本名稱（自訂 ARB…）；沒有 ARB（只擷取）→ 擷取_20261209"""
+    from . import arbtpl as T
+    tpl = ""
+    try:
+        tpl = ((cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl", "")
+    except (AttributeError, IndexError, TypeError):
+        tpl = ""
+    name = T.TPL_NAME.get(tpl, "") if tpl and tpl != "NONE" else ""
+    m = re.match(r"Test ID (\d+)\s*·\s*(.+)", name)
+    head = f"TestID{m.group(1)}_{m.group(2)}" if m else (name or "擷取")
+    head = _BAD_CH.sub("-", head).strip(" .")
+    parts = [head]
+    if cfg.get("temp_c") is not None:
+        try:
+            parts.append(f"{float(cfg['temp_c']):g}C")
+        except (TypeError, ValueError):
+            pass
+    parts.append((today or _dt.date.today()).strftime("%Y%m%d"))
+    return "_".join(parts)
+
+
+def unique_dir(base, name):
+    """同一天同一個 Test ID 跑第二次 → 名稱後面加 _2、_3…（不蓋掉前一次）"""
+    p = os.path.join(base, name)
+    k = 2
+    while os.path.exists(p):
+        p = os.path.join(base, f"{name}_{k}")
+        k += 1
+    return p
+
+
 class Capture:
     """背景執行緒跑連續擷取；emit(kind, dict) 給 UI（UI 用 queue 收，Tk 只在主執行緒更新）"""
 
@@ -322,9 +360,7 @@ class Capture:
         self._restore_pending_timebase()
         self._std_slave_timebase()
         n_tot = int(c.get("count") or 0)
-        stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
-        self.run_dir = os.path.join(c["base"], "_".join(x for x in (c.get("prefix", ""), stamp) if x)
-                                    + ("_連續" if n_tot != 1 else ""))
+        self.run_dir = unique_dir(c["base"], run_name(c))
         os.makedirs(self.run_dir, exist_ok=True)
         try:                                                      # 報告用：儀器型號、中控電腦、ARB、觸發
             from . import report as RP
