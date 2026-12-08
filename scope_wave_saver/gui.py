@@ -58,7 +58,8 @@ SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level"
              "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each",
              "nvme_auto", "nvme_settle", "nvme_timeout", "nvme_retries", "nvme_expect", "nvme_stop_drop", "nvme_remove",
              "shot_every", "live", "ref", "ps_volt", "ps_curr", "tid10_temps",
-             "dut_model", "dut_cap", "dut_rev", "operator")            # 12-07：型號／容量／PCBA 版本／測試人員（同 All in Test）
+             "dut_model", "dut_cap", "dut_rev", "operator",
+             "sched")                                                     # 12-08：Test ID 排程            # 12-07：型號／容量／PCBA 版本／測試人員（同 All in Test）
 
 
 class _HostS:
@@ -674,6 +675,7 @@ class WaveSaverUI(tk.Tk):
                       "各通道分層、label 不會疊在一起；VIN／VBUS 預期 = 這組 ARB 最高電壓），下一次擷取起生效。\n"
                       "・畫面正常、或比較小的通道都不動（分層排列本來就小；儀器上人工調好的不會被蓋掉）。")
         self.v["arb_loops"].trace_add("write", lambda *_: self._arb_changed())
+        self._sched_row(f)
         self.v_arb_sum = tk.StringVar(self, value="")
         ttk.Label(f, textvariable=self.v_arb_sum, font=(self.fam, 10, "bold"), foreground="#0958d9").pack(anchor="w", pady=(4, 0))
         self.v_arb_msg = tk.StringVar(self, value="")
@@ -683,6 +685,161 @@ class WaveSaverUI(tk.Tk):
         self._arb_job = None
         self._pick_tpl("SV3")
         self._style_ch_btns()
+
+    # ---- Test ID 排程（2026-12-08 使用者：「可以多一個功能加入 test id 排程嗎」「UI 給我一個可以加入 test id 的功能，晚上可以放下去跑」）
+    SCHED_TIDS = ("SV3", "SV5", "SV10", "SV11", "SV12")
+
+    def _sched_row(self, f):
+        """② 下方「Test ID 排程」：Test ID ×循環 依序跑（每個 Test ID 用它自己目前的參數與勾選的 case，各出一份報告）"""
+        r = ttk.Frame(f)
+        r.pack(fill="x", pady=(6, 0))
+        ttk.Label(r, text="Test ID 排程", style="Trig.TLabel").pack(side="left", padx=(0, 8))
+        e = ttk.Entry(r, textvariable=self._sv("sched", ""), width=30, font=("Consolas", 10))
+        e.pack(side="left")
+        self.Tip(e, "依序跑的 Test ID ×循環次數，逗號分隔，例：10×3, 3×3, 11×3\n"
+                    "每個 Test ID 用它自己目前的參數（例 Test ID 3 的 t1）與 case 勾選，各出一個資料夾與 HTML 報告；\n"
+                    "上一個跑完（含報告）就自動切下一個。按「■ 停止」整個排程一起停。")
+        b = ttk.Button(r, text="＋ 加入目前 Test ID", style="U.Small.TButton", command=self._sched_add)
+        b.pack(side="left", padx=(6, 0))
+        self.Tip(b, "把目前選的 Test ID 與「循環」次數加到排程最後面")
+        ttk.Button(r, text="清除", style="U.Small.TButton", command=lambda: self.v["sched"].set("")).pack(side="left", padx=4)
+        self.btn_sched = ttk.Button(r, text="▶ 排程開始", style="U.Small.TButton", command=self.sched_start)
+        self.btn_sched.pack(side="left", padx=(8, 0))
+        self.v_sched_sum = tk.StringVar(self, value="")
+        lb = ttk.Label(f, textvariable=self.v_sched_sum, style="U.Muted.TLabel", justify="left")
+        lb.pack(anchor="w")
+        TF.autowrap(lb, pad=16)
+        self._sched = None
+        self.v["sched"].trace_add("write", lambda *_: self._sched_show())
+        self._sched_show()
+
+    def _sched_parse(self, text=None):
+        """「10×3, 3×3, 11」→ [("SV10", 3), ("SV3", 3), ("SV11", 1)]；看不懂的 → ValueError"""
+        import re
+        txt = self.v["sched"].get() if text is None else text
+        out = []
+        for tok in re.split(r"[,，;；→\n]+", str(txt or "")):
+            tok = tok.strip()
+            if not tok:
+                continue
+            m = re.fullmatch(r"(?:SV|TID|Test\s*ID)?\s*(\d+)\s*(?:[×xX*]\s*(\d+)\s*(?:次)?)?", tok, re.I)
+            key = f"SV{int(m.group(1))}" if m else None
+            if key not in self.SCHED_TIDS:
+                raise ValueError(f"看不懂「{tok}」（Test ID 只能是 3／5／10／11／12，例 10×3）")
+            n = int(m.group(2)) if m.group(2) else 1
+            if n <= 0:
+                raise ValueError(f"「{tok}」循環次數要 ≥ 1")
+            out.append((key, n))
+        return out
+
+    def _sched_count(self, key):
+        """這個 Test ID 目前勾選幾個 case（用它自己的參數）；算不出來 → None"""
+        try:
+            p = {k: self.v[f"arb_{key}_{k}"].get() for k, *_r in self._T.FIELDS.get(key, [])}
+            ns = self._T.n_sweep(key, p)
+            off = self._case_off.get(key, set())
+            return len([i for i in range(ns) if i not in off])
+        except Exception:  # noqa: BLE001
+            return None
+
+    def _sched_show(self):
+        s = getattr(self, "_sched", None)
+        try:
+            items = self._sched_parse()
+        except ValueError as e:
+            self.v_sched_sum.set(f"✗ 排程：{e}")
+            return
+        if not items:
+            self.v_sched_sum.set("排程：空的（例 10×3, 3×3, 11×3；或選好 Test ID 與循環後按「＋ 加入目前 Test ID」）")
+            return
+        parts, tot = [], 0
+        for i, (k, n) in enumerate(items):
+            c = self._sched_count(k)
+            tot += (c or 0) * n
+            mark = ""
+            if s is not None:
+                mark = "▶ " if i == s["i"] else "✓ " if i < s["i"] else ""
+            parts.append(f"{mark}Test ID {k[2:]} ×{n}" + (f"（{c} case → {c * n} 次）" if c is not None else ""))
+        head = (f"排程跑中 {s['i'] + 1}/{len(s['items'])}" if s is not None else f"排程 {len(items)} 項")
+        self.v_sched_sum.set(f"{head}：" + " → ".join(parts) + f"　共約 {tot} 次擷取")
+
+    def _sched_add(self):
+        key = self.v["arb_tpl"].get()
+        if key not in self.SCHED_TIDS:
+            self.v_status.set("✗ 排程只能加 Test ID 3／5／10／11／12（自訂 ARB 不行）")
+            return
+        try:
+            n = max(1, int(float(self.v["arb_loops"].get())))
+        except ValueError:
+            n = 1
+        cur = self.v["sched"].get().strip().rstrip(",，")
+        self.v["sched"].set((cur + ", " if cur else "") + f"{key[2:]}×{n}")
+
+    def sched_start(self):
+        """▶ 排程開始：依序切 Test ID → 設循環 → ⚡ ARB＋擷取；一個跑完自動下一個"""
+        if (self.cap is not None and self.cap.running) or self._temp_active or self._sched is not None:
+            self.v_status.set("✗ 擷取／排程還在跑，先停止或等它跑完")
+            return
+        try:
+            items = self._sched_parse()
+        except ValueError as e:
+            self.v_status.set(f"✗ 排程：{e}")
+            return
+        if not items:
+            self.v_status.set("✗ 排程是空的：先輸入（例 10×3, 3×3, 11×3）或按「＋ 加入目前 Test ID」")
+            return
+        self._sched = {"items": items, "i": -1, "stop": False, "dirs": [], "t0": time.monotonic()}
+        self.btn_sched.configure(state="disabled")
+        self.log("📋 Test ID 排程開始：" + " → ".join(f"Test ID {k[2:]} ×{n}" for k, n in items))
+        self._sched_next()
+
+    def _sched_next(self):
+        s = self._sched
+        if s is None:
+            return
+        s["i"] += 1
+        if s["stop"]:
+            self._sched_end("已停止")
+            return
+        if s["i"] >= len(s["items"]):
+            self._sched_end(f"✓ 全部 {len(s['items'])} 項跑完")
+            return
+        key, n = s["items"][s["i"]]
+        self._pick_tpl(key)
+        self.v["arb_loops"].set(str(n))
+        self.log(f"📋 排程 {s['i'] + 1}/{len(s['items'])}：Test ID {key[2:]} ×{n}")
+        self._sched_show()
+        self.start_arb_capture(n)
+        if not ((self.cap is not None and self.cap.running) or self._temp_active):
+            self._sched_end(f"✗ 第 {s['i'] + 1} 項 Test ID {key[2:]} 沒開始（{self.v_status.get()}）")
+
+    def _sched_after(self, kind, stopped_here=False):
+        """一個 Test ID 跑完（finished／error）→ 排程下一個；出錯、掉盤停止、按停止 → 排程結束"""
+        s = self._sched
+        if s is None:
+            return
+        if self.cap is not None and getattr(self.cap, "run_dir", None):
+            s["dirs"].append(self.cap.run_dir)
+        if kind == "error":
+            self._sched_end("✗ 擷取出錯，排程停止")
+        elif stopped_here or s["stop"]:
+            self._sched_end("已停止" if s["stop"] else "✗ 掉盤停止，排程停止")
+        else:
+            self.after(3000, self._sched_next)
+
+    def _sched_end(self, msg):
+        s, self._sched = self._sched, None
+        try:
+            self.btn_sched.configure(state="normal")
+        except tk.TclError:
+            pass
+        el = self._mmss(s["t0"]) if s else ""
+        line = f"📋 Test ID 排程：{msg}" + (f"（共 {el}）" if el else "")
+        self.log(line)
+        for d in (s or {}).get("dirs") or []:
+            self.log(f"   → {d}")
+        self.v_status.set(line)
+        self._sched_show()
 
     def _tog_adv(self):
         if self.arb_adv.winfo_ismapped():
@@ -964,6 +1121,8 @@ class WaveSaverUI(tk.Tk):
             self.btn_stop.configure(state="disabled")
         self.log(f"🌡 Test ID 10 溫度點：{msg}（溫箱轉待機）")
         self.v_status.set(f"🌡 Test ID 10 溫度點：{msg}（溫箱轉待機）")
+        if getattr(self, "_sched", None) is not None:
+            self._sched_after("error" if msg.startswith("✗") else "finished")
 
     # ---- case 表
     def _case_fill(self):
@@ -3043,6 +3202,8 @@ class WaveSaverUI(tk.Tk):
         self._prog_tick()                 # 要在 cap.start() 之後：之前 running 還是 False，計時器一開始就停掉（12-04 實機）
 
     def stop_capture(self):
+        if getattr(self, "_sched", None) is not None:
+            self._sched["stop"] = True                    # 排程一起停（這個 Test ID 停完就不跑下一個）
         if getattr(self, "_temp_stop", None) is not None:
             self._temp_stop.set()                         # 溫度點流程：等到溫中也能停
         if self.cap is not None:
@@ -3230,6 +3391,7 @@ class WaveSaverUI(tk.Tk):
         elif kind == "nvme_pre":
             self._nvme_fill(d["nvme"])
         elif kind in ("finished", "error"):
+            drop_stop = bool(getattr(self, "_drop_seq", None))      # 掉盤停止（留現場）／開始前認不到
             self._set_trig("ERROR" if kind == "error" else "idle", "錯誤停止" if kind == "error" else "待命")
             if str(self.pb.cget("mode")) == "indeterminate":       # determinate 的 stop() 會把進度歸零 → 只停跑馬燈
                 self.pb.stop()
@@ -3267,6 +3429,8 @@ class WaveSaverUI(tk.Tk):
                 self.saved_txt.see("end")
             else:
                 self.v_status.set(f"✗ 擷取停止：{d.get('msg', '')}")
+            if getattr(self, "_sched", None) is not None and not self._temp_active:
+                self._sched_after(kind, stopped_here=drop_stop)
 
     def export_html(self, open_it=True):
         """📄 匯出 HTML：重產最近一次 run 的 報告.html（背景執行，圖多時要幾秒）→ 用瀏覽器打開"""
