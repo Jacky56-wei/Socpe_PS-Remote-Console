@@ -242,3 +242,100 @@ def slew_rate(t, y, edge=0.05, min_dv=0.3, full=None):
         return {"why": "10 %–90 % 時間為 0"}
     return {"VIN": round(0.8 * dv / (dt * 1e3), 4), "t1090_ms": round(dt * 1e3, 4), "v_from": round(v0, 4), "v_to": round(v1, 4),
             "t10_s": t10, "t90_s": t90}
+
+
+def _tscale(span_s):
+    """時間軸單位：(倍率, 單位)"""
+    if span_s >= 2.0:
+        return 1.0, "s"
+    if span_s >= 2e-3:
+        return 1e3, "ms"
+    return 1e6, "µs"
+
+
+def ramp_zoom_png(named, r, path, title="", down=False, vbus=None):
+    """12-08 使用者：「ramp down 波形不完整，沒有完整 ramp down slew time（6104）」「VBUS 也要抓到放電 0 V 波形」→
+    Ramp 的 VIN 放大圖（PC 用輔示波器存下來的資料畫；示波器畫面要包住 PLP／VBUS 放電，1.65 ms 的 ramp 只剩一條直線）：
+      · 左：VIN 10 %–90 % 放大（前後各留 1 倍 10–90 % 時間），標 10 %／90 % 準位、交越時間、slew（V/ms）；VBUS 疊在一起
+      · 右（只有 Ramp down）：VIN 掉到 0 → RSTn ↓（t = 0，PLP 撐住）→ VBUS 放電到 0 V 的整段，標三個時間點
+    named {"VIN": (t, y), "VBUS": …, "RSTn": …}（t：秒，觸發 = 0）；r = capture._vin_slew 的結果；
+    vbus = {"vbus_dis_ms", "vbus_end_v", "vbus_stuck"}。兩張都畫不出來 → None"""
+    vin = named.get("VIN")
+    has_slew = bool(r) and r.get("t10_s") is not None and r.get("t90_s") is not None and vin is not None
+    has_dis = bool(down) and named.get("VBUS") is not None
+    if not (has_slew or has_dis):
+        return None
+    n = int(has_slew) + int(has_dis)
+    fig = _fig(9.0 if n == 2 else 6.0, 3.2)
+    axs = fig.subplots(1, n, squeeze=False)[0]
+    i = 0
+
+    def plot(ax, nm, x0, x1, k, lw=1.2):
+        w = named.get(nm)
+        if w is None:
+            return
+        t, y = np.asarray(w[0], float), np.asarray(w[1], float)
+        sel = (t >= x0) & (t <= x1)
+        if np.count_nonzero(sel) < 2:
+            return
+        tt, yy = _decimate(t[sel], y[sel])
+        ax.plot(tt * k, yy, lw=lw, color=COMBO_COLORS.get(nm, "#57606A"), label=nm)
+
+    if has_slew:
+        ax = axs[i]
+        i += 1
+        t10, t90 = float(r["t10_s"]), float(r["t90_s"])
+        dt = abs(t90 - t10)
+        x0, x1 = min(t10, t90) - max(dt, 1e-6), max(t10, t90) + max(dt, 1e-6)
+        k, u = _tscale(x1 - x0)
+        for nm in ("VBUS", "VIN"):
+            plot(ax, nm, x0, x1, k)
+        v0, v1 = float(r.get("v_from", 0.0)), float(r.get("v_to", 0.0))
+        for frac, tx in ((0.1, t10), (0.9, t90)):
+            lv = v0 + frac * (v1 - v0)
+            ax.axhline(lv, color="#9A6700", lw=0.6, ls="--")
+            ax.axvline(tx * k, color="#9A6700", lw=0.6, ls=":")
+            ax.text(x0 * k, lv, f" {int(frac * 100)} % {lv:.2f} V", fontsize=7, va="bottom", color="#9A6700")
+        ax.set_xlim(x0 * k, x1 * k)
+        ax.set_xlabel(f"時間 ({u})　觸發 = 0", fontsize=8)
+        ax.set_ylabel("V", fontsize=8)
+        ax.set_title(f"VIN ramp 放大：slew {r['VIN']:+.3g} V/ms、10–90 % {r['t1090_ms']:.3g} ms（{v0:.2f} → {v1:.2f} V）",
+                     fontsize=9, color="#0B5394")
+    if has_dis:
+        ax = axs[i]
+        tv, yv = np.asarray(named["VBUS"][0], float), np.asarray(named["VBUS"][1], float)
+        x1 = float(tv[-1])
+        t_start = float(r["t10_s"]) if has_slew else float(tv[0])
+        x0 = max(float(tv[0]), t_start - 0.1 * (x1 - t_start))
+        k, u = _tscale(x1 - x0)
+        for nm in ("RSTn", "VBUS", "VIN"):
+            plot(ax, nm, x0, x1, k)
+        ax.axvline(0, color="#F2A100", lw=0.8, ls="--")
+        ax.text(0, ax.get_ylim()[1], " RSTn ↓", fontsize=7, va="top", color="#BC4C00")
+        if has_slew:
+            ax.axvline(float(r["t90_s"]) * k, color="#E0457B", lw=0.6, ls=":")
+        notes = []
+        if r and r.get("hold_ms") is not None:
+            notes.append(f"VIN 0 V → RSTn ↓ {r['hold_ms']:.1f} ms")
+        vb = vbus or {}
+        if vb.get("vbus_dis_ms") is not None:
+            td_ = float(vb["vbus_dis_ms"]) / 1e3
+            ax.axvline(td_ * k, color="#8250DF", lw=0.8, ls="--")
+            notes.append(f"RSTn ↓ → VBUS ≤ 0.1 V {vb['vbus_dis_ms']:.0f} ms")
+        elif vb.get("vbus_end_v") is not None:
+            notes.append(f"VBUS 畫面結束 {vb['vbus_end_v']:.2f} V" + ("（停住沒到 0 V）" if vb.get("vbus_stuck") else "（還在放電）"))
+        if notes:
+            ax.text(0.98, 0.97, "\n".join(notes), transform=ax.transAxes, ha="right", va="top", fontsize=8, color="#0B5394",
+                    bbox={"facecolor": "#FFFFFF", "alpha": 0.9, "edgecolor": "#9EC5E8", "pad": 2})
+        ax.set_xlim(x0 * k, x1 * k)
+        ax.set_xlabel(f"時間 ({u})　觸發（RSTn ↓）= 0", fontsize=8)
+        ax.set_title("Ramp down：VIN 0 V → RSTn ↓ → VBUS 放電", fontsize=9)
+    for ax in axs:
+        ax.grid(alpha=0.25)
+        ax.tick_params(labelsize=7)
+        ax.legend(fontsize=7, loc="lower left" if not down else "center right")
+    if title:
+        fig.suptitle(title, fontsize=9, x=0.01, ha="left")
+    fig.subplots_adjust(left=0.07 if n == 2 else 0.1, right=0.98, top=0.82, bottom=0.17, wspace=0.18)
+    fig.savefig(path)
+    return path

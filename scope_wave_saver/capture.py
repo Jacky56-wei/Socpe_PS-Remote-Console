@@ -118,6 +118,19 @@ def pretrig_s(link):
     return min(max(5.0 * td + dl, 0.0), 30.0) if td > 0 else 0.0
 
 
+def posttrig_s(link):
+    """觸發後還要收的時間（s）：10 格 − 觸發前。12-08 Ramp down 輔要收到 VBUS 放電到 0 V（觸發後可能好幾秒），
+    主觸發後等輔的時間要比這個長"""
+    try:
+        td = _num(link.q("TIME_DIV?")) or 0.0
+        dl = _num(link.q("TRIG_DELAY?")) or 0.0
+    except Disconnected:
+        raise
+    except Exception:  # noqa: BLE001
+        return 0.0
+    return min(max(5.0 * td - dl, 0.0), 60.0) if td > 0 else 0.0
+
+
 def wait_trig(link, timeout_s, stop_evt=None):
     """True = 已觸發；False = 逾時（timeout_s ≤ 0 → 一直等到停止）"""
     t0, k = time.time(), 0
@@ -151,21 +164,39 @@ def wait_idle(link, to=10.0):
 
 
 PLP_HOLD_GUESS_S = 0.5   # Ramp down：VIN 掉到 0 之後 DUT PLP 撐住 RSTn 的時間（第一次猜；之後由波形量到的值更新）
+VBUS_DIS_GUESS_S = 2.0   # Ramp down：RSTn ↓ 之後 VBUS 放電到 0 V 的時間（第一次猜；之後由波形量到的值更新）
+VBUS_DIS_MAX_S = 20.0    # 上限（輔時基不會開到超過約 30 s 的畫面）
+VBUS_ZERO_V = 0.1        # VBUS ≤ 這個電壓算「放電到 0 V」
 
 
-def ramp_timebase(t1, down, td0, dl0, hold=PLP_HOLD_GUESS_S):
+def ramp_timebase(t1, down, td0, dl0, hold=PLP_HOLD_GUESS_S, dis=None):
     """Test ID 3 這次 case 的輔（VIN）時基 (T/div, Delay)。輔由主的觸發（RSTn 上升／下降）帶動：
     · Ramp up：RSTn 在 VIN 快到頂才拉高。使用者設的時基包得住整段 ramp（t1 ≤ 5.6 格）→ 照使用者的；
       包不住 → T/div 取 1-2-5 刻度讓 ramp 約佔 5.6 格、觸發點放第 7.5 格（前面看整段上升）
     · Ramp down：12-07 實機（case 2 t1 1.65 ms）：DUT PLP 在 VIN 掉到 0 之後還撐住 RSTn ≥ 96 ms，觸發時 VIN 早就是 0 V，
-      畫面看不到下降。→ 觸發點放第 9 格，觸發前要包住 1.3 ×（t1 ＋ PLP 撐住時間 hold）；使用者的時基夠就照用"""
+      畫面看不到下降。→ 觸發前要包住 1.3 ×（t1 ＋ PLP 撐住時間 hold）。
+      12-08 使用者：「VBUS 也要抓到放電 0 V 波形」→ 觸發（RSTn ↓）後還要包住 1.3 × VBUS 放電到 0 V 的時間 dis
+      （dis=None → 不管觸發後，舊做法：觸發點第 9 格）。T/div 取 1-2-5、觸發點放在 0.5 格的刻度（至少第 1 格，前面看得到 VIN 穩態），
+      使用者的時基前後都夠就照用"""
     t1 = float(t1)
     if down:
-        span = 1.3 * (t1 + max(float(hold or 0.0), 0.0))
-        if td0 and (5.0 + float(dl0 or 0.0) / td0) * td0 >= span:
+        pre = 1.3 * (t1 + max(float(hold or 0.0), 0.0))
+        if dis is None:
+            if td0 and (5.0 + float(dl0 or 0.0) / td0) * td0 >= pre:
+                return td0, dl0
+            need = max(_snap125(pre / 9.0), td0 or 0.0)
+            return need, 4.0 * need
+        post = 1.3 * max(float(dis), 0.0)
+        if td0 and (5.0 + float(dl0 or 0.0) / td0) * td0 >= pre and (5.0 - float(dl0 or 0.0) / td0) * td0 >= post:
             return td0, dl0
-        need = max(_snap125(span / 9.0), td0 or 0.0)
-        return need, 4.0 * need
+        import math
+        td = max(_snap125((pre + post) / 9.0), td0 or 0.0)
+        for _i in range(12):
+            d = max(1.0, math.ceil(pre / td * 2.0 - 1e-9) / 2.0)
+            if d <= 9.5 and (10.0 - d) * td >= post - 1e-12:
+                return td, round((d - 5.0) * td, 12)
+            td = _snap125(td * 1.01)
+        return td, round((max(1.0, math.ceil(pre / td * 2.0) / 2.0) - 5.0) * td, 12)
     need = _snap125(1.25 * t1 / 7.0)
     if not td0 or need <= td0:
         return td0, dl0
@@ -540,10 +571,9 @@ class Capture:
             idx = (seq - 1) % ns
         return idx, T.build(x["tpl"], x["p"], ch=x["ch"], idx=idx, name=x.get("label", ""))
 
-    def _combo_limits(self, ms, ss, waves):
-        """合併圖整輪固定的 (xlim s, ylim V)：
-        時間 = 兩台示波器設定的畫面（LeCroy：中心 = -TRIG_DELAY、寬 10 格）聯集；
-        電壓 = 這輪所有 case 的 ARB 最高電壓 × 1.1（沒有 ARB → 第一張的最大值），取 0.5 V 整數倍"""
+    @staticmethod
+    def _scope_window(ms, ss):
+        """兩台示波器現在設定的畫面時間（LeCroy：中心 = -TRIG_DELAY、寬 10 格）聯集 (s, s)；讀不到 → None"""
         wins = []
         for ln in (ms, ss):
             try:
@@ -555,7 +585,13 @@ class Capture:
                 continue
             if td > 0:
                 wins.append((-dl - 5 * td, -dl + 5 * td))
-        xl = (min(a for a, _b in wins), max(b for _a, b in wins)) if wins else None
+        return (min(a for a, _b in wins), max(b for _a, b in wins)) if wins else None
+
+    def _combo_limits(self, ms, ss, waves):
+        """合併圖整輪固定的 (xlim s, ylim V)：
+        時間 = 兩台示波器設定的畫面（LeCroy：中心 = -TRIG_DELAY、寬 10 格）聯集；
+        電壓 = 這輪所有 case 的 ARB 最高電壓 × 1.1（沒有 ARB → 第一張的最大值），取 0.5 V 整數倍"""
+        xl = self._scope_window(ms, ss)
         top = 0.0
         if self._arb_on():
             try:
@@ -996,7 +1032,8 @@ class Capture:
                 if getattr(self, "_slave_tb0", None) is None:
                     self._slave_tb0 = (_tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?")))
                 td0, dl0 = self._slave_tb0[0] or 0.0, self._slave_tb0[1] or 0.0
-                td, dl = ramp_timebase(t1, down, td0, dl0, getattr(self, "_plp_hold", PLP_HOLD_GUESS_S))
+                td, dl = ramp_timebase(t1, down, td0, dl0, getattr(self, "_plp_hold", PLP_HOLD_GUESS_S),
+                                       getattr(self, "_vbus_dis", VBUS_DIS_GUESS_S) if down else None)
                 if (td, dl) != getattr(self, "_slave_tb_cur", (td0, dl0)):
                     ss.w(f"TIME_DIV {td:g}")
                     ss.w(f"TRIG_DELAY {dl:g}")
@@ -1005,7 +1042,8 @@ class Capture:
                     hold = getattr(self, "_plp_hold", PLP_HOLD_GUESS_S)
                     self.log(f"第 {seq} 次 Ramp t1 {t1 * 1e3:g} ms {'down' if down else 'up'}：輔 {td:g} s/div、"
                              f"觸發點第 {5 + dl / td:g} 格（整段 VIN ramp 在畫面內"
-                             + (f"；含 PLP 撐住 RSTn 約 {hold * 1e3:.0f} ms" if down else "") + "）")
+                             + (f"；含 PLP 撐住 RSTn 約 {hold * 1e3:.0f} ms、觸發後 VBUS 放電到 0 V 約 "
+                                f"{getattr(self, '_vbus_dis', VBUS_DIS_GUESS_S):.2g} s" if down else "") + "）")
             except Disconnected:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -1463,6 +1501,7 @@ class Capture:
                 self.log(f"第 {seq} 次 VIN slew rate：{r['why']}")
             if down:
                 self._plp_learn(seq, w, None)
+                return self._vbus_learn(seq, waves) or {}
             return {}
         self.log(f"第 {seq} 次 VIN slew rate：{r['VIN']:+.3g} V/ms（10–90 % {r['t1090_ms']:.3g} ms，"
                  f"{r['v_from']:.3g} → {r['v_to']:.3g} V）")
@@ -1473,7 +1512,55 @@ class Capture:
                      f"→ N6705 這個通道的模組跟不上這個斜坡（改用高效能模組，例 N6754A）")
         if down:
             r["hold_ms"] = self._plp_learn(seq, w, r)
+            r.update(self._vbus_learn(seq, waves) or {})
         return r
+
+    def _vbus_learn(self, seq, waves):
+        """12-08 使用者：「VBUS 也要抓到放電 0 V 波形」→ Ramp down 觸發（RSTn ↓，t = 0）之後 VBUS 降到 ≤ 0.1 V 的時間，
+        下一個 Ramp down 的輔時基觸發後照這個量（× 1.3）開：
+          · 畫面內有放到 0 V → 記時間
+          · 停在某個電壓不再降（主機開著時 PERST#／CLKREQ# pull-up 反灌 VBUS，見 README 0.038「VBUS 殘留 1 V」）→ 記停住的電壓，不再拉長
+          · 畫面結束還在降 → 用最後半段估指數放電、算到 0.1 V 的時間，下一次拉長（最多 VBUS_DIS_MAX_S）
+        → {"vbus_dis_ms", "vbus_end_v", "vbus_stuck"}；沒有 VBUS／觸發後沒有資料 → {}"""
+        ss = self.links["slave"]
+        ch = next((c for c, nm in (self.cfg.get("chans") or {}).get(ss.model, []) if nm == "VBUS"), None)
+        w = waves.get((ss.model, ch)) if ch is not None else None
+        if w is None:
+            return {}
+        t, y = np.asarray(w[0], float), np.asarray(w[1], float)
+        post = t >= 0
+        if np.count_nonzero(post) < 40:
+            return {}
+        tp, yp = t[post], y[post]
+        old = getattr(self, "_vbus_dis", VBUS_DIS_GUESS_S)
+        span = float(tp[-1])
+        n = len(yp)
+        k = max(2, n // 20)
+        end = float(np.median(yp[-k:]))
+        hit = np.flatnonzero(yp <= VBUS_ZERO_V)
+        if hit.size:
+            dis = float(tp[hit[0]])
+            self._vbus_dis = min(max(dis, 0.02), VBUS_DIS_MAX_S)
+            self.log(f"第 {seq} 次 Ramp down：RSTn ↓ 後 {dis * 1e3:.0f} ms VBUS 放電到 ≤ {VBUS_ZERO_V:g} V")
+            return {"vbus_dis_ms": round(dis * 1e3, 1), "vbus_end_v": round(end, 3)}
+        prev = float(np.median(yp[-3 * k:-2 * k])) if n >= 3 * k else end
+        if prev - end < 0.02:                                       # 最後 10 % 畫面掉不到 20 mV → 停住了
+            near = np.flatnonzero(yp <= end + 0.05)
+            self._vbus_dis = min(max(float(tp[near[0]]) if near.size else span, 0.02), VBUS_DIS_MAX_S)
+            self.log(f"⚠ 第 {seq} 次 Ramp down：VBUS 停在 {end:.2f} V 沒放到 0 V（RSTn ↓ 後 {span:.2g} s 內；"
+                     "主機開著時 PERST#／CLKREQ# 經 DUT pull-up 反灌 VBUS？）")
+            return {"vbus_dis_ms": None, "vbus_end_v": round(end, 3), "vbus_stuck": True}
+        est = 2.0 * max(span, old)
+        ia = n // 2
+        va = float(np.median(yp[max(0, ia - k // 2):ia + k // 2 + 1]))
+        ta, tb = float(tp[ia]), float(tp[-k // 2])
+        if va > end > 0 and tb > ta:
+            tau = (tb - ta) / np.log(va / end)
+            est = max(est if not np.isfinite(tau) else tb + tau * np.log(end / VBUS_ZERO_V), 1.2 * span)
+        self._vbus_dis = min(est, VBUS_DIS_MAX_S)
+        self.log(f"第 {seq} 次 Ramp down：RSTn ↓ 後 {span:.2g} s 畫面結束 VBUS 還有 {end:.2f} V（還在放電）"
+                 f"→ 下一個 Ramp down 觸發後的畫面拉長到約 {1.3 * self._vbus_dis:.2g} s")
+        return {"vbus_dis_ms": None, "vbus_end_v": round(end, 3)}
 
     def _plp_learn(self, seq, w, r):
         """Ramp down：VIN 降到 90 %（接近 0 V）→ 主觸發（RSTn ↓，t = 0）的時間 = DUT PLP 撐住的時間，
@@ -1617,11 +1704,14 @@ class Capture:
             forced = True
         self._trig_how = "未觸發 → 強制擷取" if forced else "主觸發"
         t_trig = _dt.datetime.now()
-        s_ok = wait_trig(ss, 0.5 if forced else SLAVE_WAIT_S, self.stop_evt)
+        s_wait = SLAVE_WAIT_S
+        if not forced and self._ramp_t1(seq) is not None:          # 12-08：Ramp down 輔觸發後要收到 VBUS 放電到 0 V
+            s_wait = max(SLAVE_WAIT_S, posttrig_s(ss) + 1.0)
+        s_ok = wait_trig(ss, 0.5 if forced else s_wait, self.stop_evt)
         if not s_ok and forced:
             s_ok = self._force(ss, SLAVE_WAIT_S)
         if not s_ok:
-            self.log(f"⚠ 第 {seq} 次：主已觸發但輔 {SLAVE_WAIT_S:g} s 內沒觸發（檢查 主 AUX OUT → 輔 EXT BNC、輔有沒有 arm）")
+            self.log(f"⚠ 第 {seq} 次：主已觸發但輔 {s_wait:g} s 內沒觸發（檢查 主 AUX OUT → 輔 EXT BNC、輔有沒有 arm）")
         prog("reading", last=t_trig.strftime("%H:%M:%S"))
         wait_idle(ms)
         if s_ok:
@@ -1699,9 +1789,12 @@ class Capture:
             ttl = f"#{seq}　" + (de0.get("case_label") or "") + f"　{t_trig:%H:%M:%S}"
             if getattr(self, "_combo_lim", None) is None:     # 整輪固定刻度（12-04：「每張圖位置不一樣」）
                 self._combo_lim = self._combo_limits(ms, ss, waves)
+            xl = self._combo_lim[0]
+            if self._ramp_t1(seq) is not None:     # 12-08 Test ID 3：輔時基每個 case 不一樣（Ramp down 要包 PLP＋VBUS 放電）→ 時間照這次
+                xl = self._scope_window(ms, ss) or xl
             FG.combined_png(waves, c["chans"], c.get("units") or {}, ss.model, ms.model,
                             os.path.join(folder, f"{pre}波形_合併.png"), title=ttl,
-                            xlim=self._combo_lim[0], ylim=self._combo_lim[1])
+                            xlim=xl, ylim=self._combo_lim[1])
             files.append(os.path.join(folder, f"{pre}波形_合併.png"))
             means = FG.tail_means(waves, c["chans"])
         except Exception as e:  # noqa: BLE001
@@ -1709,6 +1802,17 @@ class Capture:
         means = self._means_from_scope(seq, means, pm_rows, waves)
         self._dc_design_log(seq, means)
         slew = self._vin_slew(seq, waves, s_ok)
+        if self._ramp_t1(seq) is not None and s_ok:                # 12-08：Ramp VIN 放大圖（slew）＋ Ramp down VBUS 放電
+            try:
+                named = {nm: waves[(m, ch)] for m in (ss.model, ms.model) for ch, nm in c["chans"].get(m, [])
+                         if (m, ch) in waves and nm in ("VIN", "VBUS", "RSTn")}
+                de0 = ((arb_info or {}).get("channels") or [{}])[0]
+                zp = FG.ramp_zoom_png(named, slew, os.path.join(folder, f"{pre}VIN_ramp放大.png"),
+                                      title=f"#{seq}　{de0.get('case_label') or ''}", down=self._case_powers_off(seq), vbus=slew)
+                if zp:
+                    files.append(zp)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"⚠ 第 {seq} 次 VIN ramp 放大圖失敗：{type(e).__name__}: {e}")
         if arb_info and getattr(self, "_arb_cfgs", None):
             try:
                 x, acfg = self._arb_cfgs[0]

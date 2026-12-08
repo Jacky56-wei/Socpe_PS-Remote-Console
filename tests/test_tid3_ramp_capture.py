@@ -132,8 +132,9 @@ class CaseTimebase(unittest.TestCase):
         cap, sent, labs = self._cap()
         seq = next(i + 1 for i, lb in enumerate(labs) if "1000" in lb and "down" in lb.lower())
         cap._case_timebase(seq)
-        self.assertIn("TIME_DIV 0.2", sent["slave"])                # 1.3 × (1 s ＋ 0.1 s) / 9 → 0.2 s/div
-        self.assertIn("TRIG_DELAY 0.8", sent["slave"])               # 觸發點第 9 格
+        # 12-08：觸發前 1.3 ×（1 s ＋ PLP 0.1 s）＝ 1.43 s、觸發後 1.3 × VBUS 放電 2 s（猜）＝ 2.6 s → 0.5 s/div、觸發點第 3 格
+        self.assertIn("TIME_DIV 0.5", sent["slave"])
+        self.assertIn("TRIG_DELAY -1", sent["slave"])
         self.assertFalse(any(c.startswith("TIME_DIV") for c in sent["master"]))   # 主（8 CH）照使用者時基
         # 下電 → Mean 在觸發前
         g = [c for c in sent["master"] if "GateStart" in c]

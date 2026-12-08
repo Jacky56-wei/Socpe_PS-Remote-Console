@@ -1,0 +1,163 @@
+# -*- coding: utf-8 -*-
+"""2026-12-08 使用者：「960GB_20261208_091752_連續 ramp down 波形不完整，沒有完整 ramp down slew time（6104）」
+「VBUS 也要抓到放電 0 V 波形」→ Ramp down 輔時基觸發後包住 VBUS 放電、學放電時間；VIN ramp 放大圖；報告放大圖與 VBUS 列"""
+import html as H
+import math
+import os
+import sys
+import tempfile
+import unittest
+
+import numpy as np
+
+_TOOL = os.environ.get("U2_TOOL_DIR") or "/workspace/Autotest_tool"
+if os.path.isdir(os.path.join(_TOOL, "u2core")) and _TOOL not in sys.path:
+    sys.path.insert(0, _TOOL)
+
+from scope_wave_saver import capture as C  # noqa: E402
+from scope_wave_saver import figs as FG  # noqa: E402
+from scope_wave_saver import report as R  # noqa: E402
+
+
+def _is125(x):
+    m = x / 10 ** math.floor(math.log10(x))
+    return any(abs(m - k) < 1e-6 for k in (1.0, 2.0, 5.0))
+
+
+def _down_waves(t1=0.00165, hold=0.138, tau=0.4, floor=0.0, pre=1.0, post=3.0, n=200001):
+    """實機 12-08 #2 的樣子：VIN 3.3 V 在 −hold−t1 開始掉、−hold 到 0；VBUS 跟著掉到 PLP 撐住的 2.95 V，
+    RSTn ↓（t = 0）之後指數放電（tau）到 floor"""
+    t = np.linspace(-pre, post, n)
+    t_s = -hold - t1
+    vin = np.clip(3.3 * (1 - (t - t_s) / t1), 0, 3.3)
+    vbus = np.where(t < t_s, 3.3, np.where(t < 0, 2.95, floor + (2.95 - floor) * np.exp(-np.clip(t, 0, None) / tau)))
+    rst = np.where(t < 0, 1.8, 0.0)
+    return t, vin, vbus, rst
+
+
+class _L:
+    def __init__(self, td, dl, model="6104B"):
+        self.td, self.dl, self.model = td, dl, model
+
+    def q(self, c):
+        return {"TIME_DIV?": f"{self.td:E}", "TRIG_DELAY?": f"{self.dl:E}"}.get(c, "")
+
+
+def _cap(waves=None):
+    cap = C.Capture.__new__(C.Capture)
+    logs = []
+    cap.log = logs.append
+    cap.links = {"slave": _L(0.5, -1.0), "master": _L(0.01, 0.0, "8208HD")}
+    cap.cfg = {"chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG")], "8208HD": [(8, "RSTn")]}}
+    return cap, logs
+
+
+class Timebase(unittest.TestCase):
+    def test_covers_pre_and_post(self):
+        for t1 in (0.00165, 0.1, 1.0, 5.0):
+            for hold in (0.05, 0.138, 0.5):
+                for dis in (0.3, 2.0, 8.0):
+                    td, dl = C.ramp_timebase(t1, True, 0.02, -0.0036, hold, dis)
+                    d = 5 + dl / td
+                    self.assertTrue(_is125(td), td)
+                    self.assertGreaterEqual(td, 0.02)
+                    self.assertGreaterEqual(d, 1.0 - 1e-9)                      # 前面看得到 VIN 穩態
+                    self.assertGreaterEqual(d * td, 1.3 * (t1 + hold) - 1e-9)    # 觸發前包住 VIN ramp ＋ PLP
+                    self.assertGreaterEqual((10 - d) * td, 1.3 * dis - 1e-9)     # 觸發後包住 VBUS 放電
+                    self.assertAlmostEqual(d * 2, round(d * 2))                  # 0.5 格刻度
+
+    def test_real_case(self):
+        td, dl = C.ramp_timebase(0.00165, True, 0.02, -0.0036, 0.138, 2.0)
+        self.assertEqual(td, 0.5)
+        self.assertAlmostEqual(5 + dl / td, 1.0)
+
+    def test_user_timebase_enough(self):
+        self.assertEqual(C.ramp_timebase(0.00165, True, 1.0, -3.0, 0.138, 2.0), (1.0, -3.0))   # 前 2 s、後 8 s
+
+    def test_up_unchanged(self):
+        self.assertEqual(C.ramp_timebase(0.00165, False, 0.01, 0.06, 0.138, 2.0), (0.01, 0.06))
+
+    def test_posttrig(self):
+        self.assertAlmostEqual(C.posttrig_s(_L(0.5, -1.0)), 3.5)
+        self.assertAlmostEqual(C.pretrig_s(_L(0.5, -1.0)), 1.5)
+
+
+class VbusLearn(unittest.TestCase):
+    def test_reaches_zero(self):
+        cap, logs = _cap()
+        t, vin, vbus, rst = _down_waves(tau=0.4)
+        r = cap._vbus_learn(2, {("6104B", 2): (t, vbus)})
+        want = 0.4 * math.log(2.95 / C.VBUS_ZERO_V)                        # 約 1.35 s
+        self.assertAlmostEqual(r["vbus_dis_ms"], want * 1e3, delta=5)
+        self.assertAlmostEqual(cap._vbus_dis, want, delta=0.005)
+        self.assertTrue(any("放電到" in s for s in logs))
+
+    def test_stuck_at_1v(self):
+        """主機開著 PERST# 反灌：VBUS 停在約 1 V → 記停住、不再一直拉長"""
+        cap, logs = _cap()
+        t, vin, vbus, rst = _down_waves(tau=0.2, floor=1.0)
+        r = cap._vbus_learn(2, {("6104B", 2): (t, vbus)})
+        self.assertTrue(r["vbus_stuck"])
+        self.assertIsNone(r["vbus_dis_ms"])
+        self.assertAlmostEqual(r["vbus_end_v"], 1.0, delta=0.02)
+        self.assertLess(cap._vbus_dis, 3.0)
+        self.assertTrue(any("停在" in s for s in logs))
+
+    def test_still_dropping_extends(self):
+        cap, logs = _cap()
+        t, vin, vbus, rst = _down_waves(tau=2.0, post=1.0)                 # 畫面只到觸發後 1 s，還有約 1.8 V
+        r = cap._vbus_learn(2, {("6104B", 2): (t, vbus)})
+        self.assertIsNone(r["vbus_dis_ms"])
+        self.assertNotIn("vbus_stuck", r)
+        want = 2.0 * math.log(2.95 / C.VBUS_ZERO_V)                         # 約 6.8 s
+        self.assertGreater(cap._vbus_dis, 0.8 * want)
+        self.assertLessEqual(cap._vbus_dis, C.VBUS_DIS_MAX_S)
+        self.assertTrue(any("拉長" in s for s in logs))
+
+    def test_no_vbus(self):
+        cap, _ = _cap()
+        self.assertEqual(cap._vbus_learn(2, {}), {})
+
+
+class ZoomPng(unittest.TestCase):
+    def test_down_both_panels(self):
+        t, vin, vbus, rst = _down_waves()
+        r = FG.slew_rate(t, vin, full=3.3)
+        self.assertAlmostEqual(r["t1090_ms"], 1.32, delta=0.02)          # 實機 0.8 × 1.65 ms
+        with tempfile.TemporaryDirectory() as d:
+            p = FG.ramp_zoom_png({"VIN": (t, vin), "VBUS": (t, vbus), "RSTn": (t, rst)}, dict(r, hold_ms=138.0, vbus_dis_ms=1350.0),
+                                 os.path.join(d, "z.png"), title="#2", down=True, vbus={"vbus_dis_ms": 1350.0})
+            self.assertTrue(p and os.path.getsize(p) > 5000)
+
+    def test_up_only_slew(self):
+        t = np.linspace(-0.01, 0.01, 20001)
+        y = np.clip(3.3 * (t + 0.005) / 0.00165, 0, 3.3)
+        r = FG.slew_rate(t, y, full=3.3)
+        with tempfile.TemporaryDirectory() as d:
+            self.assertTrue(FG.ramp_zoom_png({"VIN": (t, y)}, r, os.path.join(d, "z.png")))
+
+    def test_nothing(self):
+        self.assertIsNone(FG.ramp_zoom_png({}, {}, "/nonexistent/z.png"))
+
+
+class Report(unittest.TestCase):
+    def test_fig_has_zoom(self):
+        it = {"seq": 2, "label": "Case 2 t1 1.65 ms Ramp down", "img": "/x/2.png", "zoom": "/x/2z.png", "how": "主觸發", "nv": ""}
+        out = R._fig(it, H.escape, lambda p: p, "t1 1.65 ms Power Off")
+        self.assertIn("/x/2z.png", out)
+        self.assertIn("VBUS 放電", out)
+
+    def test_result_row(self):
+        def it(seq, **kw):
+            return dict({"seq": seq, "means": {"VIN": 3.3}, "img": None, "how": "", "nv": "", "link": ""}, **kw)
+        g = [("Case 1 t1 1.65 ms Ramp up", "up", 3.3, [it(1)]),
+             ("Case 2 t1 1.65 ms Ramp down", "down", 3.3, [it(2, vbus_dis=1350.0, vbus_end=0.05)]),
+             ("Case 4 t1 3.3 ms Ramp down", "down", 3.3, [it(4, vbus_end=1.02)])]
+        out = R._result_html(g, H.escape, lambda p: p, "Test ID 3", "3.3", "")
+        self.assertIn("RSTn ↓ → VBUS ≤ 0.1 V (ms)", out)
+        self.assertIn("<td>1350</td>", out)
+        self.assertIn("未到 0 V（1.02 V）", out)
+
+
+if __name__ == "__main__":
+    unittest.main()

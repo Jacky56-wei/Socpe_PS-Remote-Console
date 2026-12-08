@@ -9,6 +9,22 @@
 
 ## 更新紀錄
 
+## 0.066 Test ID 3 Ramp down：輔（6104B）抓到 VBUS 放電到 0 V、VIN ramp 放大圖（2026-12-08 使用者：「960GB_20261208_091752_連續 ramp down 波形不完整，沒有完整 ramp down slew time（6104）」「VBUS 也要抓到放電 0 V 波形」）
+
+實機 #2（t1 1.65 ms Ramp down）：輔 0.1 s/div、觸發點第 9 格——VIN 1.65 ms 的下降在畫面上只是一條直線（slew 有算到 −1.98 V/ms，但看不到）；
+觸發（RSTn ↓，PLP 撐住 138 ms）之後只剩 1 格（100 ms），VBUS 從 PLP 撐住的約 2.9 V 才剛開始放電就沒了。
+- **輔時基觸發後也要包住 VBUS 放電**：`ramp_timebase(t1, down, …, hold, dis)`——觸發前 1.3 ×（t1 ＋ PLP 撐住 hold）、觸發後 1.3 × VBUS 放電時間 dis，
+  T/div 取 1-2-5、觸發點放 0.5 格刻度（至少第 1 格，看得到 VIN 穩態）；使用者時基前後都夠就照用。
+  實機那組（hold 138 ms、dis 先猜 2 s）→ 0.5 s/div、觸發點第 1 格。主觸發後等輔的時間改成「輔觸發後的長度 ＋ 1 s」。
+- **學 VBUS 放電時間**（`_vbus_learn`，同 PLP hold 的學法）：RSTn ↓ 後 VBUS ≤ 0.1 V 的時間 → 下一個 Ramp down 照用；
+  畫面結束還在降 → 用後半段估指數放電、算到 0.1 V 的時間拉長（最多 20 s）；停在某個電壓不再降（主機開著 PERST#／CLKREQ# 反灌，同 0.038「VBUS 殘留 1 V」）
+  → log 寫停在幾 V、不再拉長。
+- **VIN ramp 放大圖** `<序號>_VIN_ramp放大.png`（PC 用輔存下來的資料畫，Ramp up／down 都有）：左 = VIN 10 %–90 % 放大，標 10 %／90 % 準位與交越時間、標題寫 slew 與 10–90 % 時間；
+  右（只有 Ramp down）= VIN 0 V → RSTn ↓ → VBUS 放電整段，標 PLP 撐住時間、VBUS 到 0.1 V 的時間。
+- **報告**：Test ID 3 波形表 Power On／Power Off 每格下面加放大圖；Test Result 表多一列「RSTn ↓ → VBUS ≤ 0.1 V (ms)」（沒到 0 V 寫「未到 0 V（x V）」）；
+  每個 case 段落多放大圖。合併圖（主＋輔同一張）Test ID 3 的時間軸照這個 case 的時基（以前整輪固定第一個 case 的，Ramp down 放長的時基會被切掉）。
+- 測試：`tests/test_ramp_down_vbus.py`。
+
 ## 0.065 Test ID 10 報告修正（PJ2 M.2）：Rail 時序整理空白、VIN 對 ARB 全 N/A、PHYIO 被雜訊判未到（2026-12-08 使用者：「Test ID 10 · 25 °C report 有些不合理」）
 
 實機 `960GB_20261208_083355_連續`（PJ2 M.2、10 個準位）：
