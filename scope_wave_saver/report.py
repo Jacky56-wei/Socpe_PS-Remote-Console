@@ -617,6 +617,56 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
     return _result_html(groups, e, img_src, tname, vin, ch_tbl, wave=wave)
 
 
+_RANK = {"FAIL": 4, "ERROR": 4, "N/A": 3, "記錄": 2, "PASS": 1}
+
+
+def _nv_txt(r, col):
+    """一次擷取的認碟結果：OK → Gen5 x4；掉盤 → 掉碟；其他 → NVMe 判定原文"""
+    j = col(r, "NVMe 判定")
+    if j == "OK":
+        sp, wd = col(r, "NVMe 速度"), col(r, "NVMe 寬度")
+        if sp and wd:
+            return f"{sp if str(sp).startswith('Gen') else 'Gen' + str(sp)} x{str(wd).lstrip('x')}"
+        return col(r, "NVMe Link") or "OK"
+    return {"掉盤": "掉碟"}.get(j, j)
+
+
+def case_summary(t_head, t_rows, s_rows, col):
+    """12-08 使用者「HTML 一頁式總結 test case result 能否簡化」→「全部 case 一張表」：
+    每個 case 一列（循環多次 → 合成一列：結果取最差、認碟列出每次）。→ write_summary 的 summary_cases；沒有 case → None"""
+    if not t_rows:
+        return None
+    th = {h: i for i, h in enumerate(t_head)}
+
+    def tc(r, k):
+        i = th.get(k)
+        return r[i] if i is not None and i < len(r) else ""
+    by_seq = {col(r, "序號"): r for r in s_rows}
+    groups, order = {}, []
+    for r in t_rows:
+        key = (tc(r, "Case"), tc(r, "條件"))
+        if key not in groups:
+            groups[key] = []
+            order.append(key)
+        groups[key].append(r)
+    rows = []
+    for key in order:
+        its = groups[key]
+        vs = [tc(r, "PC recognition") or "N/A" for r in its]
+        v = max(vs, key=lambda x: _RANK.get(x, 3))
+        nv = []
+        for r in its:
+            s = by_seq.get(tc(r, "序號"))
+            if s is not None:
+                nv.append(_nv_txt(s, col) or "—")
+            else:
+                nv.append("未執行" if tc(r, "觸發") == "未執行" else (tc(r, "Notes")[:20] or "—"))
+        # 12-08 使用者「認碟結果也要都有」→ 循環多次每一次都列出來（第 1 次…第 N 次），不合併成 ×N
+        nvt = nv[0] if len(nv) == 1 else "、".join(f"第 {i} 次 {x}" for i, x in enumerate(nv, 1))
+        rows.append([key[0], key[1], v, nvt])
+    return {"head": ["Case", "條件", "結果", "認碟"], "rows": rows, "verdict_col": 2, "title": "Test case 結果"}
+
+
 def build(run_dir, out=None, log=None):
     """run 資料夾 → 報告.html（回傳路徑）。版面用 All in Test 共用的 u2core.htmlreport.write_summary（原樣呼叫，不改格式）。
     每一次擷取（ARB case）一段：實圖、ARB 波形、各通道波形（12-02 使用者後來要求放進來）。"""
@@ -738,9 +788,14 @@ def build(run_dir, out=None, log=None):
         pseq = ""
         if log:
             log(f"⚠ Power Sequence 總表失敗：{type(e).__name__}: {e}")
-    HR.write_summary(out, title, page="Dual Scope ＋ N6705", subtitle=arb.get("name") or "只擷取", verdict=verdict,
-                     cards=cards, sections=sections, tables=tables, notes=[r_note] if r_note else [],
-                     header=_header(info, caps, end), embed=True, cases=cases, key_points=kp, extra_html=pseq)
+    kw = dict(page="Dual Scope ＋ N6705", subtitle=arb.get("name") or "只擷取", verdict=verdict,
+              cards=cards, sections=sections, tables=tables, notes=[r_note] if r_note else [],
+              header=_header(info, caps, end), embed=True, cases=cases, key_points=kp, extra_html=pseq)
+    sc = case_summary(t_head, t_rows, s_rows, col)
+    try:                                              # 12-08：一頁式總結改成「全部 case 一張表」（All in Test 0.313 起支援）
+        HR.write_summary(out, title, summary_cases=sc, **kw)
+    except TypeError:                                 # 舊版 All in Test 沒有 summary_cases → 照舊關鍵量測
+        HR.write_summary(out, title, **kw)
     if log:
         log(f"📄 HTML 報告 → {out}")
     return out

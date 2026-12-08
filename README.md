@@ -9,6 +9,14 @@
 
 ## 更新紀錄
 
+## 0.083 HTML 一頁式總結：全部 case 一張表（2026-12-08 使用者：「HTML 一頁式總結 test case result 能否簡化」→ 選「全部 case 一張表」「兩個都改」）
+
+- 一頁式摘要的「關鍵量測」（自動認碟／PC recognition／觸發／Rail 時序 4 列）換成 **Test case 結果** 表：Case／條件／結果／認碟，每個 case 一列。
+  - 循環多次 → 合成一列：結果取最差（FAIL > N/A > 記錄 > PASS）；認碟每一次都列出（使用者：「認碟結果也要都有」）：「第 1 次 Gen5 x4、第 2 次 掉碟、第 3 次 Gen5 x4」；Test ID 11 沒跑的 case 寫「未執行」。
+  - `report.case_summary` → All in Test `htmlreport.write_summary(summary_cases=)`（All in Test §0.313）；All in Test 還沒更新時自動退回原本的關鍵量測。
+  - 觸發次數、Rail 時序仍在完整附錄（數字卡、Rail 時序整理表）。
+- 測試：`tests/test_summary_case_table.py`。
+
 ## 0.082 Test ID 排程：每個 Test ID 的預估完成時間（2026-12-08 使用者：「每個 test id 要有預估完成時間」）
 
 - 排程下面改成一行一個 Test ID：`1. Test ID 10 ×3　10 case → 30 次，約 40 分，預計 19:30 完成`；第一行是總數與「全部預計 hh:mm 完成」（跨日顯示「明天 01:20」）。
