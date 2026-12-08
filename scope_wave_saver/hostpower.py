@@ -20,6 +20,8 @@ DROP_S = 5.0          # 不等 pclink 偵測斷線（實機要 1 分多鐘）：
 BOOT_S = 240.0        # 開機到 agent 重新連上最多多久
 RETRY_AFTER_S = 120.0 # 12-08 實機：主機偶爾開機後一直沒回來（平常 50 s；沒接螢幕看不到卡在哪）→ 120 s 還沒回來就 PS_ON 再重開一次
 RETRIES = 1           # 再重開幾次
+# 12-08 實機（Test ID 10 ×3，107.5 % 起）：PS_ON 再重開一次主機還是沒回來，後面每個 case 都一樣 →
+# 使用者：「重試時 DUT 先斷電」→ PS_ON 再重開那次先把 DUT VIN 關掉（retry_off），確認主機本身能開機
 SETTLE_S = 5.0        # 連上之後再等一下（Windows 列舉裝置）
 POLL_S = 1.0
 
@@ -52,11 +54,12 @@ def open_relay(S):
 
 def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, boot_s=BOOT_S, settle_s=SETTLE_S,
           poll_s=POLL_S, sleep=time.sleep, now=time.monotonic, during_off=None, note=None,
-          retry_after_s=RETRY_AFTER_S, retries=RETRIES):
+          retry_after_s=RETRY_AFTER_S, retries=RETRIES, retry_off=None):
     """用繼電器重開測試主機一次。state() → "ok"／"lost"／"off"（u2core.pclink.linux_state）。
     during_off()：主機斷電期間要做的事（12-04：DUT VIN 也斷電再上電，SSD 才會真的 POR）；做完才拉低開機。
     note()：自動連線現在的狀況（pclink.autolink_note）；12-08 實機主機開機後 4 分鐘都沒連回、重開程式馬上連上 →
     等開機時每 60 s 記一次，逾時說明也帶上，下次才看得出卡在哪。
+    retry_off()：開機 retry_after_s 還沒回來、PS_ON 再重開那次，主機斷電期間要做的事（12-08：DUT VIN 先斷電）。
     → (成功, 說明)。任何情況下結束前都會把 PS_ON# 拉回開機。"""
     def stopped():
         return stop_evt is not None and stop_evt.is_set()
@@ -104,9 +107,16 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
                 n_retry += 1
                 w = why()
                 log(f"⏻ 開機 {now() - t_on:.0f} s 還沒連回（平常約 50 s）" + (f"（自動連線：{w}）" if w else "")
-                    + f" → PS_ON 再重開一次（第 {n_retry} 次）")
+                    + f" → PS_ON 再重開一次（第 {n_retry} 次" + ("，DUT 先斷電" if retry_off is not None else "") + "）")
                 relay.host(False)
                 t_off = now()
+                if retry_off is not None:
+                    try:
+                        msg = retry_off()
+                        if msg:
+                            log(msg)
+                    except Exception as e:  # noqa: BLE001
+                        log(f"⚠ 重開前 DUT 斷電失敗：{type(e).__name__}: {e}")
                 while now() - t_off < off_s:
                     if stopped():
                         return False, "使用者停止"
@@ -125,12 +135,15 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
             elif seen_lost:
                 sleep(settle_s)
                 return True, (f"測試主機重開完成：開機 {now() - t_on:.0f} s 後重新連上"
-                              + (f"（第一次開機沒回來，PS_ON 再重開 {n_retry} 次）" if n_retry else ""))
+                              + (f"（第一次開機沒回來，PS_ON 再重開 {n_retry} 次"
+                                 + ("、DUT 斷電" if retry_off is not None else "") + "）" if n_retry else ""))
         if not seen_lost:
             return False, (f"PS_ON 放開／拉低後 {boot_s + (t_on - t0):.0f} s 測試主機連線一直沒斷 → "
                            "繼電器可能沒接到 PS_ON#，或接法（NC／NO）設反")
         w = why()
-        return False, (f"測試主機重開後 {boot_s:g} s 內沒連回來" + (f"（PS_ON 再重開 {n_retry} 次也一樣）" if n_retry else "")
+        return False, (f"測試主機重開後 {boot_s:g} s 內沒連回來"
+                       + (f"（PS_ON 再重開 {n_retry} 次" + ("、DUT 斷電" if retry_off is not None else "") + "也一樣）"
+                          if n_retry else "")
                        + " → 需人工處理" + (f"（自動連線：{w}）" if w else ""))
     except Exception as e:  # noqa: BLE001
         return False, f"測試主機重開失敗：{type(e).__name__}: {e}"

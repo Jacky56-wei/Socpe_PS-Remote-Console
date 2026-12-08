@@ -985,6 +985,9 @@ class Capture:
             return "N/A", "沒有啟用自動認碟（NVMe rescan）"
         r = nv.get("result")
         if r == NV.OK:
+            if (nv.get("gate") or {}).get("dut_off_retry"):         # 12-08：第一次開機卡住 → DUT 斷電開機正常 → 回 VIN 再開機認到
+                return "PASS", ("主機關著時 DUT 在這個 case 的 VIN 上電（示波器擷取）→ 第一次開主機沒回來；"
+                                "DUT 斷電主機開得起來 → DUT 回到這個 case 的 VIN 再開機後認到")
             if (nv.get("gate") or {}).get("host_off"):              # 12-07：主機關著 DUT 上電 → 開主機認到
                 return "PASS", "主機關著時 DUT 在這個 case 的 VIN 上電（示波器擷取）→ 開主機後認到（M.2 槽不支援熱插拔）"
             if (nv.get("gate") or {}).get("after_reboot"):          # 12-07：重開主機（DUT 一起上電）後才認到
@@ -1216,7 +1219,7 @@ class Capture:
 
         def run():
             try:
-                box["r"] = fn(self.log, self.stop_evt, during_off=during_off)
+                box["r"] = self._call_reboot(fn, during_off, box)
             except Exception as e:  # noqa: BLE001
                 box["r"] = (False, f"測試主機重開失敗：{type(e).__name__}: {e}")
             ev_off.set()
@@ -1233,6 +1236,54 @@ class Capture:
         self._arb_end.clear()                                     # 主機關著 → 一定先把 DUT 放電到 0 V
         self.log(f"⏻ 第 {seq} 次：PS_ON 放開（主機關著）→ DUT 放電到 0 V → ARB 上電＋示波器觸發 → 開主機認碟")
         return True
+
+    def _dut_zero_fn(self, box):
+        """12-08 使用者：「重試時 DUT 先斷電」→ 開機 120 s 沒回來、PS_ON 再重開那次：主機斷電期間 DUT VIN 放電到 0 V、
+        停在 0 V，只開主機，確認主機本身能開機（_arb_end 不動：之後還要回到這個 case 的 VIN）。box["dut_off"] = True"""
+        from . import n6705 as N
+        chans = [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
+        if self.psu is None or not chans:
+            return None
+        hold = float((self.cfg.get("arb") or {}).get("off_s", OFF_S_DEF))
+
+        def run():
+            box["dut_off"] = True
+            out = []
+            for ch in chans:
+                try:
+                    v, _t = self.psu.call(lambda d, ch=ch: N.discharge(d, ch, 0.1, hold_s=hold, max_s=hold + 6.0,
+                                                                       stop_evt=self.stop_evt))
+                    out.append(f"CH{ch} 放電到 {'—' if v is None else f'{v:.3f}'} V、停在 0 V")
+                except Exception as e:  # noqa: BLE001
+                    out.append(f"CH{ch} 放電失敗：{e}")
+            return "⏬ 重開前 DUT VIN 先斷電：" + "；".join(out) + " → 只開主機，確認主機本身能開機"
+        return run
+
+    def _call_reboot(self, fn, during_off, box):
+        """reboot(during_off, retry_off)；舊的 reboot 函式不收 retry_off → 照舊"""
+        ro = self._dut_zero_fn(box)
+        if ro is None:
+            return fn(self.log, self.stop_evt, during_off=during_off)
+        try:
+            return fn(self.log, self.stop_evt, during_off=during_off, retry_off=ro)
+        except TypeError:
+            return fn(self.log, self.stop_evt, during_off=during_off)
+
+    def _dut_back_boot(self, seq, prog=None):
+        """主機是在 DUT 斷電時才開起來（_dut_zero_fn）→ 主機本身正常，但這個 case 還沒認碟：
+        PS_ON 放開 → DUT 回到這個 case 的 VIN（_dut_cycle_fn）→ 開主機。→ (成功, 說明, 這次又要 DUT 斷電才開得起來)"""
+        fn = (self.cfg.get("nvme") or {}).get("reboot")
+        if prog:
+            prog("nvme", msg="DUT 斷電主機開得起來 → DUT 回到這個 case 的 VIN 再開一次主機")
+        self.log(f"⏻ 第 {seq} 次：DUT 斷電時主機開得起來（主機本身正常）→ DUT 回到這個 case 的 VIN、再開一次主機認碟")
+        box = {}
+        dut = self._dut_cycle_fn()
+        try:
+            ok, msg = self._call_reboot(fn, dut, box) if dut is not None else fn(self.log, self.stop_evt)
+        except Exception as e:  # noqa: BLE001
+            ok, msg = False, f"測試主機重開失敗：{type(e).__name__}: {e}"
+        self.log(("✓ " if ok else "✗ ") + msg)
+        return ok, msg, bool(box.get("dut_off"))
 
     def _host_on_release(self):
         """擷取做完（或中止）→ 讓 PS_ON 拉低開機；回傳等開機的 dict（沒有 → None）"""
@@ -1531,16 +1582,33 @@ class Capture:
             ho["th"].join(400.0)
             ok, msg = ho["box"].get("r") or (False, "測試主機開機逾時")
             self.log(("✓ " if ok else "✗ ") + msg)
-            if ok and self._nv is not None and not self.stop_evt.is_set():
+            hang = None
+            if ok and ho["box"].get("dut_off") and not self.stop_evt.is_set():
+                # 12-08：DUT 上電時主機開不起來、DUT 斷電才開得起來 → DUT 回到這個 case 的 VIN 再開一次確認
+                ok, msg, again = self._dut_back_boot(seq, prog)
+                if ok and again:
+                    hang = ("DUT 在這個 case 的 VIN 上電時測試主機開不了機（兩次都卡住），DUT 斷電主機就開得起來"
+                            " → 判 FAIL（主機已在 DUT 斷電狀態開好，下一個 case 照常跑）")
+                    self.log(f"✗ 第 {seq} 次：{hang}")
+            if hang is not None:
+                res = None
+            elif ok and self._nv is not None and not self.stop_evt.is_set():
                 self._nv.kick(seq, "主機關著上電後開機", 1.0)
                 res = self._nv.wait(seq)
             else:
                 res = None
-            if res is None:
+            if hang is not None:
+                res = {"result": NV.DROP, "found": 0, "link": "", "drives": [], "attempts": 0, "seq": seq,
+                       "phase": "主機關著上電", "detail": hang}
+            elif res is None:
                 res = {"result": NV.ERR, "found": 0, "link": "", "drives": [], "attempts": 0, "seq": seq,
                        "phase": "主機關著上電", "detail": msg if not ok else "認碟沒有結果"}
             res = dict(res)
             res["gate"] = {"host_off": True}
+            if ho["box"].get("dut_off"):
+                res["gate"]["dut_off_retry"] = True
+            if hang is not None:
+                ok = False                                         # 不再進 _nvme_gate（不再重開）
             seen = res.get("result") == NV.OK or (res.get("found") and res.get("result") in (
                 NV.DOWN_SPEED, NV.DOWN_WIDTH, NV.DOWN_BOTH, NV.SMART_WARN))
             if not seen and ok:
