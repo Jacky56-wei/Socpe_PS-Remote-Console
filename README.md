@@ -9,6 +9,15 @@
 
 ## 更新紀錄
 
+## 0.076 波形總表：每個 case 跑多次 → 每次擷取並排（2026-12-08 使用者：「每個 loop 測 3 次，report 是用疊圖嗎？還是各別抓？」「3 張並排：波形總表每格放 3 張小圖」）
+
+- 以前每格只放第 1 次有抓到的那張，其他次只在後面各次段落。
+- 現在任一格有 2 次以上：
+  - Test ID 10／11 等（`_wave_grid`）：改一列一個 case（整列寬），第 1、2、3… 次並排；
+  - Test ID 3（`_ramp_wave_grid`）：每個 t1 兩列（Power On／Power Off），每次擷取並排，VIN ramp 放大圖跟在各自下面。
+  只有一次 → 版面跟以前一樣。圖說寫序號與認碟結果。
+- 測試：`tests/test_wave_grid_tries.py`；`test_report_power_seq`、`test_tid10_report` 更新預期。
+
 ## 0.074 輔時基中途沒還原 → 下次開始擷取先改回（2026-12-08 使用者：「6104 波形怪」「VIN／VBUS」）
 
 - 實機：Test ID 3 補跑到一半停止、程式重開（關程式時 VISA 卡住直接結束，`_restore_timebase` 沒跑到），輔 6104B 停在 Ramp 用的 1 s/div、Delay −1 s；

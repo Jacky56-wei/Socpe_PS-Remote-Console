@@ -86,7 +86,7 @@ class Tid10Test(unittest.TestCase):
         self.assertNotIn("設計範圍</td>", html)
         self.assertEqual(sum("設計值對照（參考，不判）" in x for x in logs), 4, "\n".join(logs[-8:]))
         self.assertIn("VIN = 2.97 V（90 %）", html)
-        self.assertIn("Test Result Waveform（主＋輔同一張）", html)
+        self.assertIn("Test Result Waveform（", html)          # 一次一張或 12-08 多次並排
 
 
 if __name__ == "__main__":
