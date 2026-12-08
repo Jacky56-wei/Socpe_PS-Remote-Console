@@ -15,7 +15,9 @@
   重開後讀回當成使用者設定，Test ID 10 輔畫面 10 s 寬，VIN／VBUS 上電看起來是平線。
 - Ramp 第一次改輔時基前，把使用者原本的時基寫到 `%APPDATA%\scope_wave_saver\slave_timebase_restore.json`；正常還原後刪掉。
   開始擷取時這個檔還在 = 上次沒還原 → 先把輔時基改回去、log 註明。
-- 測試：`tests/test_slave_tb_pending.py`。
+- 12-08 使用者：「我有調到 6104 水平，跑 margin 要調回來正確」→ **Test ID 10 開始前輔 6104B 時基一律設成標準 0.05 s/div、Delay 0.2 s**
+  （`SLAVE_TB_STD`；觸發點第 9 格：前面 450 ms 看上電前、後面 50 ms 量穩態），手動調過也會改回，log 寫原本的值。其他 Test ID 照舊用示波器目前設定。
+- 測試：`tests/test_slave_tb_pending.py`（含 `StdTimebase`）。
 
 ## 0.073 VBUS「放電到 0 V」門檻 0.1 → 0.2 V（2026-12-08 使用者：「VBUS 現在是 100 mV」）
 

@@ -78,5 +78,35 @@ class Pending(unittest.TestCase):
         self.assertEqual(ss.sent, [])
 
 
+class StdTimebase(unittest.TestCase):
+    """12-08 使用者：「我有調到 6104 水平，跑 margin 要調回來正確」"""
+    def _cap(self, ss, tpl):
+        cap = C.Capture.__new__(C.Capture)
+        cap.links = {"slave": ss, "master": _L(0.01, 0.0, "8208HD")}
+        cap.cfg = {"arb": {"chans": [{"tpl": tpl, "p": {}, "ch": 1}]}}
+        cap._arb_on = lambda: True
+        cap.logs = []
+        cap.log = cap.logs.append
+        return cap
+
+    def test_margin_resets(self):
+        ss = _L(1.0, -1.0)
+        cap = self._cap(ss, "SV10")
+        cap._std_slave_timebase()
+        self.assertEqual((ss.td, ss.dl), (0.05, 0.2))
+        self.assertTrue(any("原本 1 s/div" in x for x in cap.logs))
+
+    def test_margin_already_std(self):
+        ss = _L(0.05, 0.2)
+        self._cap(ss, "SV10")._std_slave_timebase()
+        self.assertEqual(ss.sent, [])
+
+    def test_other_tid_untouched(self):
+        for tpl in ("SV3", "SV11", "SV12"):
+            ss = _L(1.0, -1.0)
+            self._cap(ss, tpl)._std_slave_timebase()
+            self.assertEqual(ss.sent, [], tpl)
+
+
 if __name__ == "__main__":
     unittest.main()

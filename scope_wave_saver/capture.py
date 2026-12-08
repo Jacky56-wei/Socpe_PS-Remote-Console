@@ -167,6 +167,7 @@ PLP_HOLD_GUESS_S = 0.5   # Ramp down：VIN 掉到 0 之後 DUT PLP 撐住 RSTn �
 VBUS_DIS_GUESS_S = 2.0   # Ramp down：RSTn ↓ 之後 VBUS 放電到 0 V 的時間（第一次猜；之後由波形量到的值更新）
 VBUS_DIS_MAX_S = 20.0    # 上限（輔時基不會開到超過約 30 s 的畫面）
 VBUS_ZERO_V = 0.2        # VBUS ≤ 這個電壓算「放電到 0 V」（12-08 使用者：主機板漏電改善後 VBUS 殘留約 100 mV → 門檻 0.1 → 0.2 V）
+SLAVE_TB_STD = {"SV10": (0.05, 0.2)}   # 12-08：Test ID 10 輔 6104B 標準時基（s/div, Delay s）
 PRE_STEADY_DIV = 0.8     # Ramp down：VIN 開始掉之前至少留 0.8 格穩態（P Mean 量 VIN 下電前電壓、slew 抓起點電壓）
 
 
@@ -316,6 +317,7 @@ class Capture:
     def _run(self):
         c = self.cfg
         self._restore_pending_timebase()
+        self._std_slave_timebase()
         n_tot = int(c.get("count") or 0)
         stamp = _dt.datetime.now().strftime("%Y%m%d_%H%M%S")
         self.run_dir = os.path.join(c["base"], "_".join(x for x in (c.get("prefix", ""), stamp) if x)
@@ -1134,6 +1136,30 @@ class Capture:
             _tb_pending_clear()
         except Exception:  # noqa: BLE001
             pass
+
+    def _std_slave_timebase(self):
+        """12-08 使用者：「我有調到 6104 水平，跑 margin 要調回來正確」→ Test ID 10 開始前輔 6104B 時基一律設成標準值
+        （SLAVE_TB_STD：0.05 s/div、Delay 0.2 s = 觸發點第 9 格，前面 450 ms 看上電前、後面 50 ms 量穩態）；不一樣才送、log 註明原本的"""
+        try:
+            tpl = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl")
+        except Exception:  # noqa: BLE001
+            tpl = None
+        std = SLAVE_TB_STD.get(tpl) if self._arb_on() else None
+        if not std:
+            return
+        try:
+            ss = self.links["slave"]
+            td0, dl0 = _tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?"))
+            if td0 and abs(td0 - std[0]) <= 1e-9 * std[0] and abs((dl0 or 0.0) - std[1]) <= 1e-6:
+                return
+            ss.w(f"TIME_DIV {std[0]:g}")
+            ss.w(f"TRIG_DELAY {std[1]:g}")
+            self.log(f"Test ID {tpl[2:]}：輔 {ss.model} 時基設成標準 {std[0]:g} s/div、Delay {std[1]:g} s"
+                     f"（原本 {td0:g} s/div、Delay {dl0 or 0:g} s）")
+        except Disconnected:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 輔時基設定失敗：{type(e).__name__}: {e}")
 
     def _restore_pending_timebase(self):
         """12-08 實機：Test ID 3 跑到一半停止、程式被關（VISA 卡住直接結束），輔 6104B 停在 Ramp 用的 1 s/div、Delay −1 s；
