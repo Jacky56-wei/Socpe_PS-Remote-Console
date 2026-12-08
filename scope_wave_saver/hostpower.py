@@ -49,9 +49,11 @@ def open_relay(S):
 
 
 def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, boot_s=BOOT_S, settle_s=SETTLE_S,
-          poll_s=POLL_S, sleep=time.sleep, now=time.monotonic, during_off=None):
+          poll_s=POLL_S, sleep=time.sleep, now=time.monotonic, during_off=None, note=None):
     """用繼電器重開測試主機一次。state() → "ok"／"lost"／"off"（u2core.pclink.linux_state）。
     during_off()：主機斷電期間要做的事（12-04：DUT VIN 也斷電再上電，SSD 才會真的 POR）；做完才拉低開機。
+    note()：自動連線現在的狀況（pclink.autolink_note）；12-08 實機主機開機後 4 分鐘都沒連回、重開程式馬上連上 →
+    等開機時每 60 s 記一次，逾時說明也帶上，下次才看得出卡在哪。
     → (成功, 說明)。任何情況下結束前都會把 PS_ON# 拉回開機。"""
     def stopped():
         return stop_evt is not None and stop_evt.is_set()
@@ -81,10 +83,21 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
         # 12-04 實機：PS_ON 放開 40 s 內 pclink 還是 "ok"（斷線偵測要 1 分多鐘）→ 開機後一定要先看到「斷線」，
         # 再看到「連上」才算回來；不然會把舊連線當成已經開機完成。
         seen_lost = gone
+        t_note = t_on
+
+        def why():
+            try:
+                return str(note() or "").strip() if note is not None else ""
+            except Exception:  # noqa: BLE001
+                return ""
         while now() - t_on < boot_s:
             if stopped():
                 return False, "使用者停止"
             sleep(poll_s)
+            if note is not None and now() - t_note >= 60.0:
+                t_note = now()
+                w = why()
+                log(f"… 開機 {t_note - t_on:.0f} s 還沒連回" + (f"（自動連線：{w}）" if w else "（自動連線沒有新訊息）"))
             st = state()
             if st != "ok":
                 seen_lost = True
@@ -94,7 +107,8 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
         if not seen_lost:
             return False, (f"PS_ON 放開／拉低後 {boot_s + (t_on - t0):.0f} s 測試主機連線一直沒斷 → "
                            "繼電器可能沒接到 PS_ON#，或接法（NC／NO）設反")
-        return False, f"測試主機重開後 {boot_s:g} s 內沒連回來 → 需人工處理"
+        w = why()
+        return False, f"測試主機重開後 {boot_s:g} s 內沒連回來 → 需人工處理" + (f"（自動連線：{w}）" if w else "")
     except Exception as e:  # noqa: BLE001
         return False, f"測試主機重開失敗：{type(e).__name__}: {e}"
     finally:

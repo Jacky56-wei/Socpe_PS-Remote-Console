@@ -2356,7 +2356,8 @@ class WaveSaverUI(tk.Tk):
             return None
         from . import hostpower as HP
         return lambda log, stop_evt, during_off=None: HP.reboot(L.S, L.linux_state, log=log, stop_evt=stop_evt,
-                                                                during_off=during_off)
+                                                                during_off=during_off,
+                                                                note=lambda: getattr(L, "autolink_note", "") or getattr(L, "err", ""))
 
     def _host_reboot_now(self):
         """⏻ 重開主機…：確認後背景重開，回來自動 rescan"""
