@@ -129,7 +129,7 @@ class CustomCaptureTest(unittest.TestCase):
         rep = os.path.join(cap.run_dir, "報告.html")
         self.assertTrue(os.path.isfile(rep), logs[-5:])
         doc = open(rep, encoding="utf-8").read()
-        for want in ("data-allintest-layout", "報告表頭", "陪測儀器", "中控電腦", "Rail 時序整理", "自動認碟", "N6705"):
+        for want in ("data-allintest-layout", "報告表頭", "陪測儀器", "中控電腦", "Rail 時序整理", "認碟", "N6705"):   # 12-08：摘要改 Test case 結果表（認碟欄）
             self.assertIn(want, doc)
         # 每次擷取（ARB case）一段：實圖＋這個 case 的 ARB 波形＋各通道波形（12-02 使用者後來要求放進來）
         self.assertEqual(doc.count("<details class='case'"), 2)
