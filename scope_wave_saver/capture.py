@@ -24,7 +24,7 @@
   7b. 上電後自動 NVMe rescan（選用，nvmecheck.py 背景執行）→ 判定寫入 summary.csv、info.json、nvme_check.log
   8. summary.csv 加一列（序號、時間、上電 / 下電、觸發方式、輔有沒有觸發、ARB、NVMe 認碟判定）
   9. 全部結束 → 報告.html（report.py：測試資訊、儀器型號、中控電腦、結果總覽、Test ID 結果、Rail 時序整理、每次上下實圖）
-資料夾：<存到>\\<前綴>_<日期時間>_連續\\0001_210012\\0001_畫面_上下.png …、summary.csv 在 _連續 資料夾。
+資料夾：<存到>\\<前綴>_<日期時間>_連續\\0001_Case01\\0001_畫面_上下.png …、summary.csv 在 _連續 資料夾。
 """
 from __future__ import annotations
 
@@ -677,9 +677,28 @@ class Capture:
             ns = T.n_sweep(x["tpl"], x["p"])
             sel = [int(i) for i in (self.cfg["arb"].get("cases") or []) if 0 <= int(i) < ns]
             n = len(sel) or ns
-            return {"case_idx": idx, "case_txt": txt or de.get("sweep", ""), "round": (seq - 1) // n + 1 if n else 1}
+            return {"case_idx": idx, "case_txt": txt or de.get("sweep", ""), "round": (seq - 1) // n + 1 if n else 1,
+                    "case_no": de.get("case") or idx + 1, "n_case": n}
         except Exception:  # noqa: BLE001
             return {}
+
+    def _seq_folder(self, seq):
+        """每次擷取的資料夾名稱。12-09 使用者：「輸出結果資料夾可以有 test case 編號嗎 不要用時間」
+        → 0001_Case01；循環多輪 → 0011_Case01_第2輪；沒有 ARB case（只擷取）→ 0001_擷取。
+        序號照舊放最前面（排序、報告用 0001_* 找資料夾、檔名前綴 0001_ 都不變）"""
+        co = self._case_of(seq)
+        name = f"{seq:04d}"
+        if not co.get("case_no"):
+            return name + "_擷取"
+        if co.get("case_no"):
+            try:
+                name += f"_Case{int(co['case_no']):02d}"
+            except (TypeError, ValueError):
+                name += f"_Case{co['case_no']}"
+            n, tot = int(co.get("n_case") or 0), int(self.cfg.get("count") or 0)
+            if n and tot > n:
+                name += f"_第{co.get('round', 1)}輪"
+        return name
 
     def _arb_prepare(self, seq):
         """arm 示波器之前：這次 ARB 從 0 V 開始、輸出可能還在高電壓 → 先下電（12-04 實機：下電放在 arm 之後，
@@ -1908,7 +1927,7 @@ class Capture:
         wait_idle(ms)
         if s_ok:
             wait_idle(ss)
-        folder = os.path.join(self.run_dir, f"{seq:04d}_{t_trig:%H%M%S}")
+        folder = os.path.join(self.run_dir, self._seq_folder(seq))
         os.makedirs(folder, exist_ok=True)
         pre = f"{seq:04d}_"
         files, waves, raws, pngs, idn = [], {}, {}, {}, {}
