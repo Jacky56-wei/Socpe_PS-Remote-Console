@@ -79,6 +79,9 @@ def fixed_rows(model, nch=None):
 
 
 GATE_MARGIN_DIV = 0.3     # 觸發點往穩定段多讓 0.3 格（避開觸發附近的轉態）
+GATE_MIN_DIV = 0.5        # 穩態段至少 0.5 格才用 Gate
+GATE_MARGIN_MIN_DIV = 0.1 # 不夠 0.5 格 → 讓開距離縮到 0.1 格
+GATE_LAST_DIV = 0.3       # 還是不到 0.3 格 → 不設 Gate（整個畫面）
 GATE_SPAN_DIV = 2.0       # 穩態段只取 2 格（12-07 實機：輔 6104B 觸發後 +250 ms BUSPG／IBUS 又掉下來，取到右緣會被拉低）
 
 
@@ -91,7 +94,7 @@ def mean_gate(tdiv, delay, slope="POS"):
     """2026-12-07 使用者：「每個 case 抓的波形 P 都有問題，非 ARB 電壓」
     （VIN 90 % = 2.97 V 的 case，整個畫面平均含上電前 0 V → Mean 2.19 V）→ Mean 只算穩定段：
     使用者：「Mean 是穩態後的值」→ 上電（觸發 ↑）= 觸發點後 0.3 格起取 2 格；下電（觸發 ↓）= 觸發點前 0.3 格往前 2 格。
-    → (示波器 Gate 起, 止（格）, PC 用的 (t0, t1) 秒，相對觸發)；觸發點太靠邊（剩不到 1 格）→ None（整個畫面）"""
+    → (示波器 Gate 起, 止（格）, PC 用的 (t0, t1) 秒，相對觸發)；觸發點太靠邊（剩不到 0.3 格）→ None（整個畫面）"""
     try:
         tdiv, delay = float(tdiv), float(delay)
     except (TypeError, ValueError):
@@ -104,8 +107,15 @@ def mean_gate(tdiv, delay, slope="POS"):
     else:
         g0, g1 = td + GATE_MARGIN_DIV, td + GATE_MARGIN_DIV + GATE_SPAN_DIV
     g0, g1 = max(0.0, g0), min(10.0, g1)
-    if g1 - g0 < 1.0:
-        return None
+    if g1 - g0 < GATE_MIN_DIV:
+        # 12-08 實機（Test ID 10 輔 0.05 s/div、觸發點第 9 格）：觸發後只剩 0.7 格就放棄 Gate → 整個畫面平均，
+        # VIN 3.3 V 平均成 0.45 V，「VIN 對 ARB」全部 FAIL。→ 剩 ≥ 0.5 格照用；不夠就把讓開的距離縮到 0.1 格再試
+        if str(slope or "POS").upper().startswith("NEG"):
+            g0, g1 = max(0.0, td - GATE_MARGIN_MIN_DIV - GATE_SPAN_DIV), td - GATE_MARGIN_MIN_DIV
+        else:
+            g0, g1 = td + GATE_MARGIN_MIN_DIV, min(10.0, td + GATE_MARGIN_MIN_DIV + GATE_SPAN_DIV)
+        if g1 - g0 < GATE_LAST_DIV:
+            return None
     return round(g0, 3), round(g1, 3), ((g0 - td) * tdiv, (g1 - td) * tdiv)
 
 
