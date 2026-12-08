@@ -60,6 +60,9 @@ def _num(s):
 
 
 LOW_FRAC = 0.1          # ARB 準位 ≤ 最高電壓 10 % 算「0 V／DUT 沒電」
+# 12-08 使用者：「180 秒沒認到碟就 fail」「不用一直累加秒數去一定要認到碟，不然有些 case 時間花太久」
+# → 主機關著上電的 case：PS_ON 拉低開機起 180 s 內沒認到 → FAIL，不再 PS_ON 重試、不再重開主機確認（cfg nvme.fail_s 可改）
+HOSTOFF_FAIL_S = 180.0
 OFF_S_DEF = 5.0         # ramp up 前先下電：降到 0 V 後至少停這麼久（DUT 完全斷電）。12-07 使用者：「PLP 有放電時間，
                         # 每次 PC on/off 時間要大於 3~5 秒」→ 1 s 改 5 s
 
@@ -670,7 +673,11 @@ class Capture:
                 return {}
             de = T.describe(x["tpl"], x["p"], idx)
             txt = " ".join(str(v) for v in (f"Case {de['case']}" if de.get("case") else "", de.get("case_label", "")) if v)
-            return {"case_idx": idx, "case_txt": txt or de.get("sweep", "")}
+            # 12-08 使用者：「進行第二輪測試進度要刷新，有停留在第一輪結果」→ 帶第幾輪，換輪時 UI 清掉上一輪的 ✓／✗
+            ns = T.n_sweep(x["tpl"], x["p"])
+            sel = [int(i) for i in (self.cfg["arb"].get("cases") or []) if 0 <= int(i) < ns]
+            n = len(sel) or ns
+            return {"case_idx": idx, "case_txt": txt or de.get("sweep", ""), "round": (seq - 1) // n + 1 if n else 1}
         except Exception:  # noqa: BLE001
             return {}
 
@@ -1219,7 +1226,7 @@ class Capture:
 
         def run():
             try:
-                box["r"] = self._call_reboot(fn, during_off, box)
+                box["r"] = self._call_reboot(fn, during_off, box, limit=True)
             except Exception as e:  # noqa: BLE001
                 box["r"] = (False, f"測試主機重開失敗：{type(e).__name__}: {e}")
             ev_off.set()
@@ -1259,13 +1266,23 @@ class Capture:
             return "⏬ 重開前 DUT VIN 先斷電：" + "；".join(out) + " → 只開主機，確認主機本身能開機"
         return run
 
-    def _call_reboot(self, fn, during_off, box):
-        """reboot(during_off, retry_off)；舊的 reboot 函式不收 retry_off → 照舊"""
-        ro = self._dut_zero_fn(box)
-        if ro is None:
+    def _fail_s(self):
+        try:
+            return float((self.cfg.get("nvme") or {}).get("fail_s", HOSTOFF_FAIL_S))
+        except (TypeError, ValueError):
+            return HOSTOFF_FAIL_S
+
+    def _call_reboot(self, fn, during_off, box, limit=False):
+        """reboot(during_off, retry_off)；舊的 reboot 函式不收 retry_off → 照舊。
+        limit：主機關著上電的 case（12-08）→ 開機最多等 _fail_s()、不再 PS_ON 重試"""
+        kw = {"boot_s": self._fail_s(), "retries": 0} if limit else {}
+        ro = None if limit else self._dut_zero_fn(box)
+        if ro is not None:
+            kw["retry_off"] = ro
+        if not kw:
             return fn(self.log, self.stop_evt, during_off=during_off)
         try:
-            return fn(self.log, self.stop_evt, during_off=during_off, retry_off=ro)
+            return fn(self.log, self.stop_evt, during_off=during_off, **kw)
         except TypeError:
             return fn(self.log, self.stop_evt, during_off=during_off)
 
@@ -1597,6 +1614,10 @@ class Capture:
                 res = self._nv.wait(seq)
             else:
                 res = None
+            timeout = (not ok and hang is None and not self.stop_evt.is_set() and "沒連回來" in str(msg))
+            if timeout:
+                hang = f"開主機 {self._fail_s():g} s 內沒認到碟（測試主機沒連回：{msg}）"
+                self.log(f"✗ 第 {seq} 次：{hang} → FAIL，跑下一個 case")
             if hang is not None:
                 res = {"result": NV.DROP, "found": 0, "link": "", "drives": [], "attempts": 0, "seq": seq,
                        "phase": "主機關著上電", "detail": hang}
@@ -1611,8 +1632,11 @@ class Capture:
                 ok = False                                         # 不再進 _nvme_gate（不再重開）
             seen = res.get("result") == NV.OK or (res.get("found") and res.get("result") in (
                 NV.DOWN_SPEED, NV.DOWN_WIDTH, NV.DOWN_BOTH, NV.SMART_WARN))
-            if not seen and ok:
-                res = self._nvme_gate(seq, res, prog)              # 開機後還認不到：照舊再重開一次確認、記 FAIL
+            if not seen and ok and res.get("result") == NV.ERR:
+                res = self._nvme_gate(seq, res, prog)              # 認碟指令本身失敗（連線問題）才照舊處理
+            elif not seen and ok:
+                # 12-08：「不用一直累加秒數去一定要認到碟」→ 開機回來沒認到就記 FAIL，不再重開主機確認
+                self.log(f"✗ 第 {seq} 次：開主機後沒認到碟（{res.get('result')}）→ FAIL，不再重開確認，跑下一個 case")
         elif self._nv is not None and self._nohot_seq == seq:
             self._nohot_seq = None
             res = {"result": NV.DROP, "found": 0, "link": "", "drives": [], "attempts": 0, "seq": seq,

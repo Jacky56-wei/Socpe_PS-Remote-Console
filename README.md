@@ -9,6 +9,22 @@
 
 ## 更新紀錄
 
+## 0.080 循環跑第二輪：case 表進度欄刷新（2026-12-08 使用者：「進行第二輪測試進度要刷新，有停留在第一輪結果」）
+
+- 以前循環 3 次時，case 表「進度」欄一直留著第一輪的 ✓／✗，看不出這一輪跑到哪。
+- capture 進度多帶 `round`（第幾輪 = (序號−1) ÷ 勾選 case 數 + 1）；UI 換輪時清掉整欄（`_case_clear_marks`），只顯示這一輪的結果。
+- 測試：`tests/test_case_round_refresh.py`。
+
+## 0.079 主機關著上電的 case：開機 180 s 沒認到碟就 FAIL（2026-12-08 使用者：「180 秒沒認到碟就 fail」「不用一直累加秒數去一定要認到碟，不然有些 case 時間花太久」）
+
+- 以前：開主機最多等 240 s、120 s 還沒回來 PS_ON 再重開一次（重新計時），回來沒認到還要再重開主機確認 → 一個 case 最多花 6～7 分鐘，記「連線失敗」N/A。
+- 現在（主機關著上電的 case，`capture.HOSTOFF_FAIL_S`＝180 s，設定 `nvme.fail_s` 可改）：
+  - PS_ON 拉低開機起 180 s 內主機沒連回 → **FAIL**「開主機 180 s 內沒認到碟」，不再 PS_ON 重試，直接跑下一個 case；
+  - 主機回來但沒認到碟（掉盤／降速…）→ **FAIL**，不再重開主機確認；
+  - 只有認碟指令本身失敗（連線問題）才照舊處理。
+- 主機關著上電的 case 不再 PS_ON 重試，所以 0.077「重試時 DUT 先斷電」不會再觸發（程式保留）。
+- 測試：`tests/test_host_retry_dut_off.py` 加 `test_host_not_back_in_180s_is_fail`、`test_back_but_no_drive_fail_no_reboot`、`test_host_off_case_limits_boot`。
+
 ## 0.078 斷主機電前先讓 OS 正常關機（2026-12-08 使用者：「the same fail」→ 選「關主機前先正常關機」）
 
 - 實機 Test ID 10 ×3 第二輪（含 0.077）：110 % 主機開機卡住，DUT 斷電再 PS_ON 重開也回不來（「DUT 斷電也一樣」）→ 不是 DUT，是主機本身卡住（Q-Code 31／32），之後每個 case 都回不來。

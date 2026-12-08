@@ -176,12 +176,38 @@ class CollectDutOffTest(unittest.TestCase):
         self.assertNotIn("dut_off_retry", res["gate"])
         self.assertIn("開主機後認到", cap._rec(res)[1])
 
-    def test_still_stuck_with_dut_off_is_na(self):
+    def test_host_not_back_in_180s_is_fail(self):
+        # 12-08 使用者：「180 秒沒認到碟就 fail」
         cap = _cap(lambda *a, **k: (True, "x"))
-        _hostoff(cap, 9, {"r": (False, "測試主機重開後 240 s 內沒連回來（PS_ON 再重開 1 次、DUT 斷電也一樣） → 需人工處理"),
-                          "dut_off": True})
+        _hostoff(cap, 9, {"r": (False, "測試主機重開後 180 s 內沒連回來 → 需人工處理")})
         res = cap._nvme_collect(9)
-        self.assertEqual(cap._rec(res)[0], "N/A")
+        rec, note = cap._rec(res)
+        self.assertEqual(rec, "FAIL")
+        self.assertIn("180 s 內沒認到碟", note)
+        self.assertEqual(cap._nv.kicks, [])
+
+    def test_back_but_no_drive_fail_no_reboot(self):
+        # 12-08 使用者：「不用一直累加秒數去一定要認到碟」→ 開機回來沒認到 → FAIL，不再重開主機確認
+        reboots = []
+        cap = _cap(lambda *a, **k: reboots.append(1) or (True, "x"))
+        cap._nv.wait = lambda seq: {"result": NV.DROP, "found": 0, "link": "", "drives": [], "attempts": 1, "seq": seq}
+        _hostoff(cap, 1, {"r": (True, "測試主機重開完成")})
+        res = cap._nvme_collect(1)
+        self.assertEqual(cap._rec(res)[0], "FAIL")
+        self.assertEqual(reboots, [])
+
+    def test_host_off_case_limits_boot(self):
+        seen = {}
+
+        def reboot(log, stop_evt, during_off=None, **kw):
+            seen.update(kw)
+            return True, "x"
+        cap = _cap(reboot)
+        cap._call_reboot(reboot, None, {}, limit=True)
+        self.assertEqual(seen, {"boot_s": 180.0, "retries": 0})
+        cap.cfg["nvme"]["fail_s"] = "120"
+        cap._call_reboot(reboot, None, {}, limit=True)
+        self.assertEqual(seen["boot_s"], 120.0)
 
     def test_call_reboot_old_fn_without_retry_off(self):
         cap = _cap(None)
