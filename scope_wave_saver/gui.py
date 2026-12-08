@@ -2343,7 +2343,7 @@ class WaveSaverUI(tk.Tk):
     def _host_reboot_fn(self):
         """→ fn(log, stop_evt) → (成功, 說明)；沒有測試主機連線 → None"""
         if self.demo:
-            def sim(log, stop_evt, during_off=None):
+            def sim(log, stop_evt, during_off=None, retry_off=None):
                 log("⏻（示範）PS_ON 重開測試主機")
                 if during_off is not None:
                     m = during_off()
@@ -2355,9 +2355,9 @@ class WaveSaverUI(tk.Tk):
         if L is None:
             return None
         from . import hostpower as HP
-        return lambda log, stop_evt, during_off=None: HP.reboot(L.S, L.linux_state, log=log, stop_evt=stop_evt,
-                                                                during_off=during_off,
-                                                                note=lambda: getattr(L, "autolink_note", "") or getattr(L, "err", ""))
+        return lambda log, stop_evt, during_off=None, retry_off=None: HP.reboot(
+            L.S, L.linux_state, log=log, stop_evt=stop_evt, during_off=during_off, retry_off=retry_off,
+            note=lambda: getattr(L, "autolink_note", "") or getattr(L, "err", ""))
 
     def _host_reboot_now(self):
         """⏻ 重開主機…：確認後背景重開，回來自動 rescan"""
