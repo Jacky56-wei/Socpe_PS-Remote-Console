@@ -9,6 +9,14 @@
 
 ## 更新紀錄
 
+## 0.071 主機關著上電流程：測試主機開機後連不回來（2026-12-08 實機 Test ID 3 #21／#23／#25、Test ID 10 #4／#5）
+
+- 現象：PS_ON 拉低開機後 240 s 都沒連回（log 連「測試主機：」狀態變化都沒有），但使用者重開 ScopeWaveSaver 後 1 分鐘內就連上 → 主機本身有開機，是程式的自動重連卡住。
+- 最可能的原因（Autotest_tool §0.307 修）：自動連線走 ETH／SSH，主機開機中 sshd 已經能登入、但開 session 通道卡住；paramiko `exec_command` 沒給 timeout
+  → 最多等 3600 s，自動連線整個卡死。Autotest_tool `plp5/agent.py` 改成開通道最多等 20 s，逾時下一輪再試。
+- 本 repo：`hostpower.cycle(note=…)`：等開機時每 60 s 記一次自動連線的狀況（`pclink.autolink_note`），逾時說明也帶上，下次發生看得出卡在哪。
+- 測試：`tests/test_host_reboot.py` 加 `test_never_back_logs_autolink_note`。
+
 ## 0.070 Ramp down：VIN 下降前多留穩態、slew 起點電壓、輔 P Mean 避開 ramp（2026-12-08 實機 Test ID 3 `960GB_20261208_100900_連續`）
 
 - **#4（t1 3.3 ms down）slew 沒算到**：PLP 這次撐 175 ms（#2 量到 134 ms）→ VIN 在輔畫面左緣 22 ms 就掉完；`slew_rate` 用前 5 % 畫面（20 ms）的中位數當起點，

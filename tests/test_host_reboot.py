@@ -110,6 +110,15 @@ class CycleTest(unittest.TestCase):
         self.assertFalse(ok)
         self.assertEqual(r.seq[-1], True)                      # 一定拉回開機
 
+    def test_never_back_logs_autolink_note(self):
+        """12-08 實機：開機後 4 分鐘沒連回、重開程式馬上連上 → 等開機時每 60 s 記自動連線狀況，逾時說明帶上"""
+        clk, r, logs = Clock(), FakeRelay(), []
+        ok, msg = HP.cycle(r, self._state(clk, r, boot_after=1e9), log=logs.append, sleep=clk.sleep, now=clk.now,
+                           boot_s=150, settle_s=0, note=lambda: "自動連線嘗試失敗，稍後再試：SSH 卡住")
+        self.assertFalse(ok)
+        self.assertIn("SSH 卡住", msg)
+        self.assertEqual(sum("還沒連回" in x for x in logs), 2)          # 60 s、120 s
+
     def test_exception_restores_power(self):
         clk, r = Clock(), FakeRelay()
 
