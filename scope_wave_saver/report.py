@@ -344,10 +344,37 @@ def _fig(it, e, img_src, alt):
             f"<figcaption>{cap_}</figcaption></figure>" + zf)
 
 
+def _figs(its, e, img_src, alt):
+    """12-08 使用者：「每個 loop 測 3 次」「3 張並排：波形總表每格放 3 張小圖」→ 同一個 case 每一次擷取都放，並排（第 1、2、3 次）；
+    只有一次 → 跟以前一樣一張"""
+    its = [x for x in (its or []) if x]
+    shown = [x for x in its if x.get("img")] or its[:1]
+    if len(shown) <= 1:
+        return _fig(shown[0] if shown else None, e, img_src, alt)
+    cols = "".join(f"<div style='flex:1 1 0;min-width:0'>{_fig(x, e, img_src, f'{alt} 第 {k} 次')}</div>"
+                   for k, x in enumerate(shown, 1))
+    return f"<div style='display:flex;gap:6px;align-items:flex-start'>{cols}</div>"
+
+
+def _multi(groups_its):
+    """有沒有任何一格超過一次擷取"""
+    return any(len([x for x in its if x and x.get("img")]) > 1 for its in groups_its)
+
+
 def _ramp_wave_grid(ramp, e, img_src):
     """12-07 使用者（看示範報告後「改成你建議」）：Test ID 3 波形照 12-04 人工報告——每個 t1 一列，
     Power On（Ramp up：VIN 上升＋8 CH 上電）、Power Off（Ramp down：VIN 下降＋8 CH 下電）兩張並排"""
     rows = []
+    if _multi([its for d in ramp.values() for its in (d["up"], d["down"])]):
+        # 12-08：每個 case 跑多次 → 一列一個方向（整列寬），每次擷取並排，小圖才看得清楚
+        for t1 in sorted(ramp):
+            for k, (lab, its) in enumerate((("Power On（Ramp up）", ramp[t1]["up"]), ("Power Off（Ramp down）", ramp[t1]["down"]))):
+                rows.append("<tr>" + (f"<td rowspan='2'><b>t1 {t1:g} ms</b></td>" if k == 0 else "")
+                            + f"<td>{lab}</td><td>{_figs(its, e, img_src, f't1 {t1:g} ms {lab}')}</td></tr>")
+        return ("<h2>Test Result Waveform（每個 t1 兩列：Power On ＝ Ramp up、Power Off ＝ Ramp down；每次擷取並排；主＋輔同一張）</h2>"
+                "<div class='tw'><table><colgroup><col style='width:8%'><col style='width:10%'><col style='width:82%'>"
+                "</colgroup><thead><tr><th>t1</th><th>方向</th><th>每次擷取（第 1、2、3…次）</th></tr></thead>"
+                f"<tbody>{''.join(rows)}</tbody></table></div>")
     for t1 in sorted(ramp):
         d = ramp[t1]
         up = next((x for x in d["up"] if x["img"]), (d["up"] or [None])[0])
@@ -361,7 +388,13 @@ def _ramp_wave_grid(ramp, e, img_src):
 
 
 def _wave_grid(groups, e, img_src):
-    """Test Result Waveform：一格一個 case（主＋輔疊同一張），一列三格"""
+    """Test Result Waveform：一格一個 case（主＋輔疊同一張），一列三格；
+    12-08：每個 case 跑多次 → 一列一個 case（整列寬），每次擷取並排"""
+    if _multi([g[3] for g in groups]):
+        rows = "".join(f"<tr><td><b>{e(g[1])}</b></td><td>{_figs(g[3], e, img_src, g[1])}</td></tr>" for g in groups)
+        return ("<h2>Test Result Waveform（每次擷取並排；主＋輔同一張）</h2>"
+                "<div class='tw'><table><colgroup><col style='width:12%'><col style='width:88%'></colgroup>"
+                f"<thead><tr><th>Case</th><th>每次擷取（第 1、2、3…次）</th></tr></thead><tbody>{rows}</tbody></table></div>")
     figs = []
     for g in groups:
         its = g[3]

@@ -83,7 +83,8 @@ class PowerSeqReportTest(unittest.TestCase):
         self.assertIn("<h2>Test Result · Test ID 11 · Instant ON/OFF</h2>", h)
         self.assertIn("<th>Test case</th><th>Case 1 t 10 ms</th><th>Case 2 t 20 ms</th>", h)   # 一欄一個 case
         self.assertIn("NVMe 認碟 #2", h)                                         # 重複跑 → 第 2 列
-        self.assertEqual(h.count("src='IMG'"), 2)                                # 波形一個 case 一格
+        self.assertEqual(h.count("src='IMG'"), 3)            # 12-08「3 張並排」：case 1 跑兩次 → 兩張並排，case 2 一張
+        self.assertIn("每次擷取並排", h)
 
 
 if __name__ == "__main__":
