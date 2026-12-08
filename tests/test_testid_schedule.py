@@ -125,6 +125,42 @@ class ScheduleTest(unittest.TestCase):
         self.assertIsNone(a._sched)
         self.assertIn("沒開始", a.v_status.get())
 
+    def test_eta_each_testid(self):
+        # 12-08 使用者：「每個 test id 要有預估完成時間」
+        import re
+        a = self.a
+        a.v["nvme_on"].set(True)
+        a.v["nvme_reboot"].set(True)
+        a.v["sched"].set("10×3, 11×1")
+        txt = a.v_sched_sum.get()
+        self.assertEqual(len(re.findall(r"預計 (?:明天 )?\d\d:\d\d 完成", txt)), 3, txt)   # 兩項各一個＋全部
+        self.assertIn("每次擷取預估 80 s", txt)
+        eta = a._sched_eta(a._sched_parse())
+        c10, arb10 = a._sched_info("SV10")
+        self.assertAlmostEqual(eta[0][0], (c10 * 80.0 + arb10) * 3, delta=1.0)
+        self.assertGreater(eta[1][1], eta[0][1])                       # 第二項接在第一項後面
+        a.v["nvme_reboot"].set(False)
+        self.assertEqual(a._sched_per_cap(), 15.0)
+
+    def test_eta_uses_measured_avg(self):
+        a = self.a
+        a.v["sched"].set("10×1, 3×1")
+        a.sched_start()
+        a._run_t00 = __import__("time").monotonic() - 200.0        # 跑了 200 s、完成 2 次 → 每次 100 s
+        a.cap.done = 2
+        a.cap.cfg["count"] = a._sched_info("SV10")[0]
+        a._run_t0 = None
+        a._on_cap("captured", {"seq": 2, "N": 7, "missed": True, "msg": "x", "arb": "", "nvme": None})
+        self.assertAlmostEqual(a._sched["avg"], 100.0, delta=1.0)
+        txt = a.v_sched_sum.get()
+        self.assertIn("實測 100 s", txt)
+        self.assertIn("▶ Test ID 10", txt)
+        c10, _ = a._sched_info("SV10")
+        eta = a._sched_eta(a._sched["items"])
+        self.assertAlmostEqual(eta[0][1] - __import__("time").time(), (c10 - 2) * 100.0, delta=2.0)
+        self._finish()
+        self.assertIn("✓ Test ID 10", a.v_sched_sum.get())
+
     def test_visible(self):
         a = self.a
         a.update()

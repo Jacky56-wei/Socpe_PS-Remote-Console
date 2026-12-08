@@ -688,6 +688,10 @@ class WaveSaverUI(tk.Tk):
 
     # ---- Test ID 排程（2026-12-08 使用者：「可以多一個功能加入 test id 排程嗎」「UI 給我一個可以加入 test id 的功能，晚上可以放下去跑」）
     SCHED_TIDS = ("SV3", "SV5", "SV10", "SV11", "SV12")
+    # 12-08 使用者：「每個 test id 要有預估完成時間」→ 每次擷取估多久（還沒實測時用；跑起來後改用這次實測的平均）
+    SCHED_CAP_HOST_S = 80.0     # 主機關著上電：OS 關機＋斷電＋DUT 放電＋ARB／擷取／存檔＋開機約 50 s＋認碟（12-08 實機 1:18～1:20）
+    SCHED_CAP_S = 15.0          # 不重開主機：ARB／擷取／存檔＋rescan
+    SCHED_GAP_S = 3.0           # 換下一個 Test ID
 
     def _sched_row(self, f):
         """② 下方「Test ID 排程」：Test ID ×循環 依序跑（每個 Test ID 用它自己目前的參數與勾選的 case，各出一份報告）"""
@@ -734,15 +738,69 @@ class WaveSaverUI(tk.Tk):
 
     def _sched_count(self, key):
         """這個 Test ID 目前勾選幾個 case（用它自己的參數）；算不出來 → None"""
+        return self._sched_info(key)[0]
+
+    def _sched_info(self, key):
+        """→ (勾選 case 數, 這些 case 的 ARB 長度合計 s)；算不出來 → (None, 0)"""
         try:
             p = {k: self.v[f"arb_{key}_{k}"].get() for k, *_r in self._T.FIELDS.get(key, [])}
-            ns = self._T.n_sweep(key, p)
             off = self._case_off.get(key, set())
-            return len([i for i in range(ns) if i not in off])
+            rows = [r for r in self._T.case_rows(key, p) if r[0] not in off]
+            return len(rows), sum(float(r[4] or 0.0) for r in rows)
         except Exception:  # noqa: BLE001
-            return None
+            return None, 0.0
+
+    def _sched_per_cap(self):
+        """每次擷取估幾秒：排程跑起來有實測平均就用實測，不然看有沒有勾「主機關著上電／重開主機」"""
+        s = getattr(self, "_sched", None)
+        if s is not None and s.get("avg"):
+            return float(s["avg"])
+        try:
+            host = bool(self.v["nvme_on"].get()) and bool(self.v["nvme_reboot"].get())
+        except Exception:  # noqa: BLE001
+            host = True
+        return self.SCHED_CAP_HOST_S if host else self.SCHED_CAP_S
+
+    @staticmethod
+    def _dur_txt(sec):
+        m = int(round(max(sec, 0) / 60.0))
+        return f"{m // 60} h {m % 60:02d} 分" if m >= 60 else f"{max(m, 1)} 分"
+
+    @staticmethod
+    def _at_txt(ts):
+        """完成時刻：今天 → 19:05；明天以後 → 明天 01:20／12/10 01:20"""
+        import datetime as _dt
+        t, today = _dt.datetime.fromtimestamp(ts), _dt.date.today()
+        d = (t.date() - today).days
+        return t.strftime("%H:%M") if d <= 0 else ("明天 " if d == 1 else t.strftime("%m/%d ")) + t.strftime("%H:%M")
+
+    def _sched_eta(self, items):
+        """每一項 → (估計秒數, 預計完成時刻 epoch, case 數)。跑中：目前這項用剩下的次數，之前的用實際完成時間"""
+        s = getattr(self, "_sched", None)
+        per = self._sched_per_cap()
+        now = time.time()
+        t = now
+        out = []
+        for i, (k, n) in enumerate(items):
+            c, arb = self._sched_info(k)
+            est = ((c or 0) * per + (0.0 if s is not None and s.get("avg") else arb)) * n
+            if s is not None and i < s["i"]:
+                out.append((est, (s.get("ends") or {}).get(i, now), c))
+                continue
+            if s is not None and i == s["i"] and self.cap is not None and self.cap.running:
+                N = int((self.cap.cfg or {}).get("count") or 0)
+                left = max(N - int(getattr(self.cap, "done", 0) or 0), 0) * per
+                t = now + left
+            else:
+                t = t + (self.SCHED_GAP_S if out else 0.0) + est
+            out.append((est, t, c))
+        return out
 
     def _sched_show(self):
+        if not getattr(self, "_sched_traced", False) and all(k in self.v for k in ("nvme_on", "nvme_reboot")):
+            self._sched_traced = True                      # 勾／取消「重開主機」→ 每次擷取估的秒數跟著變
+            for k in ("nvme_on", "nvme_reboot", "arb_loops", "arb_tpl"):
+                self.v[k].trace_add("write", lambda *_: self.after_idle(self._sched_show))
         s = getattr(self, "_sched", None)
         try:
             items = self._sched_parse()
@@ -752,16 +810,26 @@ class WaveSaverUI(tk.Tk):
         if not items:
             self.v_sched_sum.set("排程：空的（例 10×3, 3×3, 11×3；或選好 Test ID 與循環後按「＋ 加入目前 Test ID」）")
             return
+        if s is not None:
+            items = s["items"]
         parts, tot = [], 0
+        eta = self._sched_eta(items)
         for i, (k, n) in enumerate(items):
-            c = self._sched_count(k)
+            est, at, c = eta[i]
             tot += (c or 0) * n
-            mark = ""
+            mark, when = "", f"約 {self._dur_txt(est)}，預計 {self._at_txt(at)} 完成"
             if s is not None:
                 mark = "▶ " if i == s["i"] else "✓ " if i < s["i"] else ""
-            parts.append(f"{mark}Test ID {k[2:]} ×{n}" + (f"（{c} case → {c * n} 次）" if c is not None else ""))
-        head = (f"排程跑中 {s['i'] + 1}/{len(s['items'])}" if s is not None else f"排程 {len(items)} 項")
-        self.v_sched_sum.set(f"{head}：" + " → ".join(parts) + f"　共約 {tot} 次擷取")
+                if i < s["i"]:
+                    when = f"{self._at_txt(at)} 完成"
+                elif i == s["i"]:
+                    when = f"預計 {self._at_txt(at)} 完成"
+            parts.append(f"　{i + 1}. {mark}Test ID {k[2:]} ×{n}" + (f"　{c} case → {c * n} 次，{when}" if c is not None else ""))
+        head = (f"排程跑中 {s['i'] + 1}/{len(items)}" if s is not None else f"排程 {len(items)} 項（現在開始）")
+        per = self._sched_per_cap()
+        src = "實測" if s is not None and s.get("avg") else "預估"
+        self.v_sched_sum.set(f"{head}，共約 {tot} 次擷取，全部預計 {self._at_txt(eta[-1][1])} 完成（每次擷取{src} {per:.0f} s）：\n"
+                             + "\n".join(parts))
 
     def _sched_add(self):
         key = self.v["arb_tpl"].get()
@@ -818,6 +886,7 @@ class WaveSaverUI(tk.Tk):
         s = self._sched
         if s is None:
             return
+        s.setdefault("ends", {})[s["i"]] = time.time()
         if self.cap is not None and getattr(self.cap, "run_dir", None):
             s["dirs"].append(self.cap.run_dir)
         if kind == "error":
@@ -3334,6 +3403,11 @@ class WaveSaverUI(tk.Tk):
         elif kind == "captured":
             if N > 0:
                 self.pb.configure(value=d["seq"])
+            s_ = getattr(self, "_sched", None)
+            if s_ is not None and getattr(self, "_run_t00", None) and d.get("seq"):
+                # 12-08：排程預估完成時間 → 用這次實測的每次擷取平均（含開機、認碟）
+                s_["avg"] = (time.monotonic() - self._run_t00) / max(int(d["seq"]), 1)
+                self._sched_show()
             nv = d.get("nvme")
             nvr = (nv or {}).get("result") if isinstance(nv, dict) else None
             if d.get("missed"):
