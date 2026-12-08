@@ -195,7 +195,7 @@ def m2_purpose(ch):
 
 
 def _cases(run_dir, caps, s_rows, col, t_rows):
-    """每一次擷取（= 每個 ARB case）一段：判定、明細、實圖（兩台上下）、ARB 波形、各通道波形、原始檔連結。
+    """每一次擷取（= 每個 ARB case）一段：判定、明細、實圖（兩台上下）、ARB 波形、各通道波形（12-08 起不放原始檔連結）。
     2026-12-02 使用者：「波形和實圖要放進 HTML，且 ARB CASE 也要有單一張波形」（取代同日「每次截取不用秀到 html」）"""
     pcr = {r[0]: r[6] for r in t_rows if len(r) > 6}                      # 序號 → PC recognition
     out = []
@@ -233,10 +233,9 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
                                                                             "VIN_ramp放大.png"),
                                                                            ("各通道波形（PC 繪圖）", "波形.png"))
                  if os.path.isfile(os.path.join(folder, f"{pre}{fn}"))]
-        links = [(os.path.basename(p_).replace(pre, ""), p_) for p_ in sorted(glob.glob(os.path.join(folder, f"{pre}*.csv")))
-                 + sorted(glob.glob(os.path.join(folder, f"{pre}*.trc")))]
+        # 12-08 使用者：「HTML 不要點 csv … 那些檔案，因為只會提供 html 出去，點了會沒檔案」→ 不放原始波形連結（圖都內嵌在 HTML）
         out.append({"title": title, "verdict": v, "kvs": kvs, "image": img if os.path.isfile(img) else None,
-                    "caption": f"兩台實圖（輔 6104B 上／主 8208HD 下）· #{seq}", "extra_images": extra, "links": links})
+                    "caption": f"兩台實圖（輔 6104B 上／主 8208HD 下）· #{seq}", "extra_images": extra, "links": []})
     return out
 
 
