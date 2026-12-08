@@ -17,6 +17,12 @@
   - Test ID 3（`_ramp_wave_grid`）：每個 t1 兩列（Power On／Power Off），每次擷取並排，VIN ramp 放大圖跟在各自下面。
   只有一次 → 版面跟以前一樣。圖說寫序號與認碟結果。
 - 測試：`tests/test_wave_grid_tries.py`；`test_report_power_seq`、`test_tid10_report` 更新預期。
+## 0.075 測試主機開機卡住 → PS_ON 自動再重開一次（2026-12-08 使用者：「100 % 不可能有問題」「bios = 31／32」「改成 PS_ON 重開」）
+
+- 實機 Test ID 10 100 %／105 %：主機 PS_ON 開機後 4 分鐘都沒回來，主機板 Q-Code 停在 31／32（BIOS 早期初始化卡住；主機沒接螢幕），被記成「連線失敗」——不是 DUT 問題。
+- `hostpower.cycle`：開機後 `RETRY_AFTER_S`（120 s，平常 50 s 就回來）還沒連回 → PS_ON 放開 5 s 再拉低，重新計時（`RETRIES` = 1 次）；
+  回來了說明寫「第一次開機沒回來，PS_ON 再重開 1 次」，還是沒回來才記「需人工處理」。
+- 測試：`tests/test_host_reboot.py` 加 `test_first_boot_hangs_retry`、`test_retry_disabled`。
 
 ## 0.074 輔時基中途沒還原 → 下次開始擷取先改回（2026-12-08 使用者：「6104 波形怪」「VIN／VBUS」）
 
