@@ -362,7 +362,7 @@ def _wave_grid(groups, e, img_src):
             f"</colgroup><tbody>{grid}</tbody></table></div>")
 
 
-IO_MAX_PTS = 5000     # IO 統一表「到正常輸出」用的取樣點數上限（每根波形等距抽點）
+IO_MAX_PTS = 5000     # IO 統一表「到正常輸出」用的取樣點數上限（每根波形分段平均成這麼多點）
 
 
 def _case_waves(run_dir, seq):
@@ -389,10 +389,32 @@ def _case_waves(run_dir, seq):
             continue
         y = np.asarray(y, dtype=float)
         if len(y) > IO_MAX_PTS:
-            y = y[np.linspace(0, len(y) - 1, IO_MAX_PTS).astype(int)]
+            # 12-08 實機 PHYIO：示波器 P Mean 0.921 V 在設計 0.8963–0.9236 內，但等距抽點帶著高頻雜訊（最高 0.946）
+            # → 「沒有連續 50 點落在範圍內」被判未到。改成分段平均（每段 = 原始 n 點的平均，等於低通），雜訊不會撐破 ±1.5 % 的範圍
+            k = len(y) // IO_MAX_PTS
+            y = y[:k * IO_MAX_PTS].reshape(IO_MAX_PTS, k).mean(axis=1)
         seen.add((m.group(1), m.group(2)))
         out.append((m.group(1), int(m.group(2)), m.group(3), y))
     return out
+
+
+def _vin_vs_arb(means, level):
+    """12-08 使用者（Test ID 10 報告「VIN 對 ARB」整欄 N/A）：VIN 穩態（示波器 P Mean）對這個準位的 ARB 設定電壓。
+    容許 = All in Test arbcheck 的 ±5 %（至少 0.3 V；工具預設，非規範值）。輔示波器畫面只有 200 ms，放不下整段 3 s 的 ARB，
+    所以只比準位、不比時間。→ {"verdict", "summary"}（iotable 的 arb 欄）"""
+    try:
+        from u2core import arbcheck as AC
+        tol_p, floor = AC.LEVEL_TOL, AC.LEVEL_FLOOR_V
+    except Exception:  # noqa: BLE001
+        tol_p, floor = 0.05, 0.3
+    v = means.get("VIN")
+    if v is None:
+        return {"verdict": "N/A", "summary": "N/A：沒量到 VIN"}
+    tol = max(abs(level) * tol_p, floor)
+    d = float(v) - level
+    pct = f"（{d / level * 100:+.1f} %）" if level else ""
+    return {"verdict": "PASS" if abs(d) <= tol else "FAIL",
+            "summary": f"VIN {float(v):.4g} V／ARB {level:g} V{pct}，容許 ±{tol:.3g} V"}
 
 
 def _tid10_tables(caps, info, t_rows, run_dir="", log=None):
@@ -426,7 +448,7 @@ def _tid10_tables(caps, info, t_rows, run_dir="", log=None):
                           "ch": c, "scope": "A" if role == "主" else "B", "kind": "I" if nm in UNIT_A else "V"})
         temp = temp_of(info)[0]                          # 沒進溫箱一律 25 °C 室溫
         var = f"Test ID 10 · {float(m.group(1)):g} %（VIN {float(m.group(2)):g} V @ {temp:g} °C）"
-        ents.append({"var": var, "found": found, "missing": [],
+        ents.append({"var": var, "found": found, "missing": [], "arb": _vin_vs_arb(js.get("means") or {}, float(m.group(2))),
                      "res": {"rec": rec, "notes": notes, "means": js.get("means") or {}}})
     if not ents:
         return None

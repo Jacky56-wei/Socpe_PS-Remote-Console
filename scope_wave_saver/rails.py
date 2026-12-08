@@ -17,6 +17,32 @@ SIGNAL_ORDER = ("VIN", "VBUS", "IBUS", "BUSPG",
                 "CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn")
 VNOM = {"CORE": 0.84, "DDRVPP": 2.5, "GPIO": 1.8, "DDRIO": 1.2, "PHYIO": 1.2, "NFIO": 1.2, "NFCORE": 0.9, "RSTn": 1.8,
         "VIN": 12.0, "VBUS": 12.0, "BUSPG": 3.3, "IBUS": 0.0}
+def vnom_for(vin=None, top=None):
+    """12-08 使用者：「Test ID 10 · 25 °C report 有些不合理」→ VNOM 是 U.2（EQ1：VIN 12 V、DDRVPP 2.5、PHYIO 1.2、BUSPG 3.3）的值，
+    PJ2 M.2 拿來算 10–90 % 門檻：VIN／VBUS／BUSPG／DDRVPP／PHYIO 永遠到不了 90 % → Rail 時序整理整列空白、Δt 對 VIN 算不出來。
+    → 照 VIN 標稱選 DUT 設計表（designref.dc_ref：< 6 V = PJ2、否則 EQ1）的 typ 蓋過去；VIN／VBUS 用這個 case ARB 的最高電壓
+    （top；Test ID 10 = 這個 margin 準位），沒有 top 用 VIN 標稱。vin 沒給 → 原本的 VNOM。"""
+    out = dict(VNOM)
+    if not vin:
+        return out
+    try:
+        from . import designref as DR
+        ref = DR.dc_ref(vin)
+    except Exception:  # noqa: BLE001
+        ref = None
+    for nm, val in ((ref or {}).get("volt") or {}).items():
+        typ = val[0] if isinstance(val, (list, tuple)) else val
+        if nm in out and typ:
+            out[nm] = float(typ)
+    try:
+        v = float(top) if top else float(str(vin).split("/")[0])
+    except (TypeError, ValueError):
+        v = 0.0
+    if v > 0:
+        out["VIN"] = out["VBUS"] = v
+    return out
+
+
 UNIT_A = {"IBUS"}                 # 電流通道（單位 A；Auto scale 不動；上電時序只報峰值）
 LOGIC = {"RSTn", "BUSPG"}         # 邏輯訊號：上電時序用單一「高準位門檻」（預設 0.7 × 標稱 = CMOS V_IH）
 

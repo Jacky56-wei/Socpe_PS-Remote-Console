@@ -756,10 +756,9 @@ class Capture:
             level = 0.9
         if retry and slope == "POS":
             from . import pmeas as PM
-            from .rails import VNOM
             chn = PM.ch_of(src) or 8
             nm = next((n for c_, n in (self.cfg.get("chans") or {}).get(link.model, []) if int(c_) == chn), "")
-            vn = VNOM.get(nm, 0) or 0
+            vn = self._vnom().get(nm, 0) or 0
             if vn and float(level) < 0.75 * vn:
                 level = round(0.75 * vn, 3)
                 self.log(f"↻ 重試觸發準位：{src} {nm} 拉到 {level:g} V（標稱 {vn:g} V 的 75 %，避開反灌電壓）")
@@ -1296,6 +1295,20 @@ class Capture:
         if hits:
             self.log(f"第 {seq} 次 VIN {v:.4g} V 碰到保護門檻（參考）：" + "、".join(hits))
 
+    def _vnom(self, seq=None):
+        """各 rail 標稱（12-08：依 DUT 設計表；VIN／VBUS = 這個 case ARB 的最高電壓）→ rails.vnom_for"""
+        from .rails import vnom_for
+        x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
+        vin = (x.get("p") or {}).get("vin")
+        top = None
+        if seq is not None and x.get("tpl"):
+            try:
+                _i, cfg = self._arb_build(seq, x)
+                top = _arb_levels(cfg)[2]
+            except Exception:  # noqa: BLE001
+                top = None
+        return vnom_for(vin, top)
+
     def _vin_nominal(self, ch):
         """這個 ARB 通道的 VIN 標稱（Test ID 參數 vin）；沒有 → None"""
         for x in (self.cfg.get("arb") or {}).get("chans") or []:
@@ -1709,7 +1722,7 @@ class Capture:
         # ---- 上／下電方向（決定要不要自動認碟）＋ 各 rail Rise／Fall／Δt 整理表（12-02 簡化：不再存 P 量測、時序圖、突波雜訊、規格判比）
         sq_rows = []
         try:
-            sq_rows = SQ.analyze(waves, None, ref=c.get("ref", "VIN"), direction="auto")
+            sq_rows = SQ.analyze(waves, SQ.default_rails(self._vnom(seq)), ref=c.get("ref", "VIN"), direction="auto")
             dirn = SQ.direction_of(sq_rows)
         except Exception as e:  # noqa: BLE001
             dirn = ""
