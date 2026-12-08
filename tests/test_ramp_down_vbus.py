@@ -63,7 +63,7 @@ class Timebase(unittest.TestCase):
                     self.assertGreaterEqual(td, 0.02)
                     self.assertGreaterEqual(d, 1.0 - 1e-9)                      # 前面看得到 VIN 穩態
                     self.assertGreaterEqual(d * td, 1.3 * (t1 + hold) + C.PRE_STEADY_DIV * td - 1e-9)  # 包住 VIN ramp ＋ PLP ＋ 穩態
-                    self.assertGreaterEqual((10 - d) * td, 1.3 * dis - 1e-9)     # 觸發後包住 VBUS 放電
+                    self.assertGreaterEqual((10 - d) * td, 1.3 * max(dis, t1) - 1e-9)   # 觸發後包住 VBUS 放電／整段 t1
                     self.assertAlmostEqual(d * 2, round(d * 2))                  # 0.5 格刻度
 
     def test_real_case(self):
@@ -140,6 +140,15 @@ class ZoomPng(unittest.TestCase):
 
     def test_nothing(self):
         self.assertIsNone(FG.ramp_zoom_png({}, {}, "/nonexistent/z.png"))
+
+
+class LongDownPost(unittest.TestCase):
+    def test_t1_5s(self):
+        """12-08 實機 #26：t1 5000 ms down，RSTn 在 ramp 中間拉低 → 觸發後也要包住整段 t1"""
+        td, dl = C.ramp_timebase(5.0, True, 0.05, 0.2, 0.012, 1.4)
+        d = 5 + dl / td
+        self.assertGreaterEqual((10 - d) * td, 1.3 * 5.0)
+        self.assertGreaterEqual(d * td, 1.3 * 5.012)
 
 
 class SlewLeftEdge(unittest.TestCase):

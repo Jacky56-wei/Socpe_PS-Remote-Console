@@ -187,7 +187,9 @@ def ramp_timebase(t1, down, td0, dl0, hold=PLP_HOLD_GUESS_S, dis=None):
                 return td0, dl0
             need = max(_snap125(pre / 9.0), td0 or 0.0)
             return need, 4.0 * need
-        post = 1.3 * max(float(dis), 0.0)
+        # 12-08 實機 #26（t1 5000 ms down）：t1 長時 PLP 撐不到 VIN 掉完，RSTn 在 ramp 中間就拉低（觸發）→ 觸發後 VIN 還要再掉
+        # 好幾秒，畫面只看到一段（slew 沒算到）→ 觸發後也要包住整段 t1
+        post = 1.3 * max(float(dis), t1, 0.0)
         # 12-08 實機 #4（t1 3.3 ms）：PLP 撐 175 ms（前一次量 134 ms）→ VIN 在畫面左緣 22 ms 就掉完，前面幾乎沒有穩態
         # → 觸發前再多留 PRE_STEADY_DIV 格
         if td0 and (5.0 + float(dl0 or 0.0) / td0) * td0 >= pre + PRE_STEADY_DIV * td0 \
