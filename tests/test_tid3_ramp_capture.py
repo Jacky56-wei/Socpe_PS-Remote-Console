@@ -208,6 +208,49 @@ class RampWaveGrid(unittest.TestCase):
         self.assertIn("沒有這個 case", out[out.index("t1 165 ms"):])
 
 
+class DownRecordOnly(unittest.TestCase):
+    """12-08 使用者：「Ramp down 不判 fail 只記錄」→ 模擬跑 t1 1.65 ms up＋down：TestID_結果 down 列判定「記錄」，
+    報告總判定不被 down 拉成 FAIL、down 列不會被當 N/A 拿掉"""
+    def test_sim_run(self):
+        import csv
+        import glob
+        import tempfile
+        from scope_wave_saver.lecroy import SimBus, SimScope
+        from scope_wave_saver.link import Link
+        from scope_wave_saver.n6705 import SimN6705
+        from scope_wave_saver import report as R
+        bus = SimBus(seed=4)
+        links = {r: Link(m, lambda m=m: SimScope("SIM", m, bus=bus), log=lambda *_: None)
+                 for r, m in (("master", "8208HD"), ("slave", "6104B"))}
+        psu = Link("N6705", lambda: SimN6705("SIM", bus=bus), log=lambda *_: None)
+        for ln in list(links.values()) + [psu]:
+            ln.start()
+            self.assertTrue(ln.wait_up(timeout=10))
+        base = tempfile.mkdtemp()
+        cfg = dict(count=2, trig_timeout_s=0, base=base, prefix="T3",
+                   chans={"8208HD": [(1, "CORE"), (8, "RSTn")], "6104B": [(1, "VIN"), (3, "BUSPG")]},
+                   units={}, fmt={"png": True, "trc": False, "csv": False, "npz": False}, legend="",
+                   trig={"src": "C8", "level": 0.9, "slope": "EITHER"}, trig_text="",
+                   nvme={"on": True, "sim": True, "host": "sim", "auto": True, "settle_s": "0.1", "timeout_s": "1",
+                         "retries": "0", "wait_s": 0.1, "gate": False, "sim_seq": "ok"},
+                   force_on_miss=True, autoscale_on_miss=False, autoscale={}, html=True,
+                   arb={"chans": [{"ch": 1, "label": "CH1", "tpl": "SV3", "p": {"vin": "3.3", "t1": "1.65", "dir": "上+下"}}],
+                        "sweep_mode": "each", "nsweep": 2, "cases": [], "end": "off", "off_s": 0.2})
+        cap = C.Capture(links, cfg, log=lambda *_: None, psu=psu)
+        cap.start()
+        cap.th.join(timeout=300)
+        for ln in list(links.values()) + [psu]:
+            ln.close()
+        run = glob.glob(os.path.join(base, "*", "TestID_結果.csv"))[0]
+        rows = list(csv.reader(open(run, encoding="utf-8-sig")))[1:]
+        self.assertEqual([r[6] for r in rows], ["PASS", "記錄"])
+        self.assertIn("不判", rows[1][7])
+        html = open(R.build(os.path.dirname(run)), encoding="utf-8").read()
+        self.assertIn("只記錄 1", html)
+        self.assertIn("只記錄（Ramp down 下電，不判）", html)
+        self.assertNotIn(">FAIL<", html)
+
+
 class PlpHold(unittest.TestCase):
     def test_default_5s(self):
         self.assertGreaterEqual(C.OFF_S_DEF, 5.0)

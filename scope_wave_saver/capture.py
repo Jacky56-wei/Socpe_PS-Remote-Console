@@ -918,6 +918,10 @@ class Capture:
         if x is None:
             return
         rec, note = self._rec(self._nvme_last)
+        if self._ramp_t1(seq) is not None and self._case_powers_off(seq):
+            # 12-08 使用者：「Ramp down 不判 fail 只記錄」→ 下電 case 判定欄寫「記錄」（不是 PASS／FAIL／N/A，報告也不會被當 N/A 拿掉）
+            rec = "記錄"
+            note = "Ramp down（下電）：只記錄 8 CH 下電波形、VIN slew rate、VIN 0 V → RSTn ↓，不判；下電後 DUT 沒電、不認碟"
         self._tid_rows.append([seq, f"Test ID {x['test_id']}", x.get("case", ""), x.get("case_label", ""), x.get("point", ""),
                                how, rec, note, os.path.basename(folder) if folder else ""])
         self._tid_write()
