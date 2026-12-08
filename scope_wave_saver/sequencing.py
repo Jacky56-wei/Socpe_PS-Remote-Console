@@ -29,12 +29,14 @@ from .rails import LOGIC, MASTER_DEF, NAMES, SLAVE_DEF, UNIT_A, VNOM, kind, sort
 ROLE = {MASTER_DEF: "主", SLAVE_DEF: "輔"}
 
 
-def default_rails():
-    """→ [{model, ch, name, kind, on, nom, lo_pct, hi_pct, logic_v, min_ms, max_ms}]（輔在前：VIN 是預設參考）"""
+def default_rails(vnom=None):
+    """→ [{model, ch, name, kind, on, nom, lo_pct, hi_pct, logic_v, min_ms, max_ms}]（輔在前：VIN 是預設參考）
+    vnom = 各 rail 標稱（12-08：rails.vnom_for 依 DUT 給；None = VNOM）"""
+    vnom = vnom or VNOM
     out = []
     for m in (SLAVE_DEF, MASTER_DEF):
         for i, nm in enumerate(NAMES[m]):
-            nom = VNOM.get(nm, 0.0)
+            nom = vnom.get(nm, 0.0)
             out.append({"model": m, "ch": i + 1, "name": nm, "kind": kind(nm), "on": True, "nom": nom,
                         "lo_pct": 10.0, "hi_pct": 90.0, "logic_v": round(0.7 * nom, 3) if nm in LOGIC else None,
                         "min_ms": None, "max_ms": None, "dn_min_ms": None, "dn_max_ms": None})

@@ -2950,13 +2950,19 @@ class WaveSaverUI(tk.Tk):
     def _autoscale_plan(self):
         """強制擷取後 Auto scale：電壓通道用標稱；VIN／VBUS 用這組 ARB 的最高電壓"""
         vtop = self._arb_vtop()
+        try:                                        # 12-08：標稱照 DUT 設計表（PJ2 M.2 的 DDRVPP 1.8、PHYIO 0.91…）
+            from .rails import vnom_for
+            _tpl, _p = self._arb_params()
+            vn_tab = vnom_for((_p or {}).get("vin"), vtop or None)
+        except Exception:  # noqa: BLE001
+            vn_tab = VNOM
         plan = {}
         for m in NCH:
             rows = []
             for i, nm in enumerate(NAMES[m]):
                 if nm in UNIT_A:
                     continue
-                vn = VNOM.get(nm, 0)
+                vn = vn_tab.get(nm, 0)
                 if nm in ("VIN", "VBUS") and vtop > 0:
                     vn = vtop                       # 12-04：PJ2 M.2 VIN 3.3 V 不要被 12 V 標稱撐成 5 V/div
                 if vn:

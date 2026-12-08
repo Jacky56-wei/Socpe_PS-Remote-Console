@@ -9,6 +9,20 @@
 
 ## 更新紀錄
 
+## 0.065 Test ID 10 報告修正（PJ2 M.2）：Rail 時序整理空白、VIN 對 ARB 全 N/A、PHYIO 被雜訊判未到（2026-12-08 使用者：「Test ID 10 · 25 °C report 有些不合理」）
+
+實機 `960GB_20261208_083355_連續`（PJ2 M.2、10 個準位）：
+- **Rail 時序整理 VIN／VBUS／IBUS／BUSPG／DDRVPP／PHYIO 整列空白、Δt 寫「參考」**：rail 標稱 `VNOM` 是 U.2（EQ1）的值
+  （VIN／VBUS 12 V、DDRVPP 2.5、PHYIO 1.2、BUSPG 3.3），M.2 永遠到不了 90 % 門檻。→ `rails.vnom_for(vin, top)`：照 VIN 標稱選 DUT 設計表
+  （PJ2：DDRVPP 1.8、PHYIO 0.91、CORE 0.78、BUSPG 1.8…）的 typ，VIN／VBUS 用這個 case ARB 的最高電壓（Test ID 10 = 該 margin 準位）。
+  上電時序（`sequencing.default_rails(vnom)`）、觸發重試準位、Auto scale 計畫都改用它。**已存的 run 資料夾 Rail 表是擷取當下算的，要重跑才會更新。**
+- **IO 結果摘要「VIN 對 ARB」整欄 N/A**：改用 VIN 穩態（示波器 P Mean）對這個準位的 ARB 電壓，容許同 All in Test arbcheck ±5 %（至少 0.3 V）；
+  輔畫面只有 200 ms、放不下 3 s 的 ARB，只比準位、不比時間。
+- **「到正常輸出」PHYIO 每個準位都「未到」**：P Mean 0.921 V 在設計 0.8963–0.9236 內，但波形等距抽點帶高頻雜訊（最高 0.946）→
+  改成分段平均（每段 = 原始 n 點的平均）。實機 #5 重算：PHYIO「是」（294 點連續在範圍內）。
+  **DDRVPP 仍「未到」是實測**：穩態 1.766 V 比設計 min 1.773 V 低 7 mV（−0.4 %），log 也寫「偏低」。
+- 測試：`tests/test_tid10_m2_nominal.py`。
+
 ## 0.064 Test ID 3 Ramp down 只記錄、不判（2026-12-08 使用者：「Ramp down 不判 fail 只記錄」）
 
 - `TestID_結果.csv` 的 PC recognition：Ramp down（下電）case 寫「**記錄**」（原本是 N/A＋「沒有啟用自動認碟」），備註寫只記錄哪些
