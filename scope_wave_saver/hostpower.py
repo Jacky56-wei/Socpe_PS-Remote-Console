@@ -23,7 +23,25 @@ RETRIES = 1           # 再重開幾次
 # 12-08 實機（Test ID 10 ×3，107.5 % 起）：PS_ON 再重開一次主機還是沒回來，後面每個 case 都一樣 →
 # 使用者：「重試時 DUT 先斷電」→ PS_ON 再重開那次先把 DUT VIN 關掉（retry_off），確認主機本身能開機
 SETTLE_S = 5.0        # 連上之後再等一下（Windows 列舉裝置）
+# 12-08 實機（Test ID 10 ×3 兩輪）：110 % 起主機開機卡住（Q-Code 31／32），DUT 斷電再 PS_ON 重開也回不來 → 主機本身卡住。
+# 使用者選「關主機前先正常關機」：PS_ON 放開前先叫測試主機 OS 關機，等它關好才斷電（不再每個 case 硬斷電）
+SHUTDOWN_S = 30.0     # 送關機指令後最多等多久看到連線斷（心跳 30 s 沒回也算斷）
+SHUTDOWN_SETTLE_S = 8.0  # 連線斷了再等一下（OS 關機收尾、寫完磁碟）才放開 PS_ON
+LINUX_POWEROFF = "(sleep 1; sudo -n systemctl poweroff || systemctl poweroff || sudo -n poweroff) >/dev/null 2>&1 &"
 POLL_S = 1.0
+
+
+def os_shutdown(link):
+    """叫測試主機 OS 正常關機（Linux u2agent：systemctl poweroff；Windows w2agent：@poweroff）。
+    指令背景執行、馬上回來；送不出去丟例外。→ 說明"""
+    h = link.host()
+    win = False
+    try:
+        win = bool(h.is_windows())
+    except Exception:  # noqa: BLE001
+        pass
+    h.run("@poweroff" if win else LINUX_POWEROFF, timeout=15)
+    return "Windows shutdown /s" if win else "Linux systemctl poweroff"
 
 
 def relay_settings(S):
@@ -54,11 +72,14 @@ def open_relay(S):
 
 def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, boot_s=BOOT_S, settle_s=SETTLE_S,
           poll_s=POLL_S, sleep=time.sleep, now=time.monotonic, during_off=None, note=None,
-          retry_after_s=RETRY_AFTER_S, retries=RETRIES, retry_off=None):
+          retry_after_s=RETRY_AFTER_S, retries=RETRIES, retry_off=None, shutdown=None,
+          shutdown_s=SHUTDOWN_S, shutdown_settle_s=SHUTDOWN_SETTLE_S):
     """用繼電器重開測試主機一次。state() → "ok"／"lost"／"off"（u2core.pclink.linux_state）。
     during_off()：主機斷電期間要做的事（12-04：DUT VIN 也斷電再上電，SSD 才會真的 POR）；做完才拉低開機。
     note()：自動連線現在的狀況（pclink.autolink_note）；12-08 實機主機開機後 4 分鐘都沒連回、重開程式馬上連上 →
     等開機時每 60 s 記一次，逾時說明也帶上，下次才看得出卡在哪。
+    shutdown()：PS_ON 放開前先叫 OS 正常關機（12-08），等連線斷（最多 shutdown_s）再等 shutdown_settle_s 才斷電；
+    主機沒連著／送不出去 → 照舊直接斷電。
     retry_off()：開機 retry_after_s 還沒回來、PS_ON 再重開那次，主機斷電期間要做的事（12-08：DUT VIN 先斷電）。
     → (成功, 說明)。任何情況下結束前都會把 PS_ON# 拉回開機。"""
     def stopped():
@@ -66,6 +87,23 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
 
     t0 = now()
     try:
+        if shutdown is not None and state() == "ok":
+            try:
+                how = shutdown()
+                t_sd = now()
+                while state() == "ok" and now() - t_sd < shutdown_s:
+                    if stopped():
+                        return False, "使用者停止"
+                    sleep(poll_s)
+                down = state() != "ok"
+                if down:
+                    sleep(shutdown_settle_s)
+                log(f"⏻ 測試主機先正常關機（{how}）："
+                    + (f"{now() - t_sd:.0f} s 後連線斷了 → 再放開 PS_ON" if down
+                       else f"{shutdown_s:g} s 內連線沒斷（可能沒關機權限）→ 直接放開 PS_ON"))
+            except Exception as e:  # noqa: BLE001
+                log(f"⚠ 測試主機關機指令送不出去（{type(e).__name__}: {e}）→ 直接放開 PS_ON")
+            t0 = now()
         log(f"⏻ 測試主機重開：PS_ON# 放開（{relay.desc() if hasattr(relay, 'desc') else 'USB 繼電器'}）")
         relay.host(False)
         if during_off is not None:

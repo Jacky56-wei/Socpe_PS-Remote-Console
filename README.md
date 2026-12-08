@@ -9,6 +9,15 @@
 
 ## 更新紀錄
 
+## 0.078 斷主機電前先讓 OS 正常關機（2026-12-08 使用者：「the same fail」→ 選「關主機前先正常關機」）
+
+- 實機 Test ID 10 ×3 第二輪（含 0.077）：110 % 主機開機卡住，DUT 斷電再 PS_ON 重開也回不來（「DUT 斷電也一樣」）→ 不是 DUT，是主機本身卡住（Q-Code 31／32），之後每個 case 都回不來。
+  懷疑：每個 case 都在 OS 開著時直接斷 PS_ON（硬斷電），AM5 主機板重新做記憶體訓練，又被 120 s 重試／下一個 case 斷電打斷。
+- `hostpower.cycle(shutdown=…)`：PS_ON 放開前先叫 OS 關機（`hostpower.os_shutdown`：Linux `sudo -n systemctl poweroff`、Windows `@poweroff`），
+  等連線斷（最多 30 s）再等 8 s 才放開 PS_ON；log「⏻ 測試主機先正常關機（…）：x s 後連線斷了 → 再放開 PS_ON」。
+  主機沒連著或指令送不出去 → 照舊直接斷電。開機那段不變（PS_ON 拉低開機）。
+- 測試：`tests/test_host_graceful_off.py`。
+
 ## 0.077 開機卡住重試時 DUT 先斷電（2026-12-08 使用者：「一樣存在主機問題」「這樣不對」→ 選「重試時 DUT 先斷電」）
 
 - 實機 Test ID 10 ×3：105 % 以前都 PASS；107.5 % 起主機關著上電 → 開主機 4 分鐘沒回來，PS_ON 再重開一次也一樣，

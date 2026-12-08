@@ -2357,6 +2357,7 @@ class WaveSaverUI(tk.Tk):
         from . import hostpower as HP
         return lambda log, stop_evt, during_off=None, retry_off=None: HP.reboot(
             L.S, L.linux_state, log=log, stop_evt=stop_evt, during_off=during_off, retry_off=retry_off,
+            shutdown=lambda: HP.os_shutdown(L),
             note=lambda: getattr(L, "autolink_note", "") or getattr(L, "err", ""))
 
     def _host_reboot_now(self):
