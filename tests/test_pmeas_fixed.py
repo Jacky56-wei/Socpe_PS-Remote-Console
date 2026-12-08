@@ -110,7 +110,25 @@ class MeanGateTest(unittest.TestCase):
         g = PM.mean_gate(0.05, -0.1, "NEG")                     # 下電：左緣 → 觸發前
         self.assertAlmostEqual(g[0], 0.7, places=3)
         self.assertAlmostEqual(g[1], 2.7, places=3)
-        self.assertIsNone(PM.mean_gate(0.01, 0.048, "POS"))     # 觸發點在 9.8 格 → 剩不到 1 格 → 整個畫面
+        self.assertIsNone(PM.mean_gate(0.01, 0.048, "POS"))     # 觸發點在 9.8 格 → 剩不到 0.3 格 → 整個畫面
+
+    def test_trigger_near_right_edge(self):
+        """12-08 實機 960GB_20261208_094127：輔 0.05 s/div、Delay 0.2 s（觸發點第 9 格）→ 以前 Gate 放棄、整個畫面平均
+        VIN 3.3 V 算成 0.45 V，「VIN 對 ARB」全 FAIL。→ 9.3–10 格（觸發後 15–50 ms）"""
+        import numpy as np
+        g = PM.mean_gate(0.05, 0.2, "POS")
+        self.assertEqual((g[0], g[1]), (9.3, 10.0))
+        self.assertAlmostEqual(g[2][0], 0.015, places=6)
+        self.assertAlmostEqual(g[2][1], 0.05, places=6)
+        t = np.linspace(-0.45, 0.05, 50001)
+        vin = np.where(t < -0.0153, 0.0, 3.3)                    # 實機 #5：觸發前 15 ms 上電
+        self.assertAlmostEqual(float(np.mean(vin)), 0.45, delta=0.05)     # 以前：整個畫面
+        sel = (t >= g[2][0]) & (t <= g[2][1])
+        self.assertAlmostEqual(float(np.mean(vin[sel])), 3.3, places=6)
+        g = PM.mean_gate(0.05, 0.225, "POS")                     # 第 9.5 格 → 讓開縮到 0.1 格：9.6–10
+        self.assertEqual((g[0], g[1]), (9.6, 10.0))
+        g = PM.mean_gate(0.05, -0.225, "NEG")                    # 下電、觸發點第 0.5 格 → 0–0.4
+        self.assertEqual((g[0], g[1]), (0.0, 0.4))
         g = PM.mean_gate(0.01, 0.035, "POS")                    # 觸發在 8.5 格 → 8.8–10（夾到右緣）
         self.assertEqual(g[1], 10.0)
 
