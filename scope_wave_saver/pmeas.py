@@ -90,7 +90,7 @@ def trig_div(tdiv, delay):
     return 5.0 + float(delay) / float(tdiv)
 
 
-def mean_gate(tdiv, delay, slope="POS"):
+def mean_gate(tdiv, delay, slope="POS", lead_s=0.0):
     """2026-12-07 使用者：「每個 case 抓的波形 P 都有問題，非 ARB 電壓」
     （VIN 90 % = 2.97 V 的 case，整個畫面平均含上電前 0 V → Mean 2.19 V）→ Mean 只算穩定段：
     使用者：「Mean 是穩態後的值」→ 上電（觸發 ↑）= 觸發點後 0.3 格起取 2 格；下電（觸發 ↓）= 觸發點前 0.3 格往前 2 格。
@@ -101,7 +101,10 @@ def mean_gate(tdiv, delay, slope="POS"):
         return None
     if tdiv <= 0:
         return None
-    td = trig_div(tdiv, delay)
+    td = td_trig = trig_div(tdiv, delay)
+    if str(slope or "POS").upper().startswith("NEG") and lead_s:
+        # 12-08 Ramp down：觸發（RSTn ↓）前 lead_s 秒 VIN 已經開始掉（t1 ＋ PLP 撐住）→ 下電前穩態要在那之前
+        td -= float(lead_s) / tdiv
     if str(slope or "POS").upper().startswith("NEG"):
         g0, g1 = td - GATE_MARGIN_DIV - GATE_SPAN_DIV, td - GATE_MARGIN_DIV
     else:
@@ -116,7 +119,7 @@ def mean_gate(tdiv, delay, slope="POS"):
             g0, g1 = td + GATE_MARGIN_MIN_DIV, min(10.0, td + GATE_MARGIN_MIN_DIV + GATE_SPAN_DIV)
         if g1 - g0 < GATE_LAST_DIV:
             return None
-    return round(g0, 3), round(g1, 3), ((g0 - td) * tdiv, (g1 - td) * tdiv)
+    return round(g0, 3), round(g1, 3), ((g0 - td_trig) * tdiv, (g1 - td_trig) * tdiv)
 
 
 def apply_gate(slots, gate):

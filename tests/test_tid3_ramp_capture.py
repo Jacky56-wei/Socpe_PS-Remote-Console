@@ -132,9 +132,13 @@ class CaseTimebase(unittest.TestCase):
         cap, sent, labs = self._cap()
         seq = next(i + 1 for i, lb in enumerate(labs) if "1000" in lb and "down" in lb.lower())
         cap._case_timebase(seq)
-        # 12-08：觸發前 1.3 ×（1 s ＋ PLP 0.1 s）＝ 1.43 s、觸發後 1.3 × VBUS 放電 2 s（猜）＝ 2.6 s → 0.5 s/div、觸發點第 3 格
+        # 12-08：觸發前 1.3 ×（1 s ＋ PLP 0.1 s）＝ 1.43 s ＋ 穩態 0.8 格、觸發後 1.3 × VBUS 放電 2 s（猜）＝ 2.6 s
+        # → 0.5 s/div、觸發點第 4 格
         self.assertIn("TIME_DIV 0.5", sent["slave"])
-        self.assertIn("TRIG_DELAY -1", sent["slave"])
+        self.assertIn("TRIG_DELAY -0.5", sent["slave"])
+        # 輔 Mean 在 VIN 開始掉之前（觸發前 1.15 ×（t1 ＋ PLP）＝ 1.265 s ＝ 2.53 格 → 第 1.47 格前 0.3 格）
+        g = [float(c.split("=")[1].strip(" '")) for c in sent["slave"] if "GateStop" in c]
+        self.assertTrue(g and g[-1] <= 4.0 - 1.1 / 0.5)
         self.assertFalse(any(c.startswith("TIME_DIV") for c in sent["master"]))   # 主（8 CH）照使用者時基
         # 下電 → Mean 在觸發前
         g = [c for c in sent["master"] if "GateStart" in c]

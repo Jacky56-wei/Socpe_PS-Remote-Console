@@ -211,6 +211,20 @@ def tail_means(waves, chans, frac=0.25):
     return out
 
 
+def _levels_by_crossing(y):
+    """波形的 1 %／99 % 電位取中間值，找第一次交越 → (交越前中位數, 交越後中位數)；沒交越 → None"""
+    lo, hi = float(np.percentile(y, 1)), float(np.percentile(y, 99))
+    if hi - lo <= 0:
+        return None
+    mid = 0.5 * (lo + hi)
+    s0 = float(np.median(y[:max(2, len(y) // 1000)])) > mid
+    hit = np.flatnonzero((y > mid) != s0)
+    if not hit.size or hit[0] < 2 or hit[0] > len(y) - 2:
+        return None
+    i = int(hit[0])
+    return float(np.median(y[:i])), float(np.median(y[i:]))
+
+
 def slew_rate(t, y, edge=0.05, min_dv=0.3, full=None):
     """12-07：VIN slew rate。前 5 %／後 5 % 的中位數當起點／終點電壓，10 %→90 % 交越時間 → V/ms。
     full = 這次 ARB 的電壓擺幅（V）：畫面內的變化不到 70 % → 只看到一段 ramp，不算（斜率會對、10–90 % 時間會錯）。
@@ -223,6 +237,14 @@ def slew_rate(t, y, edge=0.05, min_dv=0.3, full=None):
     k = max(2, int(n * edge))
     v0, v1 = float(np.median(y[:k])), float(np.median(y[-k:]))
     dv = v1 - v0
+    if abs(dv) < min_dv or (full and abs(dv) < 0.7 * abs(float(full))):
+        # 12-08 實機（Ramp down t1 3.3 ms，輔 0.2 s/div 觸發點第 1 格）：VIN 在畫面左緣 22 ms 處就掉到 0，
+        # 前 5 % 畫面（20 ms）大半已經是 0 V → 起點電壓抓成 0、算「變化只有 0 V」。→ 改用中間電位第一次交越切成前後兩段，
+        # 各取中位數當起點／終點（前後各自的穩定段比 ramp 長就準）
+        alt = _levels_by_crossing(y)
+        if alt is not None and abs(alt[1] - alt[0]) > abs(dv):
+            v0, v1 = alt
+            dv = v1 - v0
     if abs(dv) < min_dv:
         return {"why": f"畫面內 VIN 變化只有 {dv:+.2f} V（沒有完整的上升／下降，T/div 可能要拉長）"}
     if full and abs(dv) < 0.7 * abs(float(full)):
