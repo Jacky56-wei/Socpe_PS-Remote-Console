@@ -167,6 +167,7 @@ PLP_HOLD_GUESS_S = 0.5   # Ramp down：VIN 掉到 0 之後 DUT PLP 撐住 RSTn �
 VBUS_DIS_GUESS_S = 2.0   # Ramp down：RSTn ↓ 之後 VBUS 放電到 0 V 的時間（第一次猜；之後由波形量到的值更新）
 VBUS_DIS_MAX_S = 20.0    # 上限（輔時基不會開到超過約 30 s 的畫面）
 VBUS_ZERO_V = 0.1        # VBUS ≤ 這個電壓算「放電到 0 V」
+PRE_STEADY_DIV = 0.8     # Ramp down：VIN 開始掉之前至少留 0.8 格穩態（P Mean 量 VIN 下電前電壓、slew 抓起點電壓）
 
 
 def ramp_timebase(t1, down, td0, dl0, hold=PLP_HOLD_GUESS_S, dis=None):
@@ -187,16 +188,22 @@ def ramp_timebase(t1, down, td0, dl0, hold=PLP_HOLD_GUESS_S, dis=None):
             need = max(_snap125(pre / 9.0), td0 or 0.0)
             return need, 4.0 * need
         post = 1.3 * max(float(dis), 0.0)
-        if td0 and (5.0 + float(dl0 or 0.0) / td0) * td0 >= pre and (5.0 - float(dl0 or 0.0) / td0) * td0 >= post:
+        # 12-08 實機 #4（t1 3.3 ms）：PLP 撐 175 ms（前一次量 134 ms）→ VIN 在畫面左緣 22 ms 就掉完，前面幾乎沒有穩態
+        # → 觸發前再多留 PRE_STEADY_DIV 格
+        if td0 and (5.0 + float(dl0 or 0.0) / td0) * td0 >= pre + PRE_STEADY_DIV * td0 \
+                and (5.0 - float(dl0 or 0.0) / td0) * td0 >= post:
             return td0, dl0
         import math
         td = max(_snap125((pre + post) / 9.0), td0 or 0.0)
+
+        def div(td_):
+            return max(1.0, math.ceil((pre / td_ + PRE_STEADY_DIV) * 2.0 - 1e-9) / 2.0)
         for _i in range(12):
-            d = max(1.0, math.ceil(pre / td * 2.0 - 1e-9) / 2.0)
+            d = div(td)
             if d <= 9.5 and (10.0 - d) * td >= post - 1e-12:
                 return td, round((d - 5.0) * td, 12)
             td = _snap125(td * 1.01)
-        return td, round((max(1.0, math.ceil(pre / td * 2.0) / 2.0) - 5.0) * td, 12)
+        return td, round((div(td) - 5.0) * td, 12)
     need = _snap125(1.25 * t1 / 7.0)
     if not td0 or need <= td0:
         return td0, dl0
@@ -1050,16 +1057,20 @@ class Capture:
                 self.log(f"⚠ 第 {seq} 次輔時基設定失敗：{type(e).__name__}: {e}")
         slope = "NEG" if down else "POS"
         tb = getattr(self, "_slave_tb_cur", None)
-        key = (slope, tb)
-        if key == getattr(self, "_gate_key", ("POS", None)):          # 跟上一次（或開跑時設的上電 Gate）一樣 → 不重送
+        key = (slope, tb, round(getattr(self, "_plp_hold", 0.0), 3) if down and t1 is not None else None)
+        if key == getattr(self, "_gate_key", ("POS", None, None)):          # 跟上一次（或開跑時設的上電 Gate）一樣 → 不重送
             return
         self._gate_key = key
+        lead = 0.0
+        if down and t1 is not None:      # 12-08：Ramp down 輔的 VIN 在觸發前 t1 ＋ PLP 撐住時間就開始掉 → Mean 要在那之前
+            lead = 1.15 * (t1 + getattr(self, "_plp_hold", PLP_HOLD_GUESS_S))
         for ln in self.links.values():
             slots = (getattr(self, "_pm_slots", {}) or {}).get(ln.model) or []
             if not slots:
                 continue
             try:
-                gate = PM.mean_gate(_tnum(ln.q("TIME_DIV?")), _tnum(ln.q("TRIG_DELAY?")), slope)
+                gate = PM.mean_gate(_tnum(ln.q("TIME_DIV?")), _tnum(ln.q("TRIG_DELAY?")), slope,
+                                    lead_s=lead if ln is ss else 0.0)
                 PM.apply_gate(slots, gate)
                 for i, sl in enumerate(slots, 1):
                     if sl.get("param") == "MEAN" and sl.get("where", "scope") == "scope" and sl.get("p"):
@@ -1074,7 +1085,7 @@ class Capture:
     def _restore_timebase(self):
         tb, self._slave_tb0 = getattr(self, "_slave_tb0", None), None
         cur, self._slave_tb_cur = getattr(self, "_slave_tb_cur", None), None
-        self._gate_key = ("POS", None)
+        self._gate_key = ("POS", None, None)
         if not tb or not tb[0] or cur is None or cur == tb:
             return
         try:

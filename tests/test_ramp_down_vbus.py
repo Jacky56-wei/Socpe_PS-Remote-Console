@@ -62,14 +62,16 @@ class Timebase(unittest.TestCase):
                     self.assertTrue(_is125(td), td)
                     self.assertGreaterEqual(td, 0.02)
                     self.assertGreaterEqual(d, 1.0 - 1e-9)                      # 前面看得到 VIN 穩態
-                    self.assertGreaterEqual(d * td, 1.3 * (t1 + hold) - 1e-9)    # 觸發前包住 VIN ramp ＋ PLP
+                    self.assertGreaterEqual(d * td, 1.3 * (t1 + hold) + C.PRE_STEADY_DIV * td - 1e-9)  # 包住 VIN ramp ＋ PLP ＋ 穩態
                     self.assertGreaterEqual((10 - d) * td, 1.3 * dis - 1e-9)     # 觸發後包住 VBUS 放電
                     self.assertAlmostEqual(d * 2, round(d * 2))                  # 0.5 格刻度
 
     def test_real_case(self):
         td, dl = C.ramp_timebase(0.00165, True, 0.02, -0.0036, 0.138, 2.0)
         self.assertEqual(td, 0.5)
-        self.assertAlmostEqual(5 + dl / td, 1.0)
+        self.assertAlmostEqual(5 + dl / td, 1.5)                 # 0.36 格 ramp＋PLP ＋ 0.8 格穩態 → 第 1.5 格
+        td, dl = C.ramp_timebase(0.0033, True, 0.02, -0.0036, 0.134, 1.2)
+        self.assertGreaterEqual((5 + dl / td) * td - 0.175 - 0.0033, 0.5 * td)   # 12-08 #4：PLP 實際 175 ms 也留得到穩態
 
     def test_user_timebase_enough(self):
         self.assertEqual(C.ramp_timebase(0.00165, True, 1.0, -3.0, 0.138, 2.0), (1.0, -3.0))   # 前 2 s、後 8 s
@@ -138,6 +140,26 @@ class ZoomPng(unittest.TestCase):
 
     def test_nothing(self):
         self.assertIsNone(FG.ramp_zoom_png({}, {}, "/nonexistent/z.png"))
+
+
+class SlewLeftEdge(unittest.TestCase):
+    def test_ramp_near_left_edge(self):
+        """12-08 實機 #4：輔 0.2 s/div、VIN 在畫面左緣 22 ms 處就掉（前 5 % 畫面大半是 0 V）→ 以前算「變化只有 0 V」"""
+        t = np.linspace(-0.2, 1.8, 200001)
+        y = np.clip(3.3 * (1 - (t + 0.1786) / 0.0033), 0, 3.3)
+        r = FG.slew_rate(t, y, full=3.3)
+        self.assertNotIn("why", r)
+        self.assertAlmostEqual(r["VIN"], -1.0, delta=0.02)
+        self.assertAlmostEqual(r["v_from"], 3.3, delta=0.01)
+
+
+class MeanGateLead(unittest.TestCase):
+    def test_lead(self):
+        from scope_wave_saver import pmeas as PM
+        g = PM.mean_gate(0.5, -0.5, "NEG", lead_s=1.265)        # 觸發第 4 格、VIN 在觸發前 1.1 s 開始掉
+        self.assertEqual(g[0], 0.0)
+        self.assertAlmostEqual(g[1], 1.17, places=2)
+        self.assertAlmostEqual(g[2][1], (1.17 - 4.0) * 0.5, places=2)   # PC 用的時間仍相對觸發
 
 
 class Report(unittest.TestCase):

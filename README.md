@@ -9,6 +9,15 @@
 
 ## 更新紀錄
 
+## 0.070 Ramp down：VIN 下降前多留穩態、slew 起點電壓、輔 P Mean 避開 ramp（2026-12-08 實機 Test ID 3 `960GB_20261208_100900_連續`）
+
+- **#4（t1 3.3 ms down）slew 沒算到**：PLP 這次撐 175 ms（#2 量到 134 ms）→ VIN 在輔畫面左緣 22 ms 就掉完；`slew_rate` 用前 5 % 畫面（20 ms）的中位數當起點，
+  大半已經是 0 V → 「變化只有 0 V」。→ 前後 5 % 算不出完整擺幅時，改用中間電位第一次交越切成前後兩段各取中位數（實機 #4 重算 −1.00 V/ms、10–90 % 2.61 ms）。
+- **輔時基**：Ramp down 觸發前除了 1.3 ×（t1 ＋ PLP 撐住）再多留 0.8 格穩態（`PRE_STEADY_DIV`）。實機 t1 1.65 ms → 0.5 s/div、觸發點第 1.5 格。
+- **輔 P Mean（下電前 VIN／VBUS／BUSPG）**：以前取觸發點前 0.3–2.3 格，Ramp down 時 VIN 早已在掉／是 0 V（實機 #4 VIN 0.055 V、#6 0.12 V、#10 2.39 V）。
+  → `pmeas.mean_gate(…, lead_s)`：輔的 Gate 再往前讓 1.15 ×（t1 ＋ PLP 撐住），取 VIN 開始掉之前的穩態；主（8 CH）照舊（觸發前各 rail 還在）。
+- 測試：`tests/test_ramp_down_vbus.py` 加 `SlewLeftEdge`、`MeanGateLead`；`test_tid3_ramp_capture` 更新輔時基預期。
+
 ## 0.069 HTML 報告不放 .csv／.trc 檔案連結（2026-12-08 使用者：「HTML 不要點 csv … 那些檔案，因為只會提供 html 出去，點了會沒檔案」）
 
 - 以前每個 case 段落最後有「原始波形：P量測.csv · 主_8208HD_C1_CORE.csv …」連結（相對路徑），只把 `報告.html` 寄出去時全部點不開。
