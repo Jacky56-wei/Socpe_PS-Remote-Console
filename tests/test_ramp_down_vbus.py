@@ -101,7 +101,7 @@ class VbusLearn(unittest.TestCase):
         self.assertIsNone(r["vbus_dis_ms"])
         self.assertAlmostEqual(r["vbus_end_v"], 1.0, delta=0.02)
         self.assertLess(cap._vbus_dis, 3.0)
-        self.assertTrue(any("停在" in s for s in logs))
+        self.assertTrue(any("停在" in s and "主機板漏電" in s for s in logs))
 
     def test_still_dropping_extends(self):
         cap, logs = _cap()
@@ -152,11 +152,13 @@ class Report(unittest.TestCase):
             return dict({"seq": seq, "means": {"VIN": 3.3}, "img": None, "how": "", "nv": "", "link": ""}, **kw)
         g = [("Case 1 t1 1.65 ms Ramp up", "up", 3.3, [it(1)]),
              ("Case 2 t1 1.65 ms Ramp down", "down", 3.3, [it(2, vbus_dis=1350.0, vbus_end=0.05)]),
-             ("Case 4 t1 3.3 ms Ramp down", "down", 3.3, [it(4, vbus_end=1.02)])]
+             ("Case 4 t1 3.3 ms Ramp down", "down", 3.3, [it(4, vbus_end=0.89, vbus_stuck=True)]),
+             ("Case 6 t1 7.7 ms Ramp down", "down", 3.3, [it(6, vbus_end=1.5)])]
         out = R._result_html(g, H.escape, lambda p: p, "Test ID 3", "3.3", "")
         self.assertIn("RSTn ↓ → VBUS ≤ 0.1 V (ms)", out)
         self.assertIn("<td>1350</td>", out)
-        self.assertIn("未到 0 V（1.02 V）", out)
+        self.assertIn("停在 0.89 V（主機板漏電）", out)      # 12-08 實機：DUT 斷電後主機板漏電
+        self.assertIn("停在 1.50 V（還在放電）", out)
 
 
 if __name__ == "__main__":
