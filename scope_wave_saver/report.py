@@ -584,6 +584,39 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
     return _result_html(groups, e, img_src, tname, vin, ch_tbl, wave=wave)
 
 
+ENV_DIR = "測試環境照片"
+
+
+def env_photo_paths(run_dir):
+    """12-08 使用者：「HTML 再加入測試環境照片」→ 這次 run 資料夾、或存檔資料夾（run 的上一層）裡的「測試環境照片」資料夾，
+    jpg／png／bmp 依檔名排序；run 自己有就只用 run 的（同一個存檔資料夾換了環境時，放在 run 裡優先）"""
+    from u2core import envphoto as EP
+    for d in (os.path.join(run_dir, ENV_DIR), os.path.join(os.path.dirname(os.path.abspath(run_dir)), ENV_DIR)):
+        if os.path.isdir(d):
+            fs = sorted(os.path.join(d, f) for f in os.listdir(d) if EP.allowed(os.path.join(d, f)))
+            if fs:
+                return fs
+    return []
+
+
+def _env_photos(run_dir, log=None):
+    """資料夾裡的照片帶進報告「測試環境照片」段落（u2core.envphoto：base64 內嵌，只寄 HTML 也看得到）；
+    圖說 = 檔名（去掉副檔名、底線換成空格）。UI 另外加的照片照樣保留。"""
+    from u2core import envphoto as EP
+    fs = env_photo_paths(run_dir)
+    if not fs:
+        return 0
+    have = {p["path"] for p in EP.list_photos()}
+    n0 = EP.count()
+    EP.add_paths(fs)
+    for i, p in enumerate(EP.list_photos()):
+        if i >= n0 and p["path"] not in have:
+            EP.set_caption(i, os.path.splitext(os.path.basename(p["path"]))[0].replace("_", " "))
+    if log:
+        log(f"📷 測試環境照片 {len(fs)} 張（{os.path.dirname(fs[0])}）→ 報告")
+    return len(fs)
+
+
 def build(run_dir, out=None, log=None):
     """run 資料夾 → 報告.html（回傳路徑）。版面用 All in Test 共用的 u2core.htmlreport.write_summary（原樣呼叫，不改格式）。
     每一次擷取（ARB case）一段：實圖、ARB 波形、各通道波形（12-02 使用者後來要求放進來）。"""
@@ -705,6 +738,7 @@ def build(run_dir, out=None, log=None):
         pseq = ""
         if log:
             log(f"⚠ Power Sequence 總表失敗：{type(e).__name__}: {e}")
+    _env_photos(run_dir, log)
     HR.write_summary(out, title, page="Dual Scope ＋ N6705", subtitle=arb.get("name") or "只擷取", verdict=verdict,
                      cards=cards, sections=sections, tables=tables, notes=[r_note] if r_note else [],
                      header=_header(info, caps, end), embed=True, cases=cases, key_points=kp, extra_html=pseq)
