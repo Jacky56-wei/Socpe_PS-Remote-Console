@@ -1,0 +1,137 @@
+# -*- coding: utf-8 -*-
+"""2026-12-08 使用者：「可以多一個功能加入 test id 排程嗎」「UI 給我一個可以加入 test id 的功能，晚上可以放下去跑」
+→ ② 下方「Test ID 排程」：10×3, 3×3, 11×3 依序跑，一個跑完自動下一個；停止／出錯／掉盤停止 → 排程結束。"""
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+
+_TOOL = os.environ.get("U2_TOOL_DIR") or "/workspace/Autotest_tool"
+if os.path.isdir(os.path.join(_TOOL, "u2core")) and _TOOL not in sys.path:
+    sys.path.insert(0, _TOOL)
+try:
+    import u2core.arbmodule  # noqa: F401
+    HAVE_U2 = True
+except Exception:  # noqa: BLE001
+    HAVE_U2 = False
+
+
+class FakeCap:
+    def __init__(self, n):
+        self.running = True
+        self.cfg = {"count": n}
+        self.run_dir = tempfile.mkdtemp()
+
+    def stop(self):
+        pass
+
+
+@unittest.skipUnless(HAVE_U2, "需要 Autotest_tool u2core（U2_TOOL_DIR）")
+class ScheduleTest(unittest.TestCase):
+    def setUp(self):
+        from scope_wave_saver import gui as G
+        self.a = a = G.WaveSaverUI(demo=True, settings=os.path.join(tempfile.mkdtemp(), "s.json"))
+        self.addCleanup(lambda: a.destroy())
+        a.geometry("1920x1080")
+        a.update()
+        self.started = []
+
+        def fake_start(loops=None):
+            self.started.append((a.v["arb_tpl"].get(), loops))
+            a.cap = FakeCap(loops)
+            a._run_case, a._run_t0, a._run_t00, a._prog_d, a._run_tpl = None, None, None, None, None
+        a.start_arb_capture = fake_start
+        a.after = lambda ms, fn=None, *args: fn(*args) if fn and ms == 3000 else a.tk.call("after", ms, a.register(fn)) if fn else None
+
+    def _finish(self, kind="finished"):
+        a = self.a
+        a.cap.running = False
+        a._on_cap(kind, {"n": 1, "dir": a.cap.run_dir, "msg": "x"})
+
+    def test_parse(self):
+        a = self.a
+        self.assertEqual(a._sched_parse("10×3, 3x3；TID11*2 → Test ID 12, 5×1次"),
+                         [("SV10", 3), ("SV3", 3), ("SV11", 2), ("SV12", 1), ("SV5", 1)])
+        self.assertEqual(a._sched_parse(""), [])
+        with self.assertRaises(ValueError):
+            a._sched_parse("7×3")
+        with self.assertRaises(ValueError):
+            a._sched_parse("10×0")
+
+    def test_add_current(self):
+        a = self.a
+        a.v["sched"].set("")
+        a._pick_tpl("SV10")
+        a.v["arb_loops"].set("3")
+        a._sched_add()
+        a._pick_tpl("SV3")
+        a._sched_add()
+        self.assertEqual(a.v["sched"].get(), "10×3, 3×3")
+        self.assertIn("Test ID 10 ×3", a.v_sched_sum.get())
+        self.assertIn("共約", a.v_sched_sum.get())
+
+    def test_runs_in_order(self):
+        a = self.a
+        a.v["sched"].set("10×3, 3×2, 11×1")
+        a.sched_start()
+        self.assertEqual(self.started, [("SV10", 3)])
+        self.assertIn("排程跑中 1/3", a.v_sched_sum.get())
+        self.assertEqual(str(a.btn_sched.cget("state")), "disabled")
+        self._finish()
+        self.assertEqual(self.started[-1], ("SV3", 2))
+        self.assertEqual(a.v["arb_loops"].get(), "2")
+        self._finish()
+        self.assertEqual(self.started[-1], ("SV11", 1))
+        self._finish()
+        self.assertIsNone(a._sched)
+        self.assertEqual(len(self.started), 3)
+        self.assertIn("全部 3 項跑完", a.v_status.get())
+        self.assertEqual(str(a.btn_sched.cget("state")), "normal")
+
+    def test_stop_ends_schedule(self):
+        a = self.a
+        a.v["sched"].set("10×1, 3×1")
+        a.sched_start()
+        a.stop_capture()
+        self._finish()
+        self.assertEqual(len(self.started), 1)
+        self.assertIsNone(a._sched)
+        self.assertIn("已停止", a.v_status.get())
+
+    def test_error_ends_schedule(self):
+        a = self.a
+        a.v["sched"].set("10×1, 3×1")
+        a.sched_start()
+        self._finish("error")
+        self.assertEqual(len(self.started), 1)
+        self.assertIsNone(a._sched)
+
+    def test_drop_stop_ends_schedule(self):
+        a = self.a
+        a.v["sched"].set("10×1, 3×1")
+        a.sched_start()
+        a._drop_seq = 2
+        self._finish()
+        self.assertEqual(len(self.started), 1)
+        self.assertIn("掉盤停止", a.v_status.get())
+
+    def test_not_started_ends(self):
+        a = self.a
+        a.start_arb_capture = lambda loops=None: None      # 例：N6705 沒連線 → 沒開始
+        a.v["sched"].set("10×1")
+        a.sched_start()
+        self.assertIsNone(a._sched)
+        self.assertIn("沒開始", a.v_status.get())
+
+    def test_visible(self):
+        a = self.a
+        a.update()
+        self.assertTrue(a.btn_sched.winfo_ismapped())
+        self.assertGreater(a.btn_sched.winfo_height(), 10)
+        self.assertIn("sched", __import__("scope_wave_saver.gui", fromlist=["x"]).SAVE_KEYS)
+
+
+if __name__ == "__main__":
+    unittest.main()
