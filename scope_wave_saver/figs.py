@@ -343,7 +343,7 @@ def ramp_zoom_png(named, r, path, title="", down=False, vbus=None):
         if vb.get("vbus_dis_ms") is not None:
             td_ = float(vb["vbus_dis_ms"]) / 1e3
             ax.axvline(td_ * k, color="#8250DF", lw=0.8, ls="--")
-            notes.append(f"RSTn ↓ → VBUS ≤ 0.1 V {vb['vbus_dis_ms']:.0f} ms")
+            notes.append(f"RSTn ↓ → VBUS ≤ 0.2 V {vb['vbus_dis_ms']:.0f} ms")
         elif vb.get("vbus_end_v") is not None:
             notes.append(f"VBUS 畫面結束 {vb['vbus_end_v']:.2f} V" + ("（停住：主機板漏電）" if vb.get("vbus_stuck") else "（還在放電）"))
         if notes:

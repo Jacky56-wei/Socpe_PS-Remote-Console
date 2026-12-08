@@ -166,7 +166,7 @@ def wait_idle(link, to=10.0):
 PLP_HOLD_GUESS_S = 0.5   # Ramp down：VIN 掉到 0 之後 DUT PLP 撐住 RSTn 的時間（第一次猜；之後由波形量到的值更新）
 VBUS_DIS_GUESS_S = 2.0   # Ramp down：RSTn ↓ 之後 VBUS 放電到 0 V 的時間（第一次猜；之後由波形量到的值更新）
 VBUS_DIS_MAX_S = 20.0    # 上限（輔時基不會開到超過約 30 s 的畫面）
-VBUS_ZERO_V = 0.1        # VBUS ≤ 這個電壓算「放電到 0 V」
+VBUS_ZERO_V = 0.2        # VBUS ≤ 這個電壓算「放電到 0 V」（12-08 使用者：主機板漏電改善後 VBUS 殘留約 100 mV → 門檻 0.1 → 0.2 V）
 PRE_STEADY_DIV = 0.8     # Ramp down：VIN 開始掉之前至少留 0.8 格穩態（P Mean 量 VIN 下電前電壓、slew 抓起點電壓）
 
 
@@ -1529,11 +1529,11 @@ class Capture:
         return r
 
     def _vbus_learn(self, seq, waves):
-        """12-08 使用者：「VBUS 也要抓到放電 0 V 波形」→ Ramp down 觸發（RSTn ↓，t = 0）之後 VBUS 降到 ≤ 0.1 V 的時間，
+        """12-08 使用者：「VBUS 也要抓到放電 0 V 波形」→ Ramp down 觸發（RSTn ↓，t = 0）之後 VBUS 降到 ≤ 0.2 V（VBUS_ZERO_V） 的時間，
         下一個 Ramp down 的輔時基觸發後照這個量（× 1.3）開：
           · 畫面內有放到 0 V → 記時間
           · 停在某個電壓不再降（主機開著時 PERST#／CLKREQ# pull-up 反灌 VBUS，見 README 0.038「VBUS 殘留 1 V」）→ 記停住的電壓，不再拉長
-          · 畫面結束還在降 → 用最後半段估指數放電、算到 0.1 V 的時間，下一次拉長（最多 VBUS_DIS_MAX_S）
+          · 畫面結束還在降 → 用最後半段估指數放電、算到 VBUS_ZERO_V 的時間，下一次拉長（最多 VBUS_DIS_MAX_S）
         → {"vbus_dis_ms", "vbus_end_v", "vbus_stuck"}；沒有 VBUS／觸發後沒有資料 → {}"""
         ss = self.links["slave"]
         ch = next((c for c, nm in (self.cfg.get("chans") or {}).get(ss.model, []) if nm == "VBUS"), None)

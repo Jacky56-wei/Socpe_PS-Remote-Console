@@ -306,7 +306,7 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case", 
                 why = "主機板漏電" if any(it.get("vbus_stuck") for it in ends) else "還在放電"
                 cells += ("<td>" + (f"{sum(vals) / len(vals):.0f}" if vals else (f"停在 {end:.2f} V（{why}）" if ends else "—"))
                           + "</td>")
-            rows.append(f"<tr><td>RSTn ↓ → VBUS ≤ 0.1 V (ms)</td>{cells}</tr>")
+            rows.append(f"<tr><td>RSTn ↓ → VBUS ≤ 0.2 V (ms)</td>{cells}</tr>")
         for i in range(ntry):
             cells = ""
             for g in gs:

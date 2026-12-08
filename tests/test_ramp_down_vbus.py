@@ -116,6 +116,14 @@ class VbusLearn(unittest.TestCase):
         self.assertLessEqual(cap._vbus_dis, C.VBUS_DIS_MAX_S)
         self.assertTrue(any("拉長" in s for s in logs))
 
+    def test_100mv_residual_counts_as_zero(self):
+        """12-08 使用者：主機板漏電改善後 VBUS 殘留約 100 mV → 算放到 0 V（門檻 0.2 V），不再寫「停在 0.10 V」"""
+        cap, logs = _cap()
+        t, vin, vbus, rst = _down_waves(tau=0.2, floor=0.1)
+        r = cap._vbus_learn(2, {("6104B", 2): (t, vbus)})
+        self.assertIsNotNone(r["vbus_dis_ms"])
+        self.assertNotIn("vbus_stuck", r)
+
     def test_no_vbus(self):
         cap, _ = _cap()
         self.assertEqual(cap._vbus_learn(2, {}), {})
@@ -186,7 +194,7 @@ class Report(unittest.TestCase):
              ("Case 4 t1 3.3 ms Ramp down", "down", 3.3, [it(4, vbus_end=0.89, vbus_stuck=True)]),
              ("Case 6 t1 7.7 ms Ramp down", "down", 3.3, [it(6, vbus_end=1.5)])]
         out = R._result_html(g, H.escape, lambda p: p, "Test ID 3", "3.3", "")
-        self.assertIn("RSTn ↓ → VBUS ≤ 0.1 V (ms)", out)
+        self.assertIn("RSTn ↓ → VBUS ≤ 0.2 V (ms)", out)
         self.assertIn("<td>1350</td>", out)
         self.assertIn("停在 0.89 V（主機板漏電）", out)      # 12-08 實機：DUT 斷電後主機板漏電
         self.assertIn("停在 1.50 V（還在放電）", out)
