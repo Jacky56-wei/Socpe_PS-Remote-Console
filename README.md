@@ -9,6 +9,14 @@
 
 ## 更新紀錄
 
+## 0.064 Test ID 3 Ramp down 只記錄、不判（2026-12-08 使用者：「Ramp down 不判 fail 只記錄」）
+
+- `TestID_結果.csv` 的 PC recognition：Ramp down（下電）case 寫「**記錄**」（原本是 N/A＋「沒有啟用自動認碟」），備註寫只記錄哪些
+  （8 CH 下電波形、VIN slew rate、VIN 0 V → RSTn ↓）、下電後 DUT 沒電不認碟。
+- 報告：「記錄」不是 N/A，Test ID 結果表不會被拿掉；總判定只看 PASS／FAIL（down 不會把整份拉成 FAIL）；關鍵量測寫「只記錄 n」；
+  每個 case 段落的判定欄空白、明細多一列「判定：只記錄（Ramp down 下電，不判）」。PLP 列 0.063 已改「—（下電）」。
+- 測試：`tests/test_tid3_ramp_capture.py` 加 `DownRecordOnly`（模擬跑 up＋down）。
+
 ## 0.063 Test ID 3 報告：波形每個 t1 一列、Power On／Power Off 並排；Ramp down 的 PLP 列不判 Fail（2026-12-07 看示範報告後使用者「改成你建議」）
 
 - **Test Result Waveform**：Test ID 3 改照 12-04 人工報告——每個 t1 一列，左 Power On（Ramp up：VIN 上升＋8 CH 上電）、

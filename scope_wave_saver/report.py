@@ -210,7 +210,10 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
         ch = ((js.get("arb") or {}).get("channels") or [{}])[0]
         nv = js.get("nvme") or {}
         v = pcr.get(str(seq), "")
-        if v not in ("PASS", "FAIL"):
+        rec_only = v == "記錄"                                             # 12-08 Ramp down：只記錄、不判
+        if rec_only:
+            v = ""
+        elif v not in ("PASS", "FAIL"):
             v = ("PASS" if nv.get("result") == "OK" else "FAIL") if nv.get("result") else ""
         case = _uniq_join((f"Case {ch['case']}" if ch.get("case") else "", ch.get("case_label", ""), ch.get("sweep", "")))
         title = f"#{seq}　" + (f"{ch.get('template_name', '')}　{case}" if ch else "只擷取") + \
@@ -222,7 +225,8 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
                                                 f"{ch['duration_s'] * 1e3:.1f} ms" if ch.get("duration_s") else "") if x)),
                ("NVMe", " ".join(str(x) for x in (nv.get("result", ""), f"找到 {nv['found']} 顆" if "found" in nv else "",
                                                  nv.get("link") or "", nv.get("detail") or "") if x)),
-               ("備註", js.get("gap_before", "")), ("資料夾", os.path.basename(folder))]
+               ("備註", js.get("gap_before", "")), ("資料夾", os.path.basename(folder))] + \
+            ([("判定", "只記錄（Ramp down 下電，不判）")] if rec_only else [])
         img = os.path.join(folder, f"{pre}畫面_上下.png")
         extra = [(cap_, os.path.join(folder, f"{pre}{fn}")) for cap_, fn in (("ARB 波形（這個 case）", "ARB波形.png"),
                                                                            ("各通道波形（PC 繪圖）", "波形.png"))
@@ -623,7 +627,9 @@ def build(run_dir, out=None, log=None):
                    f"{len(nv)} 次 rescan：OK {nv.count('OK')} 次" + (f"，異常 {len(badseq)} 次（序號 {'、'.join(badseq)}）" if badseq else "")))
     if t_rows and pcr:
         kp.append(("FAIL" if "FAIL" in pcr else "PASS", "PC recognition",
-                   f"PASS {pcr.count('PASS')}、FAIL {pcr.count('FAIL')}" + (f"、N/A {len(t_rows) - len(pcr)}" if len(t_rows) > len(pcr) else "")))
+                   f"PASS {pcr.count('PASS')}、FAIL {pcr.count('FAIL')}"
+                   + (f"、只記錄 {n_rec}" if (n_rec := sum(1 for r in t_rows if len(r) > 6 and r[6] == '記錄')) else "")
+                   + (f"、N/A {len(t_rows) - len(pcr) - n_rec}" if len(t_rows) > len(pcr) + n_rec else "")))
     kp.append(("", "觸發", f"主觸發 {how.count('主觸發')} 次、強制擷取 {n_force} 次、沒存波形 {n_miss} 次"))
     if r_rows:
         rh = {h: i for i, h in enumerate(r_head)}
