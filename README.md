@@ -9,6 +9,12 @@
 
 ## 更新紀錄
 
+## 0.073 VBUS「放電到 0 V」門檻 0.1 → 0.2 V（2026-12-08 使用者：「VBUS 現在是 100 mV」）
+
+- 主機板漏電改善後，Ramp down 後 VBUS 殘留約 100 mV，剛好卡在舊門檻 0.1 V → 有時算放到 0 V、有時寫「停在 0.10 V」，報告不一致。
+- `VBUS_ZERO_V` 改 0.2 V：100 mV 一律算放電到 0 V，記 RSTn ↓ 後多久降到 0.2 V；報告列名、放大圖標註跟著改「≤ 0.2 V」。仍只記錄、不判。
+- 測試：`tests/test_ramp_down_vbus.py` 加 `test_100mv_residual_counts_as_zero`。
+
 ## 0.072 Ramp down t1 長（≥ 數百 ms）：觸發後也包住整段 t1（2026-12-08 實機 Test ID 3 #26）
 
 - #26（t1 5000 ms down）：PLP 撐不到 VIN 掉完，RSTn 在 ramp 中間就拉低（= 觸發），觸發後 VIN 還要再掉約 3–4 s；輔畫面觸發後只留了 VBUS 放電的 1.3 × 1.4 s
