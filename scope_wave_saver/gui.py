@@ -2343,7 +2343,7 @@ class WaveSaverUI(tk.Tk):
     def _host_reboot_fn(self):
         """→ fn(log, stop_evt) → (成功, 說明)；沒有測試主機連線 → None"""
         if self.demo:
-            def sim(log, stop_evt, during_off=None, retry_off=None):
+            def sim(log, stop_evt, during_off=None, retry_off=None, **_kw):
                 log("⏻（示範）PS_ON 重開測試主機")
                 if during_off is not None:
                     m = during_off()
@@ -2355,8 +2355,9 @@ class WaveSaverUI(tk.Tk):
         if L is None:
             return None
         from . import hostpower as HP
-        return lambda log, stop_evt, during_off=None, retry_off=None: HP.reboot(
-            L.S, L.linux_state, log=log, stop_evt=stop_evt, during_off=during_off, retry_off=retry_off,
+        return lambda log, stop_evt, during_off=None, retry_off=None, **kw: HP.reboot(
+            L.S, L.linux_state, log=log, stop_evt=stop_evt, during_off=during_off, retry_off=retry_off, **kw,
+            shutdown=lambda: HP.os_shutdown(L),
             note=lambda: getattr(L, "autolink_note", "") or getattr(L, "err", ""))
 
     def _host_reboot_now(self):
@@ -3031,6 +3032,7 @@ class WaveSaverUI(tk.Tk):
         self._cap_last = "—"
         self._run_tpl = (cfg.get("arb") or {}).get("chans", [{}])[0].get("tpl") if cfg.get("arb") else None
         self._run_case, self._run_t0, self._run_t00, self._prog_d = None, None, time.monotonic(), None
+        self._run_round = None
         if self._run_tpl:
             self._case_stat[self._run_tpl] = {}
             self._case_fill()
@@ -3064,6 +3066,21 @@ class WaveSaverUI(tk.Tk):
             return "0:00"
         sec = int(time.monotonic() - t0)
         return f"{sec // 3600}:{sec // 60 % 60:02d}:{sec % 60:02d}" if sec >= 3600 else f"{sec // 60}:{sec % 60:02d}"
+
+    def _case_clear_marks(self):
+        """換下一輪（循環）→ case 表「進度」欄全部清空（記著的也清）"""
+        tpl = getattr(self, "_run_tpl", None)
+        if tpl:
+            self._case_stat.pop(tpl, None)
+        tv = getattr(self, "tv_case", None)
+        if tv is None or not tpl or self.v["arb_tpl"].get() != tpl:
+            return
+        for iid in tv.get_children(""):
+            try:
+                tv.set(iid, "stat", "")
+                tv.item(iid, tags=tuple(t for t in tv.item(iid, "tags") if not t.startswith("st_")))
+            except tk.TclError:
+                pass
 
     def _case_mark(self, idx, txt, tag):
         """case 表「進度」欄（擷取中）；切到別的 Test ID 也記著，切回來還看得到"""
@@ -3137,6 +3154,12 @@ class WaveSaverUI(tk.Tk):
             # → 換 case、或同一 case 已結束又再跑（循環）都重新計時；沒帶 case 的進度（開始前認碟）不蓋 case 表，
             #   已結束的 case 保留 ✓／✗ 結果
             ci = d.get("case_idx")
+            rd = d.get("round")
+            if ci is not None and rd is not None and rd != getattr(self, "_run_round", None):
+                # 12-08 使用者：「進行第二輪測試進度要刷新，有停留在第一輪結果」→ 換輪就清掉上一輪的進度欄
+                if getattr(self, "_run_round", None) is not None:
+                    self._case_clear_marks()
+                self._run_round = rd
             if ci is not None and (ci != self._run_case or self._run_t0 is None):
                 self._run_case, self._run_t0 = ci, time.monotonic()
             self._prog_d = d
