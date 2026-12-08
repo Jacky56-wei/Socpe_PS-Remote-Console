@@ -251,7 +251,8 @@ class DownRecordOnly(unittest.TestCase):
         self.assertEqual([r[6] for r in rows], ["PASS", "記錄"])
         self.assertIn("不判", rows[1][7])
         html = open(R.build(os.path.dirname(run)), encoding="utf-8").read()
-        self.assertIn("只記錄 1", html)
+        # 12-08：一頁式總結改「Test case 結果」表（All in Test §0.313）→ Ramp down 那列寫「記錄」；舊版 All in Test → 關鍵量測「只記錄 1」
+        self.assertTrue("只記錄 1" in html or "<td>t1 1.65 ms Ramp down</td><td>記錄</td>" in html)
         self.assertIn("只記錄（Ramp down 下電，不判）", html)
         self.assertNotIn(">FAIL<", html)
 
