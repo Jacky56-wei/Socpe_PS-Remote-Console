@@ -114,10 +114,37 @@ class CycleTest(unittest.TestCase):
         """12-08 實機：開機後 4 分鐘沒連回、重開程式馬上連上 → 等開機時每 60 s 記自動連線狀況，逾時說明帶上"""
         clk, r, logs = Clock(), FakeRelay(), []
         ok, msg = HP.cycle(r, self._state(clk, r, boot_after=1e9), log=logs.append, sleep=clk.sleep, now=clk.now,
-                           boot_s=150, settle_s=0, note=lambda: "自動連線嘗試失敗，稍後再試：SSH 卡住")
+                           boot_s=150, settle_s=0, note=lambda: "自動連線嘗試失敗，稍後再試：SSH 卡住", retries=0)
         self.assertFalse(ok)
         self.assertIn("SSH 卡住", msg)
         self.assertEqual(sum("還沒連回" in x for x in logs), 2)          # 60 s、120 s
+
+    def test_first_boot_hangs_retry(self):
+        """12-08 實機：主機開機卡在 BIOS Q-Code 31／32（沒接螢幕），4 分鐘都沒回來 → 120 s 後 PS_ON 再重開一次就好"""
+        clk, r, logs = Clock(), FakeRelay(), []
+        ons = []
+
+        def state():
+            if r.seq and r.seq[-1] is True and (not ons or ons[-1][1] != len(r.seq)):
+                ons.append((clk.t, len(r.seq)))
+            if not ons:
+                return "lost" if r.seq and r.seq[-1] is False else "ok"
+            if len(ons) < 2:                                    # 第一次開機卡住
+                return "lost"
+            return "ok" if clk.t - ons[-1][0] >= 50 else "lost"
+        ok, msg = HP.cycle(r, state, log=logs.append, sleep=clk.sleep, now=clk.now, settle_s=0, boot_s=240)
+        self.assertTrue(ok, msg)
+        self.assertIn("再重開 1 次", msg)
+        self.assertEqual(r.seq.count(False), 2)                # 放開了兩次
+        self.assertTrue(any("PS_ON 再重開一次" in x for x in logs))
+        self.assertEqual(r.seq[-1], True)
+
+    def test_retry_disabled(self):
+        clk, r = Clock(), FakeRelay()
+        ok, msg = HP.cycle(r, self._state(clk, r, boot_after=1e9), sleep=clk.sleep, now=clk.now, boot_s=200, settle_s=0,
+                           retries=0)
+        self.assertFalse(ok)
+        self.assertEqual(r.seq.count(False), 1)
 
     def test_exception_restores_power(self):
         clk, r = Clock(), FakeRelay()

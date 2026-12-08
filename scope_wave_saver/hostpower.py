@@ -18,6 +18,8 @@ import time
 OFF_S = 5.0           # PS_ON# 放開多久就開機（12-04 使用者：「USB relay … 改為 5 秒開機」）
 DROP_S = 5.0          # 不等 pclink 偵測斷線（實機要 1 分多鐘）：放開 OFF_S 就拉低開機；開機後再等「斷線 → 連上」
 BOOT_S = 240.0        # 開機到 agent 重新連上最多多久
+RETRY_AFTER_S = 120.0 # 12-08 實機：主機偶爾開機後一直沒回來（平常 50 s；沒接螢幕看不到卡在哪）→ 120 s 還沒回來就 PS_ON 再重開一次
+RETRIES = 1           # 再重開幾次
 SETTLE_S = 5.0        # 連上之後再等一下（Windows 列舉裝置）
 POLL_S = 1.0
 
@@ -49,7 +51,8 @@ def open_relay(S):
 
 
 def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, boot_s=BOOT_S, settle_s=SETTLE_S,
-          poll_s=POLL_S, sleep=time.sleep, now=time.monotonic, during_off=None, note=None):
+          poll_s=POLL_S, sleep=time.sleep, now=time.monotonic, during_off=None, note=None,
+          retry_after_s=RETRY_AFTER_S, retries=RETRIES):
     """用繼電器重開測試主機一次。state() → "ok"／"lost"／"off"（u2core.pclink.linux_state）。
     during_off()：主機斷電期間要做的事（12-04：DUT VIN 也斷電再上電，SSD 才會真的 POR）；做完才拉低開機。
     note()：自動連線現在的狀況（pclink.autolink_note）；12-08 實機主機開機後 4 分鐘都沒連回、重開程式馬上連上 →
@@ -90,10 +93,28 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
                 return str(note() or "").strip() if note is not None else ""
             except Exception:  # noqa: BLE001
                 return ""
+        n_retry = 0
         while now() - t_on < boot_s:
             if stopped():
                 return False, "使用者停止"
             sleep(poll_s)
+            if n_retry < retries and retry_after_s and now() - t_on >= retry_after_s:
+                # 12-08 實機（Test ID 10 100 %／105 %）：開機後 4 分鐘都沒回來、連線埠也沒開 → 多半是主機開機卡住（不是 DUT）
+                # → 再用 PS_ON 重開一次，重新計時
+                n_retry += 1
+                w = why()
+                log(f"⏻ 開機 {now() - t_on:.0f} s 還沒連回（平常約 50 s）" + (f"（自動連線：{w}）" if w else "")
+                    + f" → PS_ON 再重開一次（第 {n_retry} 次）")
+                relay.host(False)
+                t_off = now()
+                while now() - t_off < off_s:
+                    if stopped():
+                        return False, "使用者停止"
+                    sleep(poll_s)
+                relay.host(True)
+                t_on = t_note = now()
+                seen_lost = True
+                continue
             if note is not None and now() - t_note >= 60.0:
                 t_note = now()
                 w = why()
@@ -103,12 +124,14 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
                 seen_lost = True
             elif seen_lost:
                 sleep(settle_s)
-                return True, f"測試主機重開完成：開機 {now() - t_on:.0f} s 後重新連上"
+                return True, (f"測試主機重開完成：開機 {now() - t_on:.0f} s 後重新連上"
+                              + (f"（第一次開機沒回來，PS_ON 再重開 {n_retry} 次）" if n_retry else ""))
         if not seen_lost:
             return False, (f"PS_ON 放開／拉低後 {boot_s + (t_on - t0):.0f} s 測試主機連線一直沒斷 → "
                            "繼電器可能沒接到 PS_ON#，或接法（NC／NO）設反")
         w = why()
-        return False, f"測試主機重開後 {boot_s:g} s 內沒連回來 → 需人工處理" + (f"（自動連線：{w}）" if w else "")
+        return False, (f"測試主機重開後 {boot_s:g} s 內沒連回來" + (f"（PS_ON 再重開 {n_retry} 次也一樣）" if n_retry else "")
+                       + " → 需人工處理" + (f"（自動連線：{w}）" if w else ""))
     except Exception as e:  # noqa: BLE001
         return False, f"測試主機重開失敗：{type(e).__name__}: {e}"
     finally:

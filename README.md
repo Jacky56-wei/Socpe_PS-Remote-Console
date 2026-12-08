@@ -9,6 +9,13 @@
 
 ## 更新紀錄
 
+## 0.075 測試主機開機卡住 → PS_ON 自動再重開一次（2026-12-08 使用者：「100 % 不可能有問題」「bios = 31／32」「改成 PS_ON 重開」）
+
+- 實機 Test ID 10 100 %／105 %：主機 PS_ON 開機後 4 分鐘都沒回來，主機板 Q-Code 停在 31／32（BIOS 早期初始化卡住；主機沒接螢幕），被記成「連線失敗」——不是 DUT 問題。
+- `hostpower.cycle`：開機後 `RETRY_AFTER_S`（120 s，平常 50 s 就回來）還沒連回 → PS_ON 放開 5 s 再拉低，重新計時（`RETRIES` = 1 次）；
+  回來了說明寫「第一次開機沒回來，PS_ON 再重開 1 次」，還是沒回來才記「需人工處理」。
+- 測試：`tests/test_host_reboot.py` 加 `test_first_boot_hangs_retry`、`test_retry_disabled`。
+
 ## 0.074 輔時基中途沒還原 → 下次開始擷取先改回（2026-12-08 使用者：「6104 波形怪」「VIN／VBUS」）
 
 - 實機：Test ID 3 補跑到一半停止、程式重開（關程式時 VISA 卡住直接結束，`_restore_timebase` 沒跑到），輔 6104B 停在 Ramp 用的 1 s/div、Delay −1 s；
