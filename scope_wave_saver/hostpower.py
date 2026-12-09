@@ -87,6 +87,8 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
     def stopped():
         return stop_evt is not None and stop_evt.is_set()
 
+    if hasattr(relay, "on_note"):                     # 12-09：USB 繼電器掉線→重新連上的經過也寫進 log
+        relay.on_note = log
     t0 = now()
     try:
         if shutdown is not None and state() == "ok":
