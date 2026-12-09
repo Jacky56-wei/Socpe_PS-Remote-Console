@@ -61,6 +61,10 @@ class HangWaitTest(unittest.TestCase):
         self.assertEqual(res["result"], NV.DROP)                 # 這個 case 照樣 FAIL
         self.assertEqual([k for k, _d in ev], ["host_hang", "host_back"])
 
+    def test_wait_limit_30min(self):
+        from scope_wave_saver.capture import Capture
+        self.assertEqual(Capture.HANG_WAIT_S, 1800.0)            # 0.095：「等兩小時太久了吧」→ 30 分
+
     def test_other_failure_no_pause(self):
         cap = _cap(lambda *a, **k: (True, ""))
         ev = _fast(cap)
