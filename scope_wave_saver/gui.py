@@ -2617,6 +2617,48 @@ class WaveSaverUI(tk.Tk):
             # → 不送 shutdown，改回硬斷電（hostpower.cycle 的 shutdown 參數保留不用）
             note=lambda: getattr(L, "autolink_note", "") or getattr(L, "err", ""))
 
+    def _host_alive_fn(self):
+        """→ fn() → 測試主機連著（Linux u2agent 連線 ok）；示範 → 一直 True"""
+        if self.demo:
+            return lambda: True
+        L = self.pclink
+        if L is None:
+            return None
+        return lambda: L.linux_state() == "ok"
+
+    def _hang_popup(self, d):
+        """12-09：測試主機開機沒連回 → 跳提示（不擋 UI），連回自動關"""
+        self._hang_close()
+        try:
+            self.bell()
+        except tk.TclError:
+            pass
+        w = tk.Toplevel(self)
+        w.title("測試主機沒連回")
+        w.transient(self)
+        try:
+            w.attributes("-topmost", True)
+        except tk.TclError:
+            pass
+        tk.Label(w, text="⏸ 測試主機開機沒連回，擷取暫停中", fg=FAIL_C[0], font=(self.fam, 14, "bold")).pack(padx=24, pady=(18, 6))
+        tk.Label(w, justify="left", font=(self.fam, 11), text=(
+            f"{d.get('why', '')}\n\n"
+            "主機可能卡在 BIOS（Q-code 00），PS_ON 繼電器救不回來：\n"
+            "  1. 長按測試主機電源鍵 5 秒關機\n"
+            "  2. 再按一下電源鍵開機\n\n"
+            "主機連回後會自動繼續下一個 case（這個視窗自動關閉）。不想等 → 按「■ 停止」。")).pack(padx=24, pady=(0, 12))
+        ttk.Button(w, text="知道了（繼續等）", command=w.withdraw).pack(pady=(0, 16))
+        self._hang_win = w
+        self.v_status.set(f"⏸ 測試主機沒連回（第 {d.get('seq')} 次後）→ 請長按電源鍵 5 秒再開機；連回自動繼續")
+
+    def _hang_close(self):
+        w, self._hang_win = getattr(self, "_hang_win", None), None
+        if w is not None:
+            try:
+                w.destroy()
+            except tk.TclError:
+                pass
+
     def _host_reboot_now(self):
         """⏻ 重開主機…：確認後背景重開，回來自動 rescan"""
         from tkinter import messagebox
@@ -2750,6 +2792,7 @@ class WaveSaverUI(tk.Tk):
                 "gate": bool(self.v["nvme_gate"].get()), "gate_s": self.v["nvme_gate_s"].get(),
                 "reboot": self._host_reboot_fn() if self.v["nvme_reboot"].get() else None,
                 "reboot_each": self._host_reboot_fn() if self.v["nvme_reboot_each"].get() else None,
+                "alive": self._host_alive_fn(),             # 12-09：主機卡住暫停 → 等連回自動繼續
                 "gate_fail": "stop" if self.v["nvme_gate_fail"].get() == GATE_FAIL[1] else "next",
                 "pre": bool(self.v["nvme_gate"].get()),     # 12-02：開始前也先認碟
                 "host_os": dict(getattr(self, "_host_os", None) or {}),   # 報告「測試主機」段：作業系統等
@@ -3492,7 +3535,14 @@ class WaveSaverUI(tk.Tk):
             self._nvme_fill(d["nvme"])
         elif kind == "nvme_pre":
             self._nvme_fill(d["nvme"])
+        elif kind == "host_hang":
+            self._hang_popup(d)
+        elif kind == "host_back":
+            self._hang_close()
+            if not d.get("stopped"):
+                self.v_status.set(f"▶ 測試主機連回（暫停 {d.get('wait_s', 0) / 60:.1f} 分）→ 繼續")
         elif kind in ("finished", "error"):
+            self._hang_close()
             drop_stop = bool(getattr(self, "_drop_seq", None))      # 掉盤停止（留現場）／開始前認不到
             self._set_trig("ERROR" if kind == "error" else "idle", "錯誤停止" if kind == "error" else "待命")
             if str(self.pb.cget("mode")) == "indeterminate":       # determinate 的 stop() 會把進度歸零 → 只停跑馬燈

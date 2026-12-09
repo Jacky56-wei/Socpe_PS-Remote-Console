@@ -9,6 +9,13 @@
 
 ## 更新紀錄
 
+## 0.092 測試主機開機沒連回 → 暫停等人按電源鍵，連回自動繼續（2026-12-09 實機）
+
+- 12-09 13:37 實機（Test ID 10 第 2 輪）：92.5 % 開主機 180 s 沒連回，95 % PS_ON 再重開一樣卡住 → 之後每個 case 都白跑 FAIL。主機板卡住時 5VSB 一直在，PS_ON 救不回來（早上 Q-code 00 也是長按電源鍵才好）。
+- 開主機 180 s 沒連回（主機關著上電、case 間重開、Test ID 13 PWRDIS 重開）：這個 case 照樣記 FAIL，然後**暫停**：UI 跳提示「請長按測試主機電源鍵 5 秒關機、再按一下開機」（響一聲、狀態列紅字），每 5 s 看測試主機連線，連回（再等 20 s 驅動）就自動關提示、繼續下一個 case；最多等 2 小時，按 ■ 停止也會結束。
+- 開機有連回、只是沒認到碟 → 照舊 FAIL、繼續，不暫停。
+- 測試：`tests/test_host_hang_pause.py`（5）、`tests/gui_smoke_tid4_13.py` 提示視窗真的顯示／自動關；全部 `tests/test_*.py` 通過。
+
 ## 0.091 新增 Test ID 4 Power sequence、Test ID 13 PWRDIS（含 M.2 IO level VIH／VIL）（2026-12-09）
 
 ### Test ID 4 · Power sequence（使用者：「Power sequence 也加入」）

@@ -1191,6 +1191,8 @@ class Capture:
             return
         ok, msg = self._pw_reboot(seq, pc["start"], f"{pc['label']} Start {pc['start']}", prog)
         self._pw_booted = False
+        if not ok and "沒連回" in str(msg):
+            self._host_hang_wait(seq, f"第 {seq} 次 PWRDIS Start 開機沒連回")
         r = self._pw_rescan(seq, f"PWRDIS {pc['start']} 開機後") if ok else None
         self._pw["boot"] = {"ok": ok, "msg": msg, "result": (r or {}).get("result"), "found": (r or {}).get("found", 0)}
         if r is not None:
@@ -1235,6 +1237,8 @@ class Capture:
         else:
             hang = f"PWRDIS case 後重開主機 {self._fail_s():g} s 內沒認到碟（{msg}）"
             self.log(f"✗ 第 {seq} 次：{hang} → FAIL，跑下一個 case")
+            if "沒連回" in str(msg):
+                self._host_hang_wait(seq, f"第 {seq} 次 PWRDIS case 後重開主機沒連回")
             res = {"result": NV.DROP, "found": 0, "link": "", "drives": [], "attempts": 0, "seq": seq, "detail": hang}
         if res is None:
             return None
@@ -1474,6 +1478,41 @@ class Capture:
             return "⏬ 重開前 DUT VIN 先斷電：" + "；".join(out) + " → 只開主機，確認主機本身能開機"
         return run
 
+    HANG_WAIT_S = 7200.0       # 主機卡住等人按電源鍵最多 2 小時
+    HANG_POLL_S = 5.0
+    HANG_SETTLE_S = 20.0       # 主機連回後再等驅動載入
+
+    def _host_hang_wait(self, seq, why):
+        """12-09 實機（Test ID 10 第 2 輪 92.5 %）：PS_ON 開機 180 s 沒連回 → 下一個 case PS_ON 再重開一樣卡住
+        （主機板卡 Q-code 00，5VSB 一直在，PS_ON 救不回來；早上也是要長按電源鍵才好）→ 後面每個 case 都白跑 FAIL。
+        → 記完這個 case 的 FAIL 後暫停：UI 跳出「請長按測試主機電源鍵 5 秒、再按一下開機」，
+        每 5 s 看測試主機連線，連回（再等 20 s 驅動）就自動繼續下一個 case；最多等 2 小時，按 ■ 停止也會結束。→ 連回 True"""
+        alive = (self.cfg.get("nvme") or {}).get("alive")
+        if not callable(alive) or self.stop_evt.is_set():
+            return False
+        t0 = time.monotonic()
+        self.log(f"⏸ 第 {seq} 次後暫停：{why} → 測試主機可能卡在 BIOS（Q-code 00），PS_ON 救不回來。"
+                 "請長按測試主機電源鍵 5 秒關機、再按一下開機；連回後自動繼續下一個 case")
+        self.emit("host_hang", {"seq": seq, "why": why})
+        while not self.stop_evt.is_set() and time.monotonic() - t0 < self.HANG_WAIT_S:
+            try:
+                ok = bool(alive())
+            except Exception:  # noqa: BLE001
+                ok = False
+            if ok:
+                if self.stop_evt.wait(self.HANG_SETTLE_S):
+                    break
+                waited = time.monotonic() - t0
+                self.log(f"▶ 測試主機連回（暫停 {waited / 60:.1f} 分）→ 繼續下一個 case")
+                self.emit("host_back", {"seq": seq, "wait_s": round(waited, 1)})
+                return True
+            self.stop_evt.wait(self.HANG_POLL_S)
+        if not self.stop_evt.is_set():
+            self.log(f"■ 等 {self.HANG_WAIT_S / 3600:g} 小時測試主機還沒連回 → 停止擷取")
+            self.stop_evt.set()
+        self.emit("host_back", {"seq": seq, "stopped": True})
+        return False
+
     def _fail_s(self):
         try:
             return float((self.cfg.get("nvme") or {}).get("fail_s", HOSTOFF_FAIL_S))
@@ -1676,6 +1715,8 @@ class Capture:
         except Exception as e:  # noqa: BLE001
             ok, msg = False, f"測試主機重開失敗：{type(e).__name__}: {e}"
         self.log(("✓ " if ok else "⚠ ") + msg + ("" if ok else " → 照樣跑下一個 case"))
+        if not ok and "沒連回" in str(msg):
+            self._host_hang_wait(seq, f"第 {seq} 個 case 完重開主機沒連回")
 
     def _dc_design_log(self, seq, means):
         """12-07 使用者：「DC margin 帶入 EQ1／PJ2 比較」→ Test ID 10 每個準位擷取完，各 rail 穩態平均對 DUT 設計範圍
@@ -1838,6 +1879,7 @@ class Capture:
             if timeout:
                 hang = f"開主機 {self._fail_s():g} s 內沒認到碟（測試主機沒連回：{msg}）"
                 self.log(f"✗ 第 {seq} 次：{hang} → FAIL，跑下一個 case")
+                self._host_hang_wait(seq, f"第 {seq} 次開主機 {self._fail_s():g} s 沒連回")
             if hang is not None:
                 res = {"result": NV.DROP, "found": 0, "link": "", "drives": [], "attempts": 0, "seq": seq,
                        "phase": "主機關著上電", "detail": hang}
