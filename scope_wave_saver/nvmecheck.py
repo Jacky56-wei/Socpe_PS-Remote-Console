@@ -109,6 +109,7 @@ def judge(drives, baseline=None, expected="", update_baseline=True):
         res["link"] = " | ".join(link_text(*parse_link(d.get("link"))) or "—" for d in drives)
         cws = [_smart_cw(d) for d in drives]
         res["smart"] = " | ".join("" if c is None else f"0x{c:02X}" for c in cws).strip(" |")
+        res["health"] = {"aer": drives[0].get("aer"), "smart": drives[0].get("smart_h")}   # 12-09：AER／SMART（只記錄）
     if baseline.ready:
         b_gt, b_w = baseline.link_for(baseline.keys[0])
         res["baseline"] = link_text(b_gt, b_w)
@@ -227,6 +228,7 @@ def run_check(host, cfg, baseline=None, delay_s=0.0, sleep=time.sleep, clock=tim
                 sleep(cfg["poll_s"])
             if drives:
                 NH.attach_smart(host, drives)
+                NH.attach_aer(host, drives)                      # 12-09：PCIe AER 計數（只記錄）
         except Exception as e:  # noqa: BLE001
             res = error_result(e)
             res["attempts"] = attempts
@@ -276,6 +278,7 @@ class AutoRescan:
         self.sleep = sleep
         self.baseline = Baseline()
         self.count = 0
+        self.prev_health = None     # 12-09：上一次認到碟時的 AER／SMART（前後比較）
         self._job = None            # (seq, thread, box)
         self._rng = random.Random(self.cfg.get("sim_seed"))
         self._seq_list = [s for s in str(self.cfg.get("sim_seq") or "").replace("，", ",").split(",") if s.strip()]
@@ -343,7 +346,33 @@ class AutoRescan:
         self._job = None
         res = box.get("res")
         if res is not None:
+            self.compare_health(res)
             self.write_log(res)
+        return res
+
+    def compare_health(self, res):
+        """12-09 使用者：「PCIe 還要多 case 前後 AER／warn 值比較」→ 跟上一次認到碟（開始前／前一個 case）比：
+        res["health_txt"]（u2core.aerhealth.health_line，(+Δ) 標增加）、res["health_prev"]；只記錄、不判"""
+        h = res.get("health")
+        if not h or (h.get("aer") is None and h.get("smart") is None):
+            return res
+        prev = self.prev_health or {}
+        try:
+            from u2core import aerhealth as AH
+            res["health_txt"] = AH.health_line(h.get("aer"), h.get("smart"), prev.get("aer"), prev.get("smart"))
+            sm = h.get("smart") or {}
+            psm = prev.get("smart") or {}
+            extra = []
+            for k, lab in (("warn_temp", "警告溫度時間"), ("crit_temp", "臨界溫度時間")):
+                if sm.get(k) is not None:
+                    d = (sm[k] - psm[k]) if psm.get(k) is not None else None
+                    extra.append(f"{lab}={sm[k]}" + (f"(+{d})" if d and d > 0 else ""))
+            if extra:
+                res["health_txt"] += "｜" + " ".join(extra)
+        except Exception:  # noqa: BLE001
+            res["health_txt"] = ""
+        res["health_prev"] = prev or None
+        self.prev_health = h
         return res
 
     def write_log(self, res):
@@ -355,7 +384,8 @@ class AutoRescan:
                 f.write(f"{res.get('time', '')}\t#{res.get('seq', '')}\t{res.get('phase', '')}\t{res['result']}\t"
                         f"找到 {res.get('found', 0)} 顆\tlink {res.get('link') or '—'}"
                         f"（基準 {res.get('baseline') or '—'}）\tSMART {res.get('smart') or '—'}\t"
-                        f"嘗試 {res.get('attempts', 1)} 次\t{res.get('detail', '')}\n")
+                        f"嘗試 {res.get('attempts', 1)} 次\t{res.get('detail', '')}"
+                        + (f"\tAER／SMART {res['health_txt']}" if res.get("health_txt") else "") + "\n")
                 for x in res.get("drives") or []:
                     f.write("\t" + "　".join(f"{NH.COL_ZH[k]} {x.get(k) or '—'}" for k in NH.COLS) + "\n")
         except OSError:
@@ -366,9 +396,22 @@ def csv_cols(res):
     """summary.csv 欄位（res = run_check 結果；None → 空）。"""
     if not res:
         return {k: "" for k in CSV_COLS}
+    h = res.get("health") or {}
+    aer, sm = h.get("aer") or {}, h.get("smart") or {}
+
+    def v(d, k):
+        x = d.get(k)
+        return "" if x is None else x
     return {"NVMe 判定": res["result"], "NVMe 速度": res.get("speed", ""), "NVMe 寬度": res.get("width", ""),
             "NVMe SMART": res.get("smart", ""), "NVMe 嘗試": res.get("attempts", ""),
-            "NVMe 說明": res.get("detail", ""), "NVMe 觸發": res.get("phase", "")}
+            "NVMe 說明": res.get("detail", ""), "NVMe 觸發": res.get("phase", ""),
+            "AER corr": v(aer, "corr"), "AER nonfatal": v(aer, "nonfatal"), "AER fatal": v(aer, "fatal"),
+            "SMART CW": v(sm, "crit_warn"), "SMART ME": v(sm, "media_err"), "SMART EL": v(sm, "err_log"),
+            "SMART 警告溫度時間": v(sm, "warn_temp"), "SMART 臨界溫度時間": v(sm, "crit_temp"),
+            "AER／SMART": res.get("health_txt", "")}
 
 
-CSV_COLS = ("NVMe 判定", "NVMe 速度", "NVMe 寬度", "NVMe SMART", "NVMe 嘗試", "NVMe 說明", "NVMe 觸發")
+CSV_COLS = ("NVMe 判定", "NVMe 速度", "NVMe 寬度", "NVMe SMART", "NVMe 嘗試", "NVMe 說明", "NVMe 觸發",
+            "AER corr", "AER nonfatal", "AER fatal", "SMART CW", "SMART ME", "SMART EL", "SMART 警告溫度時間",
+            "SMART 臨界溫度時間", "AER／SMART")
+HEALTH_COLS = CSV_COLS[7:15]

@@ -9,6 +9,22 @@
 
 ## 更新紀錄
 
+## 0.094 PCIe AER／SMART 每個 case 前後比較；DUT 上電時機預設改「主機開機瞬間上電」；2 port 繼電器 PWR_SW 自動救主機（2026-12-09）
+
+- 12-09 16:06 實機 Test ID 3（主機關著時上電）：第 11 次 t1 49.5 ms Ramp up 開主機 180 s 沒連回（前 10 次都 48–53 s 連回）→ 使用者問能否全自動，選「**採用 1 方式**」→ ④「M.2 DUT 上電時機」預設改「主機開機瞬間上電」（設定鍵改 `nvme_dut_on_v2`，舊的存值不沿用）；要回原本做法自己選「主機關著時上電」。
+- 使用者：「**PCIe 還要多 case 前後 AER／warn 值比較**」：
+  - 每次認到碟（開始前、每個 case）除了 SMART critical warning，再讀 PCIe AER 計數（Linux sysfs `aer_dev_{correctable,nonfatal,fatal}`，`u2core.aerhealth`）＋ SMART media errors、error log 筆數、警告／臨界溫度時間（`nvmehost.attach_aer`、`parse_smart_health`）。
+  - 跟前一次認到碟比（`AutoRescan.compare_health`）：nvme_check.log 每列多「AER／SMART ✔／⚠ AER corr=… nonfatal=… fatal=…｜SMART CW=… ME=… EL=…｜警告溫度時間=…」，增加的標 (+Δ)。
+  - summary.csv 多欄 AER corr／nonfatal／fatal、SMART CW／ME／EL／警告溫度時間／臨界溫度時間、AER／SMART。
+  - HTML 報告多一張「PCIe AER／SMART 每個 case 前後比較」：開始前一列＋每個有認碟的 case 一列，每格本次值（比前一次增加 → （+Δ）⚠）；只記錄、不判。AER 計數每次開機歸零（M.2 每個 case 都重開），所以 AER 看的是那次開機以來的錯誤數。
+  - Windows 測試主機沒有 sysfs AER → AER 欄空白，SMART 照記。
+- 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」「黑 PS_ON、白 PWR_SW」「relay 是接 NO-NC」→ 主機卡住（Q-code 00、PS_ON 救不回來）改成全自動救：
+  - ④ 多一列「USB 繼電器：PS_ON CH [1] [NC]　PWR_SW CH [2] [NO]　💡 點 PS_ON　💡 點 PWR_SW　☑ 主機卡住 → PWR_SW 自動長按關機再開機」（記住上次設定）。PS_ON 的通道／接法改由這裡指定（原本讀 All in Test 共用設定 `spor.relay_ch`／`relay_wiring`，USB 繼電器裝置序號仍用共用設定）。
+  - 💡 點一下：選的 CH 反轉 0.6 s 再回原狀（先跳確認：點到 PS_ON 那顆主機會斷電一下、點到 PWR_SW 那顆 = 按一下電源鍵），用來確認哪顆繼電器接哪裡；擷取中不能點。
+  - 開主機 180 s 沒連回 → 先 **PWR_SW 自動救**（`hostpower.pwrsw_cycle`）：長按 6 s 強制關機 → N6705 ARB 通道設 0 V（DUT 斷電）→ 等 5 s → 短按 0.5 s 開機 → 等連回（最多 180 s）再等 20 s 驅動，最多 2 次；救回就繼續下一個 case，不跳提示。救不回（或 PWR_SW CH =「無」、沒勾、跟 PS_ON 同一 CH）才照 0.092 跳提示等人。
+  - PWR_SW 接 COM–NO（平常開路，吸合 = 按下電源鍵）；PS_ON 接 COM–NC（平常拉低開機，吸合 = 放開關主機）。接法選錯會變成一直按住電源鍵 → 用 💡 點一下確認。
+- 測試：`tests/test_aer_smart_compare.py`（5）、`tests/test_pwrsw_relay.py`（9）、`tests/gui_smoke_tid4_13.py` 繼電器列真的顯示（ismapped、寬度、沒超出框）；全部 `tests/test_*.py` 通過。
+
 ## 0.093 ④「M.2 DUT 上電時機」可選主機開機瞬間上電；Test ID 4 上／下電順序表；報告「未到」改寫實測數值（2026-12-09）
 
 - 使用者問「主機 off 後 PS 多久輸出下一個 test case 電壓」（原本：PS_ON 放開約 6 s DUT 就上電，主機斷電約 22 s、DUT 有電約 16 s）→ 懷疑 DUT 有電時 sideband（PERST#／CLKREQ#／SMBus pull-up）倒灌已斷電的主機、主機板上電時序亂掉卡 Q-code 00 → 使用者：「這可以試」。

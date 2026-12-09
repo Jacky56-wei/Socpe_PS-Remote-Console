@@ -370,9 +370,59 @@ def parse_smart_cw(text):
     return int(m.group(1), 0) if m else None
 
 
+SMART_KEYS = (("crit_warn", "critical_warning"), ("media_err", "media_errors"), ("err_log", "num_err_log_entries"),
+              ("warn_temp", "warning_temp_time"), ("crit_temp", "critical_comp_time"))
+
+
+def parse_smart_health(text):
+    """12-09 使用者：「PCIe 還要多 case 前後 AER／warn 值比較」→ nvme smart-log（json 或文字）→
+    {crit_warn, media_err, err_log, warn_temp, crit_temp}（int；讀不到的鍵 = None）；全部讀不到 → None"""
+    t = str(text or "")
+    out = {}
+    try:
+        j = json.loads(t)
+    except Exception:  # noqa: BLE001
+        j = None
+    for k, name in SMART_KEYS:
+        v = None
+        if isinstance(j, dict) and name in j:
+            try:
+                v = int(j[name])
+            except (TypeError, ValueError):
+                v = None
+        else:
+            m = re.search(rf"{name}\s*:?\s*(0x[0-9a-fA-F]+|[\d,]+)", t)
+            if m:
+                v = int(m.group(1).replace(",", ""), 0)
+        out[k] = v
+    return out if any(v is not None for v in out.values()) else None
+
+
+def attach_aer(host, drives):
+    """12-09：每顆讀 PCIe AER 計數（Linux sysfs aer_dev_{correctable,nonfatal,fatal}，u2core.aerhealth）→ d["aer"]；
+    Windows／讀不到 → None；示範 → 全 0"""
+    for d in drives:
+        if isinstance(host, SimHost):
+            d["aer"] = {"corr": 0, "nonfatal": 0, "fatal": 0}
+            continue
+        if _win(host) or not d.get("bdf"):
+            d["aer"] = None
+            continue
+        try:
+            from u2core import aerhealth as AH
+            d["aer"] = AH.read_pcie_aer(lambda c, t: host.run(c, timeout=t), d.get("bdf"))
+        except Exception:  # noqa: BLE001
+            d["aer"] = None
+    return drives
+
+
 def attach_smart(host, drives):
-    """選用：有 nvme-cli 才讀 SMART critical_warning，放進每顆的 smart_cw（讀不到 = None，不影響判定）。"""
+    """選用：有 nvme-cli 才讀 SMART critical_warning，放進每顆的 smart_cw（讀不到 = None，不影響判定）；
+    12-09 起同一份輸出也解析 media_errors／num_err_log_entries／warning_temp_time／critical_comp_time → smart_h（只記錄）"""
     if isinstance(host, SimHost):
+        for d in drives:
+            d.setdefault("smart_h", {"crit_warn": d.get("smart_cw") or 0, "media_err": 0, "err_log": 0, "warn_temp": 0,
+                                     "crit_temp": 0})
         return drives
     seen = {}
     for d in drives:
@@ -385,10 +435,10 @@ def attach_smart(host, drives):
             try:
                 cmd = f"nvme smart-log {ctrl} -o json" if _win(host) else SMART_CMD.format(dev=ctrl)
                 _rc, out, _e = host.run(cmd, timeout=15)
-                seen[ctrl] = parse_smart_cw(out)
+                seen[ctrl] = (parse_smart_cw(out), parse_smart_health(out))
             except Exception:  # noqa: BLE001
-                seen[ctrl] = None
-        d["smart_cw"] = seen[ctrl]
+                seen[ctrl] = (None, None)
+        d["smart_cw"], d["smart_h"] = seen[ctrl]
     return drives
 
 

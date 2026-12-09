@@ -31,6 +31,12 @@ SHUTDOWN_S = 30.0     # 送關機指令後最多等多久看到連線斷（心�
 SHUTDOWN_SETTLE_S = 8.0  # 連線斷了再等一下（OS 關機收尾、寫完磁碟）才放開 PS_ON
 LINUX_POWEROFF = "(sleep 1; sudo -n systemctl poweroff || systemctl poweroff || sudo -n poweroff) >/dev/null 2>&1 &"
 POLL_S = 1.0
+# 12-09 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」→ 主機卡住（PS_ON 救不回來，Q-code 00）時
+# 用 PWR_SW 那顆繼電器模擬人手：長按 PWRSW_LONG_S 強制關機 → 等 PWRSW_GAP_S → 短按 PWRSW_SHORT_S 開機
+PWRSW_LONG_S = 6.0
+PWRSW_GAP_S = 5.0
+PWRSW_SHORT_S = 0.5
+PWRSW_BOOT_S = 180.0
 
 
 def os_shutdown(link):
@@ -46,8 +52,8 @@ def os_shutdown(link):
     return "Windows shutdown /s" if win else "Linux systemctl poweroff"
 
 
-def relay_settings(S):
-    """All in Test 共用設定 → (backend, serial, channel, wiring)"""
+def relay_settings(S, ch=None, wiring=None):
+    """All in Test 共用設定 → (backend, serial, channel, wiring)；ch／wiring 有給 → 用給的（12-09：2 port，UI 自己選）"""
     from u2core import usbrelay as UR
 
     def tv(tab, name, default):
@@ -55,21 +61,116 @@ def relay_settings(S):
             return str(S.tab_var(tab, name, default).get() or default)
         except Exception:  # noqa: BLE001
             return default
+    want = ch_override(ch)
     try:
         ch = int(float(tv("spor", "relay_ch", "1")))
     except ValueError:
         ch = 1
-    return (tv("usbrelay", "backend", UR.BACKENDS[0]), tv("usbrelay", "serial", "自動"), ch,
-            UR.wiring_key(tv("spor", "relay_wiring", "nc")))
+    wr = UR.wiring_key(tv("spor", "relay_wiring", "nc"))
+    if want is not None:
+        ch = want
+    if wiring:
+        wr = UR.wiring_key(wiring)
+    return (tv("usbrelay", "backend", UR.BACKENDS[0]), tv("usbrelay", "serial", "自動"), ch, wr)
 
 
-def open_relay(S):
+def ch_override(v):
+    """UI 的通道文字（'1'、'CH2'、'無'、''）→ int／None"""
+    try:
+        n = int(float(str(v).upper().replace("CH", "").strip()))
+        return n if 1 <= n <= 8 else None
+    except (TypeError, ValueError):
+        return None
+
+
+def open_relay(S, ch=None, wiring=None):
     """連上 USB 繼電器 → Relay（失敗丟例外）"""
     from u2core import usbrelay as UR
-    be, sn, ch, wr = relay_settings(S)
+    be, sn, ch, wr = relay_settings(S, ch, wiring)
     r = UR.Relay(be, sn, ch, wr)
     r.connect()
     return r
+
+
+def pwrsw_cycle(relay, state, log=print, stop_evt=None, long_s=PWRSW_LONG_S, gap_s=PWRSW_GAP_S, short_s=PWRSW_SHORT_S,
+                boot_s=PWRSW_BOOT_S, settle_s=SETTLE_S, sleep=time.sleep, now=time.monotonic, on_off=None):
+    """PWR_SW 繼電器模擬按電源鍵：長按 long_s（強制關機）→ 放開等 gap_s（on_off：這時候做的事，例如 DUT 斷電）
+    → 短按 short_s（開機）→ 等測試主機連回（state()=="ok"，最多 boot_s）→ settle_s。relay.host(True) = 按下。
+    → (成功, 說明)"""
+    def stopped():
+        return stop_evt is not None and stop_evt.is_set()
+
+    def press(sec, what):
+        log(f"⏻ PWR_SW {what}（{sec:g} s）")
+        relay.host(True)
+        try:
+            sleep(sec)
+        finally:
+            relay.host(False)
+    press(long_s, "長按：強制關機")
+    if on_off is not None:
+        try:
+            m = on_off()
+            if m:
+                log(m)
+        except Exception as e:  # noqa: BLE001
+            log(f"⚠ 關機期間的動作失敗：{type(e).__name__}: {e}")
+    t0 = now()
+    while now() - t0 < gap_s and not stopped():
+        sleep(min(POLL_S, gap_s))
+    if stopped():
+        return False, "已停止"
+    press(short_s, "短按：開機")
+    t_on = now()
+    while not stopped():
+        if state() == "ok":
+            break
+        if now() - t_on >= boot_s:
+            return False, f"PWR_SW 開機 {boot_s:g} s 還沒連回"
+        sleep(POLL_S)
+    if stopped():
+        return False, "已停止"
+    sleep(settle_s)
+    return True, f"PWR_SW 長按關機再開機後 {now() - t_on:.0f} s 連回"
+
+
+def pwrsw_recover(S, state, ch, wiring="NO", log=print, stop_evt=None, **kw):
+    """開 PWR_SW 那顆繼電器 → pwrsw_cycle → 關。ch 沒設 → (False, …)"""
+    if ch_override(ch) is None:
+        return False, "沒設 PWR_SW 繼電器通道"
+    try:
+        r = open_relay(S, ch, wiring or "NO")
+    except Exception as e:  # noqa: BLE001
+        return False, f"PWR_SW 繼電器開不起來：{e}"
+    try:
+        return pwrsw_cycle(r, state, log=log, stop_evt=stop_evt, **kw)
+    finally:
+        try:
+            r.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def relay_blink(S, ch, secs=0.6, sleep=time.sleep):
+    """找哪顆繼電器接哪裡：CHn 反轉 secs 秒再回原狀（看繼電器板的燈／聽喀聲）→ 說明。
+    注意：PS_ON 那顆反轉 = 主機斷電；PWR_SW 那顆 = 按一下電源鍵"""
+    if ch_override(ch) is None:
+        raise ValueError(f"通道要 1–8：{ch}")
+    r = open_relay(S, ch, "NO")
+    try:
+        g = r.b.get(r.channel) if r.b is not None else None
+        before = bool(g) if g is not None else False
+        r.set_relay(not before)
+        try:
+            sleep(secs)
+        finally:
+            r.set_relay(before)
+        return f"CH{r.channel}：{'釋放 → 吸合' if not before else '吸合 → 釋放'} {secs:g} s 再回到{'吸合' if before else '釋放'}"
+    finally:
+        try:
+            r.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, boot_s=BOOT_S, settle_s=SETTLE_S,
@@ -202,10 +303,10 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
             pass
 
 
-def reboot(S, state, log=print, stop_evt=None, **kw):
-    """連繼電器 → cycle → 關繼電器。→ (成功, 說明)"""
+def reboot(S, state, log=print, stop_evt=None, relay_ch=None, relay_wiring=None, **kw):
+    """連繼電器 → cycle → 關繼電器。→ (成功, 說明)；relay_ch／relay_wiring = UI 選的 PS_ON 通道／接法（沒給 → 共用設定）"""
     try:
-        r = open_relay(S)
+        r = open_relay(S, relay_ch, relay_wiring)
     except Exception as e:  # noqa: BLE001
         return False, f"USB 繼電器開不起來：{e}"
     try:
