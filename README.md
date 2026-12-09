@@ -9,6 +9,14 @@
 
 ## 更新紀錄
 
+## 0.090 Ramp down：VIN／VBUS fall time 90→10 % 圖＋數字（2026-12-09 使用者：「ramp down vin/vbus fall time（SS）也要抓一張圖跟數字」）
+
+- 每個 Ramp down case 用輔示波器的 VIN、VBUS 波形量 90 %→10 % 時間（起點／終點電壓 = 畫面前後穩定段；VBUS 停在主機板漏電的電壓也照實算到那裡），log 記一行「Ramp down fall time 90→10 %：VIN … ms；VBUS … ms」。
+- 每次擷取多一張 `NNNN_下電_fall_time.png`（PC 繪圖）：VIN、VBUS 各一格，放大到 90→10 %，標準位、交越時間、fall time、slew（V/ms）。
+- HTML：Test Result 表多「VIN fall 90→10 % (ms)」「VBUS fall 90→10 % (ms)」兩列（多次取平均）；波形總表、各次明細都放這張圖。
+- VBUS 的 90→10 % 包含 PLP 撐住的時間（VBUS 先停在 VBUS_REG 約 2.9 V，RSTn ↓ 後才放電），單看放電段請對照「RSTn ↓ → VBUS ≤ 0.2 V」那列。
+- 測試：`tests/test_ramp_down_fall.py`；`tests/test_report_power_seq.py` 圖數計算排除 fall time 圖。
+
 ## 0.087 USB 繼電器中途掉線 → 自動重新連上再切換（2026-12-09 實機）
 
 - 12-09 09:04 實機 log（Test ID 10 Case 1 85 %）：擷取完要拉低 PS_ON# 開主機 →「✗ 測試主機重開失敗：RelayError: 寫入繼電器失敗」；09:04:25 第 2 次要放開 PS_ON 時 Windows 已找不到 USBRelay（16C0:05DF），09:04:58 又出現。

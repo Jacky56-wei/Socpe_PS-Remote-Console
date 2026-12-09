@@ -231,6 +231,8 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
         extra = [(cap_, os.path.join(folder, f"{pre}{fn}")) for cap_, fn in (("ARB 波形（這個 case）", "ARB波形.png"),
                                                                            ("VIN ramp 放大（slew）／VBUS 放電（PC 繪圖）",
                                                                             "VIN_ramp放大.png"),
+                                                                           ("Ramp down VIN／VBUS fall time 90→10 %（PC 繪圖）",
+                                                                            "下電_fall_time.png"),
                                                                            ("各通道波形（PC 繪圖）", "波形.png"))
                  if os.path.isfile(os.path.join(folder, f"{pre}{fn}"))]
         # 12-08 使用者：「HTML 不要點 csv … 那些檔案，因為只會提供 html 出去，點了會沒檔案」→ 不放原始波形連結（圖都內嵌在 HTML）
@@ -307,6 +309,13 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case", 
                 cells += ("<td>" + (f"{sum(vals) / len(vals):.0f}" if vals else (f"停在 {end:.2f} V（{why}）" if ends else "—"))
                           + "</td>")
             rows.append(f"<tr><td>RSTn ↓ → VBUS ≤ 0.2 V (ms)</td>{cells}</tr>")
+        for key, lab in (("vin_fall", "VIN fall 90→10 % (ms)"), ("vbus_fall", "VBUS fall 90→10 % (ms)")):   # 12-09：Ramp down fall time
+            if any(it.get(key) is not None for g in gs for it in g[3]):
+                cells = ""
+                for g in gs:
+                    vals = [it[key] for it in g[3] if it.get(key) is not None]
+                    cells += f"<td>{'—' if not vals else f'{sum(vals) / len(vals):.4g}'}</td>"
+                rows.append(f"<tr><td>{lab}</td>{cells}</tr>")
         for i in range(ntry):
             cells = ""
             for g in gs:
@@ -340,8 +349,11 @@ def _fig(it, e, img_src, alt):
     zf = (f"<figure class='tblimg'><img style='width:100%' src='{img_src(zoom)}' alt='{e(alt)} VIN ramp 放大'>"
           f"<figcaption>VIN ramp 放大" + ("／VBUS 放電" if "down" in str(it.get("label", "")).lower() else "")
           + "（PC 繪圖）</figcaption></figure>") if zoom else ""
+    fall = it.get("fall")                      # 12-09：Ramp down VIN／VBUS fall time
+    ff = (f"<figure class='tblimg'><img style='width:100%' src='{img_src(fall)}' alt='{e(alt)} fall time'>"
+          f"<figcaption>VIN／VBUS fall time 90→10 %（PC 繪圖）</figcaption></figure>") if fall else ""
     return (f"<figure class='tblimg'><img style='width:100%' src='{img_src(it['img'])}' alt='{e(alt)}'>"
-            f"<figcaption>{cap_}</figcaption></figure>" + zf)
+            f"<figcaption>{cap_}</figcaption></figure>" + zf + ff)
 
 
 def _figs(its, e, img_src, alt):
@@ -554,6 +566,9 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
                       "means": js.get("means") or {}, "slew": (js.get("slew") or {}).get("VIN"), "hold": (js.get("slew") or {}).get("hold_ms"),
                       "vbus_dis": (js.get("slew") or {}).get("vbus_dis_ms"), "vbus_end": (js.get("slew") or {}).get("vbus_end_v"),
                       "vbus_stuck": (js.get("slew") or {}).get("vbus_stuck"),
+                      "vin_fall": (js.get("slew") or {}).get("vin_fall_ms"), "vbus_fall": (js.get("slew") or {}).get("vbus_fall_ms"),
+                      "fall": next((p_ for p_ in ([os.path.join(folder, f"{int(seq):04d}_下電_fall_time.png")] if folder else [])
+                                    if os.path.isfile(p_)), None),
                       "zoom": next((p_ for p_ in ([os.path.join(folder, f"{int(seq):04d}_VIN_ramp放大.png")] if folder else [])
                                     if os.path.isfile(p_)), None),
                       "img": img if img and os.path.isfile(img) else None, "how": col(row, "觸發方式"),

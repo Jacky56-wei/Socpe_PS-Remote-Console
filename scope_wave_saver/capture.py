@@ -1747,7 +1747,9 @@ class Capture:
                 self.log(f"第 {seq} 次 VIN slew rate：{r['why']}")
             if down:
                 self._plp_learn(seq, w, None)
-                return self._vbus_learn(seq, waves) or {}
+                out = dict(self._vbus_learn(seq, waves) or {})
+                out.update(self._falls(seq, waves))
+                return out
             return {}
         self.log(f"第 {seq} 次 VIN slew rate：{r['VIN']:+.3g} V/ms（10–90 % {r['t1090_ms']:.3g} ms，"
                  f"{r['v_from']:.3g} → {r['v_to']:.3g} V）")
@@ -1759,7 +1761,32 @@ class Capture:
         if down:
             r["hold_ms"] = self._plp_learn(seq, w, r)
             r.update(self._vbus_learn(seq, waves) or {})
+            r.update(self._falls(seq, waves))
         return r
+
+    def _falls(self, seq, waves):
+        """12-09 使用者：「ramp down VIN／VBUS fall time（SS）也要抓一張圖跟數字」→ 輔示波器 VIN、VBUS 90 %→10 % 時間
+        → {"falls": {"VIN": {...}, "VBUS": {...}}, "vin_fall_ms", "vbus_fall_ms"}（量不到的 rail 只記原因）"""
+        from .figs import fall_time
+        ss = self.links["slave"]
+        falls, out, txt = {}, {}, []
+        for nm in ("VIN", "VBUS"):
+            ch = next((c for c, n_ in (self.cfg.get("chans") or {}).get(ss.model, []) if n_ == nm), None)
+            w = waves.get((ss.model, ch)) if ch is not None else None
+            if w is None:
+                continue
+            r = fall_time(w[0], w[1])
+            falls[nm] = r
+            if r.get("why"):
+                txt.append(f"{nm} 量不到（{r['why']}）")
+                continue
+            out[f"{nm.lower()}_fall_ms"] = r["fall_ms"]
+            txt.append(f"{nm} {r['fall_ms']:.4g} ms（{r['v_from']:.2f} → {r['v_to']:.2f} V，{r['slew']:+.3g} V/ms）")
+        if txt:
+            self.log(f"第 {seq} 次 Ramp down fall time 90→10 %：" + "；".join(txt))
+        if falls:
+            out["falls"] = falls
+        return out
 
     def _vbus_learn(self, seq, waves):
         """12-08 使用者：「VBUS 也要抓到放電 0 V 波形」→ Ramp down 觸發（RSTn ↓，t = 0）之後 VBUS 降到 ≤ 0.2 V（VBUS_ZERO_V） 的時間，
@@ -2060,6 +2087,17 @@ class Capture:
                     files.append(zp)
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 第 {seq} 次 VIN ramp 放大圖失敗：{type(e).__name__}: {e}")
+            if (slew or {}).get("falls"):                          # 12-09：Ramp down VIN／VBUS fall time 圖
+                try:
+                    named = {nm: waves[(ss.model, ch)] for ch, nm in c["chans"].get(ss.model, [])
+                             if (ss.model, ch) in waves and nm in ("VIN", "VBUS")}
+                    de0 = ((arb_info or {}).get("channels") or [{}])[0]
+                    fp = FG.fall_png(named, slew["falls"], os.path.join(folder, f"{pre}下電_fall_time.png"),
+                                     title=f"#{seq}　{de0.get('case_label') or ''}　Ramp down fall time")
+                    if fp:
+                        files.append(fp)
+                except Exception as e:  # noqa: BLE001
+                    self.log(f"⚠ 第 {seq} 次 fall time 圖失敗：{type(e).__name__}: {e}")
         if arb_info and getattr(self, "_arb_cfgs", None):
             try:
                 x, acfg = self._arb_cfgs[0]
