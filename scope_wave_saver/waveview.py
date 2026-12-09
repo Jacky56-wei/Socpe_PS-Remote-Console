@@ -257,7 +257,7 @@ class WaveView(ttk.Frame):
         ov.set_yticks([])
         ov.text(-0.005, 0.5, "概覽", color="#8C959F", ha="right", va="center", transform=ov.transAxes,
                 family=self.fam, fontsize=8, clip_on=False)
-        self.v_info.set(f"{getattr(self, 'title', '')}　{_fmt_t(t0)} → {_fmt_t(t1)}（寬 {_fmt_t(t1 - t0)}）")
+        self.v_info.set(f"{getattr(self, 'title', '')}　{_fmt_t(t0)} → {_fmt_t(t1)}")   # 12-09 簡化：不寫寬度（一行放得下）
         self.cv.draw_idle()
 
     @staticmethod

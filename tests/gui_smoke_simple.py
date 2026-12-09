@@ -244,7 +244,7 @@ class SimpleGuiTest(unittest.TestCase):
             cw = a.wave.cv.get_tk_widget()
             self.assertGreater(cw.winfo_height(), 200)
             self.assertAlmostEqual(a.wave.fig.get_size_inches()[0] * a.wave.fig.dpi, cw.winfo_width(), delta=4)
-            self.assertEqual(a.tv_rail.heading("電壓 平均", "text"), "平均 V")
+            self.assertEqual(a.tv_rail.heading("電壓 平均", "text"), "V")          # 0.097：畫面只顯示平均，表頭縮成 V
             # HTML 報告 Rail 表有「電壓 V」欄
             with open(os.path.join(a.cap.run_dir, "報告.html"), encoding="utf-8") as fh:
                 self.assertIn("電壓 V", fh.read())

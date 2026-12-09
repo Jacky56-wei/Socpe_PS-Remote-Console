@@ -156,7 +156,7 @@ class RelayRowGuiTest(Tid13GuiTest):
         self.assertEqual(len(cbs), 4)
         for c in cbs:
             self.assertTrue(self._shown(c))
-        chk = [c for c in kids if c.winfo_class() == "TCheckbutton"]
+        chk = [c for c in a.reboot_how_row.winfo_children() if c.winfo_class() == "TCheckbutton"]   # 0.097：勾選移到重開列
         self.assertTrue(chk and self._shown(chk[0]))
         self.assertLessEqual(rw.winfo_x() + rw.winfo_reqwidth(), rw.master.winfo_width() + 2, "繼電器列超出框")
         for k in ("rl_ps_ch", "rl_ps_wr", "rl_sw_ch", "rl_sw_wr", "rl_sw_auto"):
@@ -215,3 +215,88 @@ class RebootHowGuiTest(Tid13GuiTest):
         logs = []
         a._host_reboot_fn()(logs.append, None)
         self.assertIn("PS_ON", logs[0])
+
+
+@unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
+class RightPaneSimpleTest(Tid13GuiTest):
+    """0.097（12-09「可以把右側視窗再簡化」）：Rail 時序表只顯示平均、不用橫捲；更新／即時更新只在實機畫面顯示"""
+    def test_button_cases_hint(self):
+        pass
+
+    def test_tid4_button(self):
+        pass
+
+    def test_right_pane(self):
+        from scope_wave_saver import gui as G
+        a = self.app
+        a.geometry("1920x1080+0+0")
+        a.update()
+        tv = a.tv_rail
+        self.assertEqual(tuple(tv["displaycolumns"]), G.RAIL_SHOW)
+        self.assertTrue(self._shown(tv))
+        self.assertLessEqual(sum(tv.column(c, "width") for c in G.RAIL_SHOW), tv.winfo_width() + 2, "Rail 表要橫捲")
+        self.assertFalse(a.shot_opts.winfo_ismapped())            # 波形畫面：不顯示更新／即時更新
+        self.assertFalse(a.v["fmt_csv_v2"].get())                    # 12-09「測試資料太大」→ CSV 預設不存
+        self.assertTrue(a.v["fmt_trc"].get())
+        a._pick_view("實機")
+        a.update()
+        self.assertTrue(self._shown(a.shot_opts))
+        a._pick_view("波形")
+        a.update()
+        self.assertFalse(a.shot_opts.winfo_ismapped())
+
+
+@unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
+class SplitPaneGuiTest(Tid13GuiTest):
+    """0.097（12-09「有文字太長造成錯位」「所有子視窗都可以手動縮放」）：
+    ④ 設定／碟機資訊、② case 表／ARB 預覽中間是可拖曳分隔條；碟機資訊不再被擠小"""
+    def test_button_cases_hint(self):
+        pass
+
+    def test_tid4_button(self):
+        pass
+
+    def _drag(self, pw, d):
+        a = self.app
+        p0 = pw.sashpos(0)
+        pw.sashpos(0, p0 + d)
+        a.update()
+        return p0, pw.sashpos(0)
+
+    def test_nvme_split(self):
+        a = self.app
+        a.geometry("1920x1080+0+0")
+        a.v["nvme_on"].set(True)
+        a._nvme_toggle(start=False)
+        a._apply_fold(unfold="nvme_cfg")
+        for _ in range(5):
+            a.update()
+        pw = a.nvme_split
+        self.assertTrue(self._shown(pw))
+        info = a.nvme_info
+        self.assertTrue(self._shown(info))
+        self.assertGreater(info.winfo_width(), pw.winfo_width() * 0.4, "碟機資訊被擠小")
+        rw = a.relay_row
+        self.assertLessEqual(rw.winfo_reqwidth(), pw.sashpos(0) + 2, "繼電器列比左欄寬（錯位）")
+        w0 = info.winfo_width()
+        p0, p1 = self._drag(pw, 120)
+        self.assertGreater(p1, p0)                                  # 拖得動
+        self.assertLess(info.winfo_width(), w0)
+        self._drag(pw, -240)
+        self.assertGreater(info.winfo_width(), w0)
+
+    def test_arb_split(self):
+        a = self.app
+        a.geometry("1920x1080+0+0")
+        a._apply_fold(unfold="arb")
+        for _ in range(5):
+            a.update()
+        pw = a.arb_split
+        self.assertTrue(self._shown(pw))
+        cv = a.cv_arb.get_tk_widget()
+        self.assertTrue(self._shown(a.tv_case))
+        self.assertTrue(self._shown(cv))
+        h0 = cv.winfo_height()
+        p0, p1 = self._drag(pw, -60)
+        self.assertLess(p1, p0)
+        self.assertGreater(cv.winfo_height(), h0)                   # 往上拖 → 預覽圖變大

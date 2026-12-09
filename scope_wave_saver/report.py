@@ -154,7 +154,7 @@ def _header(info, caps, end):
             ("溫度", "{:g} °C（{}）".format(*temp_of(info))),
             ("測試開始", info.get("start", "")), ("測試結束", end),
             ("報告產生", _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
-            ("工具", "ScopeWaveSaver（Dual Scope with Power Supply Remote）")]
+            ("工具", "Abnormal VIN test（ScopeWaveSaver）")]
     guide = [("目的", "N6705 ARB 改變 DUT VIN，兩台示波器（主 8208HD＋輔 6104B）抓上／下電波形，ARB 後測試主機（w2agent／u2agent）NVMe rescan 確認認盤")]
     return [("受測裝置（DUT）", dut), (RH.ENV_INST, env), (RH.ENV_LINUX, linux), ("中控電腦（主機板／CPU／記憶體／OS）", board),
             ("測試資訊（Test ID / 時間 / 版本）", rows), ("測試說明", guide)]
@@ -358,57 +358,53 @@ def _fig(it, e, img_src, alt):
             f"<figcaption>{cap_}</figcaption></figure>" + zf + ff)
 
 
-def _figs(its, e, img_src, alt):
-    """12-08 使用者：「每個 loop 測 3 次」「3 張並排：波形總表每格放 3 張小圖」→ 同一個 case 每一次擷取都放，並排（第 1、2、3 次）；
-    只有一次 → 跟以前一樣一張"""
-    its = [x for x in (its or []) if x]
-    shown = [x for x in its if x.get("img")] or its[:1]
-    if len(shown) <= 1:
-        return _fig(shown[0] if shown else None, e, img_src, alt)
-    cols = "".join(f"<div style='flex:1 1 0;min-width:0'>{_fig(x, e, img_src, f'{alt} 第 {k} 次')}</div>"
-                   for k, x in enumerate(shown, 1))
-    return f"<div style='display:flex;gap:6px;align-items:flex-start'>{cols}</div>"
-
-
 def _multi(groups_its):
     """有沒有任何一格超過一次擷取"""
     return any(len([x for x in its if x and x.get("img")]) > 1 for its in groups_its)
 
 
-def _ramp_wave_grid(ramp, e, img_src):
+def _loops(n_list):
+    """每個 case 的擷取數 → 圈數（最多那個）"""
+    return max([n for n in n_list] or [0])
+
+
+def _ramp_wave_grid(ramp, e, img_src, sfx=""):
     """12-07 使用者（看示範報告後「改成你建議」）：Test ID 3 波形照 12-04 人工報告——每個 t1 一列，
-    Power On（Ramp up：VIN 上升＋8 CH 上電）、Power Off（Ramp down：VIN 下降＋8 CH 下電）兩張並排"""
+    Power On（Ramp up：VIN 上升＋8 CH 上電）、Power Off（Ramp down：VIN 下降＋8 CH 下電）兩張並排
+    12-09 使用者：「多圈以上排版方式不要用累加呈現」→ 選「每圈分開一段」：第 k 圈各一段，每段照單圈排法"""
     rows = []
-    if _multi([its for d in ramp.values() for its in (d["up"], d["down"])]):
-        # 12-08：每個 case 跑多次 → 一列一個方向（整列寬），每次擷取並排，小圖才看得清楚
-        for t1 in sorted(ramp):
-            for k, (lab, its) in enumerate((("Power On（Ramp up）", ramp[t1]["up"]), ("Power Off（Ramp down）", ramp[t1]["down"]))):
-                rows.append("<tr>" + (f"<td rowspan='2'><b>t1 {t1:g} ms</b></td>" if k == 0 else "")
-                            + f"<td>{lab}</td><td>{_figs(its, e, img_src, f't1 {t1:g} ms {lab}')}</td></tr>")
-        return ("<h2>Test Result Waveform（每個 t1 兩列：Power On ＝ Ramp up、Power Off ＝ Ramp down；每次擷取並排；主＋輔同一張）</h2>"
-                "<div class='tw'><table><colgroup><col style='width:8%'><col style='width:10%'><col style='width:82%'>"
-                "</colgroup><thead><tr><th>t1</th><th>方向</th><th>每次擷取（第 1、2、3…次）</th></tr></thead>"
-                f"<tbody>{''.join(rows)}</tbody></table></div>")
+    if not sfx and _multi([its for d in ramp.values() for its in (d["up"], d["down"])]):
+        n = _loops([len(its) for d in ramp.values() for its in (d["up"], d["down"])])
+        out = []
+        for k in range(n):
+            rk = {t1: {"up": d["up"][k:k + 1], "down": d["down"][k:k + 1]} for t1, d in ramp.items()
+                  if d["up"][k:k + 1] or d["down"][k:k + 1]}
+            if rk:
+                out.append(_ramp_wave_grid(rk, e, img_src, sfx=f" — 第 {k + 1} 圈"))
+        return "".join(out)
     for t1 in sorted(ramp):
         d = ramp[t1]
         up = next((x for x in d["up"] if x["img"]), (d["up"] or [None])[0])
         dn = next((x for x in d["down"] if x["img"]), (d["down"] or [None])[0])
         rows.append(f"<tr><td><b>t1 {t1:g} ms</b></td><td>{_fig(up, e, img_src, f't1 {t1:g} ms Power On')}</td>"
                     f"<td>{_fig(dn, e, img_src, f't1 {t1:g} ms Power Off')}</td></tr>")
-    return ("<h2>Test Result Waveform（每個 t1 一列：Power On ＝ Ramp up、Power Off ＝ Ramp down；主＋輔同一張）</h2>"
+    return (f"<h2>Test Result Waveform{e(sfx)}（每個 t1 一列：Power On ＝ Ramp up、Power Off ＝ Ramp down；主＋輔同一張）</h2>"
             "<div class='tw'><table><colgroup><col style='width:8%'><col style='width:46%'><col style='width:46%'>"
             "</colgroup><thead><tr><th>t1</th><th>Power On（Ramp up）</th><th>Power Off（Ramp down）</th></tr></thead>"
             f"<tbody>{''.join(rows)}</tbody></table></div>")
 
 
-def _wave_grid(groups, e, img_src):
+def _wave_grid(groups, e, img_src, sfx=""):
     """Test Result Waveform：一格一個 case（主＋輔疊同一張），一列三格；
-    12-08：每個 case 跑多次 → 一列一個 case（整列寬），每次擷取並排"""
-    if _multi([g[3] for g in groups]):
-        rows = "".join(f"<tr><td><b>{e(g[1])}</b></td><td>{_figs(g[3], e, img_src, g[1])}</td></tr>" for g in groups)
-        return ("<h2>Test Result Waveform（每次擷取並排；主＋輔同一張）</h2>"
-                "<div class='tw'><table><colgroup><col style='width:12%'><col style='width:88%'></colgroup>"
-                f"<thead><tr><th>Case</th><th>每次擷取（第 1、2、3…次）</th></tr></thead><tbody>{rows}</tbody></table></div>")
+    12-09 使用者：「多圈以上排版方式不要用累加呈現」→ 選「每圈分開一段」：第 k 圈各一段（每段一列三格，同單圈）"""
+    if not sfx and _multi([g[3] for g in groups]):
+        n = _loops([len(g[3]) for g in groups])
+        out = []
+        for k in range(n):
+            gk = [tuple(g[:3]) + (g[3][k:k + 1],) for g in groups if g[3][k:k + 1]]
+            if gk:
+                out.append(_wave_grid(gk, e, img_src, sfx=f" — 第 {k + 1} 圈"))
+        return "".join(out)
     figs = []
     for g in groups:
         its = g[3]
@@ -419,7 +415,7 @@ def _wave_grid(groups, e, img_src):
         figs.append(f"<td><b>{e(g[1])}</b>{body}</td>")
     grid = "".join("<tr>" + "".join(figs[i:i + 3]) + "<td></td>" * (3 - len(figs[i:i + 3])) + "</tr>"
                    for i in range(0, len(figs), 3))
-    return ("<h2>Test Result Waveform（主＋輔同一張）</h2>"
+    return (f"<h2>Test Result Waveform{e(sfx)}（主＋輔同一張）</h2>"
             "<div class='tw'><table><colgroup><col style='width:33.3%'><col style='width:33.3%'><col style='width:33.3%'>"
             f"</colgroup><tbody>{grid}</tbody></table></div>")
 
