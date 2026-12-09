@@ -9,6 +9,29 @@
 
 ## 更新紀錄
 
+## 0.091 新增 Test ID 4 Power sequence、Test ID 13 PWRDIS（含 M.2 IO level VIH／VIL）（2026-12-09）
+
+### Test ID 4 · Power sequence（使用者：「Power sequence 也加入」）
+
+- ② 多一顆「⇅ Test ID 4 Power sequence」：正常上電（Power On：0 → VIN）／下電（Power Off：VIN → 0）各一個 case，VIN 用 t1 斜率（預設 1 ms，≈ N6705 OUTP ON），方向可選上／下／上+下；循環次數照「循環」。
+- 標籤寫成「Power On（t1 1 ms Ramp up）」，擷取／報告走 Test ID 3 Ramp 那套：上電主機關著上電＋認碟、下電只記錄（「記錄」不判）、Rail 時序整理（Rise／Fall、Δt）、PJ2 設計對照、VIN slew、下電 VIN／VBUS fall time 圖；波形表 Power On／Power Off 並排。觸發 Either。
+- 報告測量目的：Power sequence with Each rail（M.2）。排程吃 `4×n`。測試：`tests/test_tid4_powerseq.py`。
+
+### Test ID 13 · PWRDIS（使用者：「把 pwrdis 加進來這個 UI 內，會透過 6705 ARB 去控制 pwrdis，M.2 會由主板供電」）
+
+- **M.2 IO level VIH／VIL（item 9，使用者：「PWRDIS 增加一個 M.2 IO level VIH／VIL test case」）**：PWRDIS-2 的 pattern，但 H = VIH min、L = VIL max（預設同 All in Test 2.1 V／0.3 V，可改）；開機與 case 結束重開主機時 PWRDIS 停在 VIL max → VIH min 時碟要被 disable、VIL max 時碟要正常認到。
+
+- 使用者選：**主機板供 M.2、N6705 只打 PWRDIS**；case **沿用 All in Test Test ID 13 的 PWRDIS-1～8**（`pwrdis.excel_io.SAMPLE_ROWS`，pattern 語法同 `pwrdis.pattern`）；**每個 case 都 PS_ON 重開主機認碟**。
+- ② 多一顆「⏻ Test ID 13 PWRDIS」：參數 DUT 標稱（主機板供電，設計值對照用）、PWRDIS High（預設 3.3 V）、PWRDIS item（逐 case，預設 1–9）、End 沒寫時間停留（5 s）、IO level VIH min／VIL max（item 9）。N6705 用上面選的輸出通道打 PWRDIS（L = 0 V、H = PWRDIS High）。
+- 一個 pattern 轉成一個 User Defined ARB（L／H 準位＋停留；> 262 s 拆段；PWRDIS-7 ×100 = 202 點）。I/O Run／Verify 本工具不跑主機 I/O → 略過，報告備註寫明。
+- 每個 case：
+  1. 主機在這個 case 的 Start 準位開好機（H:Start 或主機還沒在 L 開好 → PS_ON 重開，斷電期間 PWRDIS 設 Start 準位；L:Start 且上一個 case 已在 L 開好 → 不重開）。
+  2. arm → ARB 跑 pattern，擷取第一個觸發（觸發斜率預設 Falling；VIN 是主機板 3.3 V 不會動 → ③ 主觸發請改 RSTn 或 VBUS）。不重跑 ARB（pattern 長）。
+  3. 等 pattern 跑完 → 主機開著 rescan（只記錄）→ PS_ON 重開主機（斷電期間 PWRDIS L）→ 認碟 = 這個 case 的結果（PASS／FAIL；180 s 沒連回 = FAIL）。
+- 開始前先把 PWRDIS 設 L（0 V、輸出 ON）再認碟；case 間不另外重開（`_reboot_between` 略過）；沒開自動認碟 → 跑完 PWRDIS 回 L、不判。
+- Test ID 排程吃 `13×n`。
+- 測試：`tests/test_tid13_pwrdis.py`（12）、`tests/gui_smoke_tid4_13.py`（兩顆按鈕、case 數、提醒文字真的顯示）；全部 `tests/test_*.py` 333 passed。
+
 ## 0.090 Ramp down：VIN／VBUS fall time 90→10 % 圖＋數字（2026-12-09 使用者：「ramp down vin/vbus fall time（SS）也要抓一張圖跟數字」）
 
 - 每個 Ramp down case 用輔示波器的 VIN、VBUS 波形量 90 %→10 % 時間（起點／終點電壓 = 畫面前後穩定段；VBUS 停在主機板漏電的電壓也照實算到那裡），log 記一行「Ramp down fall time 90→10 %：VIN … ms；VBUS … ms」。

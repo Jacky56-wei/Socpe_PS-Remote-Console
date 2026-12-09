@@ -182,6 +182,8 @@ def m2_purpose(ch):
     pct = str(ch.get("pct") or "").replace("/", "／")
     txt = {
         3: f"測量目的：Voltage ramp（M.2，VIN 標稱 {vin:g} V）。VIN 依 ARB 設定的 t1 斜率 Ramp up／Ramp down，確認各 rail 上／下電時序與認碟。",
+        4: f"測量目的：Power sequence with Each rail（M.2，VIN 標稱 {vin:g} V）。正常上電（Power On）／下電（Power Off），"
+           "看各 rail 上／下電順序、Rise／Fall time、Δt 與設計值，上電後認碟。",
         5: f"測量目的：Reset Circuit（M.2，VIN 標稱 {vin:g} V）。M.2 沒有 Reset IC，V_RST_N 由 RT5147 nRESET 送出；"
            "VIN 階梯看 RSTn 觸發時的 VIN 電壓與 VIN→RSTn 時間。",
         10: f"測量目的：Voltage margin With VIN（M.2，VIN 標稱 {vin:g} V）。本次 ARB 準位 = 標稱 × {pct or '各百分比'} %"

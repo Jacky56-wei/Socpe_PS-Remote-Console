@@ -13,10 +13,18 @@
 
 Test ID（2026-11-29 使用者：「這個 UI tool 定義給 3/5/10/11/12 用即可」）— 波形用 Autotest_tool u2core.vinsv／resetprofile 產生：
   SV3   Voltage ramp：每個 t1（官方 13 個 1.65 ms–5 s）各一次 Ramp up、Ramp down（vinsv.ramp_config）
+  SV4   Power sequence（12-09 使用者：「Power sequence 也加入」；All in Test Test ID 4 · Power sequence with Each rail）：
+        正常上電／下電各一次（Power On = 0 → VIN、Power Off = VIN → 0，VIN 用 t1 斜率；預設 1 ms），看各 rail 上／下電順序、
+        Rise／Fall、Δt（Rail 時序整理）與設計值；流程、波形、報告同 Test ID 3 的一個 t1（標籤也寫「t1 … ms Ramp up／down」）
   SV5   Reset IC：Falling 階梯（VIN → 結束 V）、Rising 階梯（0 → 結束 V），每階 = 步階 V × 停留（STA；預設 resetprofile.PARAMS）
   SV10  Voltage margin：80–120 % 每個準位一次（vinsv.margin_levels；12 V 用表列電壓），停留後維持該準位
   SV11  Instant ON/OFF：0 V OFF → VIN 維持 t → 0 V 2 s → VIN（vinsv.instant_steps；case 1–6，7–10 需 DUT UART → N/A）
   SV12  Brownout：intermediate potential 4 個 pattern（vinsv.id12_pattern_steps，6 V／3.3 V 板 1.65 V，cycle 預設 10）
+  SV13  PWRDIS（12-09 使用者：「把 pwrdis 加進來這個 UI 內，會透過 6705 ARB 去控制 pwrdis，M.2 會由主板供電」）：
+        N6705 選的輸出通道只打 PWRDIS（L = 0 V 不 disable、H = 3.3 V disable），DUT 吃主機板 M.2 槽的 3.3 V。
+        case = All in Test Test ID 13 的 PWRDIS-1～8（pwrdis.excel_io.SAMPLE_ROWS，pattern 語法同 pwrdis.pattern）；
+        一個 pattern 轉成一個 User Defined ARB（L／H 準位＋停留，> 262 s 拆段）。Start＝主機已開機、DUT 有電之後的停留；
+        I/O Run／I/O Verify 本工具不跑主機 I/O → 略過（ARB 裡不佔時間，報告註明）。
 """
 from __future__ import annotations
 
@@ -24,8 +32,9 @@ import re
 
 TEMPLATES = [("NONE", "不使用"), ("RAMP", "Ramp（上升 / 下降）"), ("BROWNOUT", "Brownout margin（掉電壓）"),
              ("ONOFFON", "Instant ON-OFF-ON"),
-             ("SV3", "Test ID 3 · Voltage ramp"), ("SV5", "Test ID 5 · Reset IC"), ("SV10", "Test ID 10 · Voltage margin"),
+             ("SV3", "Test ID 3 · Voltage ramp"), ("SV4", "Test ID 4 · Power sequence"), ("SV5", "Test ID 5 · Reset IC"), ("SV10", "Test ID 10 · Voltage margin"),
              ("SV11", "Test ID 11 · Instant ON/OFF"), ("SV12", "Test ID 12 · Brownout"),
+             ("SV13", "Test ID 13 · PWRDIS"),
              ("CUSTOM", "自訂 ARB（N6705 全形狀）")]
 TPL_NAME = dict(TEMPLATES)
 
@@ -48,6 +57,9 @@ FIELDS = {
     "SV3": [("vin", "VIN 標稱", VIN_DEF, "V", False),
             ("t1", "t1 Ramp 時間（ms）", "1.65/3.3/7.7/16.5/33/49.5/66/99/165/330/1650/3300/5000", "", True),
             ("dir", "方向", "上+下", "", False)],
+    # 12-09：Power sequence = 正常上電／下電（VIN 用 t1 斜率；N6705 OUTP ON 的實際斜率約 1 ms 級）
+    "SV4": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("t1", "VIN 上升／下降 t1（ms）", "1", "", False),
+            ("dir", "方向", "上+下", "", False)],
     # 12-04 起預設 = u2core.resetprofile.PARAMS["M2"]（Falling 3.3 → 2.3 V、Rising 0 → 3.3 V、粗步階 0.1 V）；U.2 改 12／4／9／0.5
     "SV5": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("v1", "Falling 結束", "2.3", "V", False),
             ("rv1", "Rising 結束", "3.3", "V", False), ("step", "步階", "0.1", "V", False), ("dwell", "每階停留", "20ms", "s", False)],
@@ -59,15 +71,22 @@ FIELDS = {
              ("off", "OFF 時間", "2s", "s", False)],
     "SV12": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("pat", "Pattern", "1/2/3/4", "", True),
              ("cyc", "Cycle 次數", "10", "n", False)],
+    # 12-09：PWRDIS（DUT 主機板供電；N6705 只打 PWRDIS）。vin = DUT 標稱（M.2 3.3 V，設計值對照用，不是 ARB 輸出）
+    "SV13": [("vin", "DUT 標稱（主機板供電）", VIN_DEF, "V", False), ("hv", "PWRDIS High", "3.3", "V", False),
+             ("item", "PWRDIS item", "1/2/3/4/5/6/7/8/9", "", True), ("end", "End 沒寫時間停留", "5s", "s", False),
+             ("vih", "IO level VIH min（item 9）", "2.1", "V", False), ("vil", "IO level VIL max（item 9）", "0.3", "V", False)],
 }
-TESTIDS = ("SV3", "SV5", "SV10", "SV11", "SV12")
+TESTIDS = ("SV3", "SV4", "SV5", "SV10", "SV11", "SV12", "SV13")
+RAMP_TIDS = ("SV3", "SV4")     # 上／下電 case 標籤「t1 … ms Ramp up／down」，擷取／報告走 Ramp 那套
+PWRDIS = "SV13"
+UDEF_DWELL_MAX = 262.0     # N6705 User Defined 每點停留上限 262.144 s → 長的停留拆成幾點
 SV10_OFF_S = 0.1     # Test ID 10 每個 case 開頭的 0 V（之後直接上到 margin 電壓）
 # 2026-12-02 使用者：「做一個 6705 ARB 設定頁面 不局限 test id」→ CUSTOM：參數 p = {"cfg": ArbConfig.to_dict()}，
 #   由 GUI 的 N6705 ARB 設定頁（u2core.arbmodule.ArbPanel：Step／Ramp／Staircase／Pulse／Trapezoid／Sine／Exp／
 #   User Defined／Constant Dwell／Sequence，與 N6705 前面板 Arb Selection 相同）編輯；一次 ARB = 一次擷取。
 FIELDS["CUSTOM"] = []
 # 主觸發斜率（12-04 起主 C8 VIN）：Ramp／Reset 階梯上下都有 → Either；其他 → Falling
-TID_SLOPE = {"SV3": "EITHER", "SV5": "EITHER", "SV10": "POS", "SV11": "NEG", "SV12": "NEG"}   # 12-04：Test ID 10 改 Power On → RSTn ↑
+TID_SLOPE = {"SV3": "EITHER", "SV4": "EITHER", "SV5": "EITHER", "SV10": "POS", "SV11": "NEG", "SV12": "NEG", "SV13": "NEG"}   # 12-04：Test ID 10 改 Power On → RSTn ↑
 ID11_NA_NOTE = "N/A：case 7–10（127 s 級）要從 DUT UART 下「CAP test」，本工具沒有 DUT UART → 請用 All in Test tool 跑"
 
 
@@ -126,6 +145,17 @@ def tid_cases(tpl, p):
                 out.append({"case": k, "label": lab, "point": f"0 V {'→' if d == 'up' else '←'} {vin:g} V",
                             "make": lambda ch, t1=t1, d=d: _keep_last(SV.ramp_config(d, t1, vin=vin, channel=ch))})
         return out
+    if tpl == "SV4":
+        dirs = {"上": ["up"], "下": ["down"]}.get(str(p.get("dir", "")).strip(), ["up", "down"])
+        t1 = num(str(p.get("t1", "1")).replace("ms", "").strip() or "1", "") / 1000.0
+        if t1 <= 0:
+            raise ValueError("Test ID 4 t1 要 > 0 ms")
+        for k, d in enumerate(dirs, 1):
+            on = d == "up"
+            out.append({"case": k, "label": f"{'Power On' if on else 'Power Off'}（t1 {t1 * 1e3:g} ms Ramp {d}）",
+                        "point": f"VIN {'0 V → ' if on else ''}{vin:g} V{'' if on else ' → 0 V'}（各 rail 上／下電順序）",
+                        "make": lambda ch, d=d: _keep_last(SV.ramp_config(d, t1, vin=vin, channel=ch))})
+        return out
     if tpl == "SV5":
         import math
         AM = _AM()
@@ -180,7 +210,93 @@ def tid_cases(tpl, p):
                         "make": lambda ch, no=no, nm=nm, hold=hold, c=c: SV._udef(
                             "SV12", SV.id12_pattern_steps(no, nm, hold, c, cyc, vin=vin), ch, vin, True)})
         return out
+    if tpl == "SV13":
+        AM = _AM()
+        hv = num(p.get("hv", 3.3), "V") or 3.3
+        end_s = num(p.get("end", "5s"), "s")
+        vih, vil = num(p.get("vih", 2.1), "V"), num(p.get("vil", 0.3), "V")
+        if not 0 <= vil < vih:
+            raise ValueError(f"Test ID 13 IO level：VIL max {vil:g} V 要小於 VIH min {vih:g} V")
+        items = {no: (pat, title) for no, pat, title, _d in pwrdis_items()}
+        for tok in values(p.get("item", "")):
+            no = int(float(tok))
+            if no not in items:
+                raise ValueError(f"Test ID 13 PWRDIS item 只有 {min(items)}–{max(items)}：{tok}")
+            pat, title = items[no]
+            h_, l_ = (vih, vil) if no == IOLVL_NO else (hv, 0.0)
+            steps, skip, end = pwrdis_steps(pat, h_, end_s, lv=l_)
+            pt = pat + ("（I/O 步驟略過）" if skip else "") + (f"（H = VIH min {vih:g} V、L = VIL max {vil:g} V）"
+                                                              if no == IOLVL_NO else "")
+            out.append({"case": no, "label": f"PWRDIS-{no} {title}", "point": pt,
+                        "end": end, "io_skip": skip, "hv": h_, "lv": l_,
+                        "make": lambda ch, steps=steps, no=no: AM.ArbConfig(
+                            channel=ch, shape="UDEF", steps=[list(x) for x in steps], last_value=True, dc_value=0.0,
+                            repeat=1, name=f"PWRDIS-{no}")})
+        return out
     return out
+
+
+# 12-09 使用者：「Pwrdis 增加一個 M.2 IO level VIH／VIL test case」→ item 9：PWRDIS-2 的 pattern，但 H = VIH min、L = VIL max
+# （預設同 All in Test pwrdis_vih_min 2.1 V／pwrdis_vil_max 0.3 V，可改）；case 結束重開主機時 PWRDIS 也停在 VIL max
+# → VIH min 時碟要被 disable（VBUS／RSTn 掉下來）、VIL max 時碟要正常認到
+IOLVL_NO = 9
+IOLVL_ITEM = (IOLVL_NO, "L:Start 12 s → H:5 s → L:30 s → H:End 20 s → H", "M.2 IO level VIH／VIL",
+              "H = VIH min、L = VIL max：VIH min 要 disable、VIL max 要正常認碟")
+
+
+def pwrdis_items():
+    """All in Test Test ID 13 的 PWRDIS-1～8（Autotest_tool pwrdis.excel_io.SAMPLE_ROWS）＋ item 9 M.2 IO level VIH／VIL
+    → [(編號, pattern, 名稱, 說明)]"""
+    from pwrdis.excel_io import SAMPLE_ROWS
+    out = []
+    for nm, pat, title, desc in SAMPLE_ROWS:
+        m = re.search(r"(\d+)$", nm)
+        out.append((int(m.group(1)) if m else len(out) + 1, pat, title, desc))
+    out.append(IOLVL_ITEM)
+    return out
+
+
+def pwrdis_steps(pattern, hv=3.3, end_s=5.0, lv=0.0):
+    """PWRDIS pattern → (UDEF steps [[V, dwell, trig, note]], 略過的 I/O 步驟數, 結束準位 'L'／'H')。
+    L = 0 V、H = hv；Start／level／End／Wait = 停留；End 沒寫時間 → end_s；最後的「H」「L」標記 = 設準位、停 10 ms；
+    > 262 s 的停留拆成幾點（N6705 User Defined 每點上限）"""
+    from pwrdis.pattern import parse
+    steps, skip, lvl = [], 0, "L"
+
+    def add(level, dur, note):
+        v = hv if level == "H" else lv
+        left = max(float(dur), 0.0)
+        while True:
+            d = min(left, UDEF_DWELL_MAX)
+            steps.append([v, max(d, 0.01), 0, note])
+            left -= d
+            if left <= 1e-9:
+                break
+    for st in parse(pattern):
+        if st.kind in ("io_run", "io_verify"):
+            skip += 1
+            continue
+        if st.kind == "wait":
+            add(lvl, st.duration or 0.0, st.text or "Wait")
+            continue
+        lvl = st.level or lvl
+        if st.kind == "end":
+            add(lvl, st.duration if st.duration is not None else end_s, st.text or f"{lvl}:End")
+        elif st.kind == "final":
+            add(lvl, 0.01, st.text or lvl)
+        else:
+            add(lvl, st.duration or 0.0, st.text or lvl)
+    if not steps:
+        raise ValueError(f"PWRDIS pattern 沒有任何步驟：{pattern}")
+    if len(steps) > 511:
+        raise ValueError(f"PWRDIS pattern 轉成 {len(steps)} 點，超過 N6705 User Defined 511 點")
+    return steps, skip, lvl
+
+
+def pwrdis_end(p, idx):
+    """這個 case 的 PWRDIS 結束準位 'L'／'H'（報告用：H 結束 = 碟應該已 disable）"""
+    cs = tid_cases(PWRDIS, p)
+    return cs[(idx or 0) % len(cs)]["end"] if cs else "L"
 
 
 def custom_cfg(p, ch=None, name=""):

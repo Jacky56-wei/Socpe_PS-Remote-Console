@@ -329,6 +329,8 @@ class Capture:
         self._nvme_last = None
         self._nohot = None                                   # 12-07：M.2 不支援熱插拔 → 主機開著不 rescan、直接重開（None = 還沒判斷）
         self._nohot_seq = None
+        self._pw = None                                      # 12-09 Test ID 13 PWRDIS：{"seq", "t_end", "end"}（ARB 跑完要等、再重開認碟）
+        self._pw_booted = False                              # 主機已在 PWRDIS L（0 V）開好機、認過碟
         self._hostoff = None                                 # 12-07 主機關著上電：{"seq", "done", "th", "box"}
         self._hold_output = False              # 掉盤停止：N6705 只停 ARB、不關輸出
         self.gate_fails = []                   # 認碟關卡逾時、選「繼續下一個 case」的序號
@@ -927,7 +929,7 @@ class Capture:
                 pass
 
     ARB_PHASE = {"RAMP": "ARB Ramp 上電後", "BROWNOUT": "Brownout 恢復後", "ONOFFON": "ON-OFF-ON 的 ON 之後",
-                 "SV3": "Test ID 3 ARB 結束後", "SV5": "Test ID 5 ARB 結束後", "SV10": "Test ID 10 準位停留後",
+                 "SV3": "Test ID 3 ARB 結束後", "SV4": "Test ID 4 上電後", "SV5": "Test ID 5 ARB 結束後", "SV10": "Test ID 10 準位停留後",
                  "SV11": "Test ID 11 再 ON 之後", "SV12": "Test ID 12 恢復後"}
 
     # ---------------------------------------------------------------- 沒觸發 → 強制擷取 ＋ Auto scale
@@ -1046,6 +1048,21 @@ class Capture:
         if not nv:
             return "N/A", "沒有啟用自動認碟（NVMe rescan）"
         r = nv.get("result")
+        pw = nv.get("pwrdis")
+        if pw:                                                       # 12-09 Test ID 13 PWRDIS
+            ae = pw.get("at_end") or {}
+            end = (f"；pattern 結束（PWRDIS {pw.get('end')}）主機開著 rescan：{ae.get('result')}，{ae.get('found', 0)} 顆"
+                   if ae else "")
+            io = "；I/O Run／Verify 本工具沒跑（略過）" if pw.get("io_skip") else ""
+            if pw.get("vil") is not None:
+                lvl = f"（IO level：H = VIH min {pw.get('vih'):g} V、L = VIL max {pw.get('vil'):g} V）"
+                end += lvl
+            if r == NV.OK:
+                return "PASS", (f"PWRDIS pattern 跑完 → PS_ON 重開測試主機（PWRDIS "
+                                + (f"VIL max {pw['vil']:g} V" if pw.get("vil") is not None else "L") + f"）後認到{end}{io}")
+            if r == NV.ERR:
+                return "N/A", f"{r}：{nv.get('detail', '')}{end}{io}".strip("：")
+            return "FAIL", f"{r}" + (f"：{nv['detail']}" if nv.get("detail") else "") + f"（PWRDIS pattern 跑完重開主機後）{end}{io}"
         if r == NV.OK:
             if (nv.get("gate") or {}).get("dut_off_retry"):         # 12-08：第一次開機卡住 → DUT 斷電開機正常 → 回 VIN 再開機認到
                 return "PASS", ("主機關著時 DUT 在這個 case 的 VIN 上電（示波器擷取）→ 第一次開主機沒回來；"
@@ -1096,12 +1113,148 @@ class Capture:
                  for no, cond, pt in cases if no not in done]
         self._tid_write(extra)
 
+    # ---------------------------------------------------------------- Test ID 13 PWRDIS（12-09）
+    def _is_pwrdis(self):
+        """12-09 使用者：「把 pwrdis 加進來這個 UI 內，會透過 6705 ARB 去控制 pwrdis，M.2 會由主板供電」
+        → N6705 選的通道只打 PWRDIS（L 0 V／H 3.3 V），DUT 吃主機板 M.2 槽電；每個 case 都 PS_ON 重開主機認碟"""
+        from . import arbtpl as T
+        try:
+            return self._arb_on() and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") == T.PWRDIS
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _pw_chans(self):
+        return [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
+
+    def _pw_level(self, level):
+        """PWRDIS 通道設 DC：'L' → 0 V（item 9 IO level = VIL max）、'H' → PWRDIS High（item 9 = VIH min）；
+        輸出 ON（PWRDIS 不浮接）→ 說明文字"""
+        from . import n6705 as N
+        x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
+        try:
+            hv = float(str((x.get("p") or {}).get("hv") or 3.3).lower().replace("v", "").strip())
+        except ValueError:
+            hv = 3.3
+        pw = self._pw or {}
+        hv = pw.get("hv", hv)
+        v = hv if level == "H" else float(pw.get("lv") or 0.0)
+        out = []
+        for ch in self._pw_chans():
+            try:
+                rb = self.psu.call(lambda d, ch=ch: N.set_dc(d, ch, v, output=True))
+                self._arb_end[ch] = v
+                out.append(f"CH{ch} PWRDIS {level}（{v:g} V" + (f"，讀回 {rb:.3f} V" if rb is not None else "") + "）")
+            except Exception as e:  # noqa: BLE001
+                out.append(f"CH{ch} PWRDIS 設 {level} 失敗：{e}")
+        return "；".join(out)
+
+    def _pw_case(self, seq):
+        x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
+        from . import arbtpl as T
+        idx, _cfg = self._arb_build(seq, x)
+        c = T.tid_cases(T.PWRDIS, x.get("p") or {})[(idx or 0) % max(1, len(T.tid_cases(T.PWRDIS, x.get("p") or {})))]
+        steps = c["make"](1).steps
+        lv = float(c.get("lv") or 0.0)
+        return {"start": "H" if steps and steps[0][0] > lv + 1e-6 else "L", "end": c.get("end", "L"),
+                "label": c.get("label", ""), "io_skip": c.get("io_skip", 0), "hv": c.get("hv"), "lv": lv}
+
+    def _pw_reboot(self, seq, level, why, prog=None):
+        """PS_ON 重開測試主機：斷電期間 PWRDIS 設 level → 開機（最多 fail_s）→ (ok, msg)"""
+        fn = (self.cfg.get("nvme") or {}).get("reboot")
+        if not callable(fn):
+            self.log(f"⚠ 第 {seq} 次 PWRDIS：沒有 PS_ON 繼電器重開主機（④ 沒開自動認碟或沒勾 PS_ON 重開）→ 不重開，"
+                     + self._pw_level(level))
+            return False, "沒有 PS_ON 重開主機"
+        if prog:
+            prog("reboot", msg=f"{why}：PS_ON 重開測試主機（斷電期間 PWRDIS {level}）")
+        self.log(f"⏻ 第 {seq} 次 PWRDIS：{why} → PS_ON 重開測試主機，斷電期間 PWRDIS 設 {level}")
+        box = {}
+        try:
+            ok, msg = self._call_reboot(fn, lambda: "斷電期間 " + self._pw_level(level), box, limit=True)
+        except Exception as e:  # noqa: BLE001
+            ok, msg = False, f"測試主機重開失敗：{type(e).__name__}: {e}"
+        self.log(("✓ " if ok else "✗ ") + msg)
+        return ok, msg
+
+    def _pw_rescan(self, seq, phase):
+        if self._nv is None or not self._nv.enabled or self.stop_evt.is_set():
+            return None
+        self._nv.kick(seq, phase, 1.0)
+        return self._nv.wait(seq)
+
+    def _pw_begin(self, seq, prog=None):
+        """case 開始：主機要在這個 case 的 Start 準位開機。L 開始且主機已在 PWRDIS L 開好（上一個 case 結束重開過）→ 不再重開"""
+        pc = self._pw_case(seq)
+        self._pw = {"seq": seq, "t_end": None, **pc}
+        if pc["start"] == "L" and self._pw_booted and not pc["lv"]:     # IO level（L = VIL max）一定重開，在 VIL 開機
+            self.log(f"第 {seq} 次 {pc['label']}：主機已在 PWRDIS L 開機、認過碟 → 直接跑 pattern")
+            return
+        ok, msg = self._pw_reboot(seq, pc["start"], f"{pc['label']} Start {pc['start']}", prog)
+        self._pw_booted = False
+        r = self._pw_rescan(seq, f"PWRDIS {pc['start']} 開機後") if ok else None
+        self._pw["boot"] = {"ok": ok, "msg": msg, "result": (r or {}).get("result"), "found": (r or {}).get("found", 0)}
+        if r is not None:
+            self.log(f"第 {seq} 次 PWRDIS {pc['start']} 開機後認碟：{r.get('result')}　找到 {r.get('found', 0)} 顆"
+                     + ("（PWRDIS H：碟被 disable，認不到是預期）" if pc["start"] == "H" else ""))
+
+    def _pw_collect(self, seq, prog=None):
+        """pattern 跑完 → 主機開著 rescan（只記錄）→ PS_ON 重開（PWRDIS L）→ 認碟 = 這個 case 的結果"""
+        pw = self._pw or {}
+        t_end = pw.get("t_end")
+        if t_end is not None:
+            rem = t_end - time.time()
+            if rem > 0:
+                if prog:
+                    prog("arb", msg=f"PWRDIS pattern 還要 {rem:.0f} s 跑完")
+                self.log(f"第 {seq} 次：等 PWRDIS pattern 跑完（還有 {rem:.0f} s）")
+                if self.stop_evt.wait(rem + 0.5):
+                    return None
+        if self._nv is None or not self._nv.enabled:             # 沒開自動認碟：PWRDIS 回 L 就好，不判
+            self.log(f"第 {seq} 次 PWRDIS pattern 跑完（沒開自動認碟，不判）→ " + self._pw_level("L"))
+            return None
+        if not callable((self.cfg.get("nvme") or {}).get("reboot")):   # 沒有 PS_ON 重開：PWRDIS 回 L、主機開著 rescan
+            self.log(f"⚠ 第 {seq} 次 PWRDIS：沒有 PS_ON 重開主機 → " + self._pw_level("L") + "，主機開著 rescan 當結果")
+            res = self._pw_rescan(seq, "PWRDIS pattern 跑完、PWRDIS L 主機開著")
+            if res is not None:
+                res = dict(res)
+                res["pwrdis"] = {"case": pw.get("label", ""), "start": pw.get("start"), "end": pw.get("end"),
+                                 "boot": pw.get("boot"), "io_skip": pw.get("io_skip", 0), "at_end": None}
+            return res
+        at_end = self._pw_rescan(seq, f"PWRDIS pattern 結束（{pw.get('end', 'L')}）主機開著")
+        if at_end is not None:
+            self.log(f"第 {seq} 次 PWRDIS pattern 結束（{pw.get('end', 'L')}）主機開著 rescan（只記錄）：{at_end.get('result')}"
+                     f"　找到 {at_end.get('found', 0)} 顆")
+        ok, msg = self._pw_reboot(seq, "L", "pattern 跑完", prog)
+        self._pw_booted = False
+        if ok:
+            res = self._pw_rescan(seq, "PWRDIS case 後 PS_ON 重開（PWRDIS L）")
+            if res is None and not self.stop_evt.is_set():
+                res = {"result": NV.ERR, "found": 0, "link": "", "drives": [], "attempts": 0, "seq": seq, "detail": "認碟沒有結果"}
+        elif self.stop_evt.is_set():
+            res = None
+        else:
+            hang = f"PWRDIS case 後重開主機 {self._fail_s():g} s 內沒認到碟（{msg}）"
+            self.log(f"✗ 第 {seq} 次：{hang} → FAIL，跑下一個 case")
+            res = {"result": NV.DROP, "found": 0, "link": "", "drives": [], "attempts": 0, "seq": seq, "detail": hang}
+        if res is None:
+            return None
+        res = dict(res)
+        res["phase"] = "PWRDIS case 後 PS_ON 重開（PWRDIS L）"
+        res["pwrdis"] = {"case": pw.get("label", ""), "start": pw.get("start"), "end": pw.get("end"),
+                         "boot": pw.get("boot"), "io_skip": pw.get("io_skip", 0),
+                         "at_end": None if at_end is None else {"result": at_end.get("result"), "found": at_end.get("found", 0),
+                                                                "link": at_end.get("link", "")}}
+        self._pw_booted = ok and res.get("result") == NV.OK and not pw.get("lv")   # 停在 VIL max（不是 0 V）→ 下一個 case 重開
+        if pw.get("lv"):
+            res["pwrdis"]["vih"], res["pwrdis"]["vil"] = pw.get("hv"), pw.get("lv")
+        return res
+
     def _no_hotplug(self):
         """12-07 使用者：「Voltage margin case 間太久了」→ 每個 case 都是：主機開著 rescan 4 次（約 55 s）一定認不到
         （M.2 槽不支援熱插拔）→ 重開主機才認到。M.2（ARB 標稱 VIN < 6 V），或已經有 case 要重開才認到 → 之後主機開著不 rescan，
         直接 PS_ON 重開（主機斷電期間 DUT 放電、回到這個 case 的 VIN）再認碟。要有「認到才跑」＋重開主機才走這條。"""
         cfg = self.cfg.get("nvme") or {}
-        if not (cfg.get("gate") and callable(cfg.get("reboot")) and self._arb_on()):
+        if not (cfg.get("gate") and callable(cfg.get("reboot")) and self._arb_on()) or self._is_pwrdis():
             return False
         if self._nohot is None:
             try:
@@ -1114,15 +1267,15 @@ class Capture:
         return bool(self._nohot)
 
     def _ramp_t1(self, seq):
-        """Test ID 3 這次 case 的 t1（秒）；不是 Ramp → None"""
+        """Test ID 3（12-09 起含 Test ID 4 Power sequence）這次 case 的 t1（秒）；不是 Ramp → None"""
         import re
         from . import arbtpl as T
         x = (self.cfg.get("arb") or {}).get("chans", [{}])[0]
-        if x.get("tpl") != "SV3":
+        if x.get("tpl") not in T.RAMP_TIDS:
             return None
         try:
             idx, _c = self._arb_build(seq, x)
-            lab = T.tid_cases("SV3", x["p"])[idx or 0]["label"]
+            lab = T.tid_cases(x["tpl"], x["p"])[idx or 0]["label"]
             m = re.search(r"t1\s*([\d.]+)\s*ms", lab)
             return float(m.group(1)) / 1000.0 if m else None
         except Exception:  # noqa: BLE001
@@ -1496,6 +1649,8 @@ class Capture:
             return
         if self._nohot and callable(cfg.get("reboot")):
             return                                           # 12-07：下一個 case 開始時主機會關著上電（不用另外重開）
+        if self._is_pwrdis():
+            return                                           # 12-09 PWRDIS：每個 case 結束已重開主機認碟
         # 12-07：帶下一個 case → UI 標在下一列「▶ 重開主機 m:ss」（不蓋掉剛跑完那列的 ✓／✗）
         self.emit("progress", dict({"n": self.done, "N": n_tot, "seq": seq + 1, "state": "reboot",
                                     "msg": f"第 {seq} 個 case 完 → PS_ON 重開測試主機（DUT VIN 0 V，避免 VBUS 殘留 1 V）"},
@@ -1589,6 +1744,9 @@ class Capture:
             return None
         hold = float((self.cfg.get("arb") or {}).get("off_s", OFF_S_DEF))   # 12-07：PLP 放電，0 V 停滿 off_s（預設 5 s）
 
+        if self._is_pwrdis():                                # 12-09 PWRDIS：重開期間 PWRDIS 停在 L（不 disable 碟）
+            return lambda: "斷電期間 " + self._pw_level("L")
+
         def run():
             out = []
             for ch in chans:
@@ -1618,6 +1776,8 @@ class Capture:
                 or not self._arb_on() or self.stop_evt.is_set():
             return None
         prog = lambda st, **kw: self.emit("progress", dict({"n": 0, "N": n_tot, "seq": 0, "state": st}, **kw))  # noqa: E731
+        if self._is_pwrdis():                                 # 12-09：PWRDIS 先設 L（0 V、輸出 ON），碟才不會被 disable
+            self.log("Test ID 13 PWRDIS：開始前 " + self._pw_level("L"))
         prog("nvme", msg="開始前先認碟（rescan）")
         self.log("開始前先認碟：rescan → 認到 NVMe 才跑第一個 case")
         self._nv.kick(0, "開始前", 0.0)
@@ -1638,6 +1798,7 @@ class Capture:
                          f"、預期 {(self.cfg.get('nvme') or {}).get('expect') or '基準'}）→ 照樣開始，每個 case 會判 FAIL")
             if res.get("result") == NV.OK:
                 self.log(f"✓ 開始前認碟 OK：找到 {res.get('found', 0)} 顆　link {res.get('link') or '—'} → 開始跑 case")
+                self._pw_booted = self._is_pwrdis()
             self.emit("nvme_pre", {"nvme": res})
         return res
 
@@ -1646,7 +1807,11 @@ class Capture:
         self._nvme_last = None
         gated = False
         ho = self._host_on_release() if (self._hostoff or {}).get("seq") == seq else None
-        if ho is not None:
+        if (self._pw or {}).get("seq") == seq and self._is_pwrdis():
+            res = self._pw_collect(seq, prog)
+            self._pw = None
+            gated = True
+        elif ho is not None:
             gated = True
             self._nohot_seq = None
             if prog:
@@ -1918,7 +2083,12 @@ class Capture:
         self._bad_w = set()                                         # 這次讀值無效的 (model, ch)
         prog = lambda st, **kw: self.emit("progress", dict({"n": self.done, "N": n_tot, "seq": seq, "state": st},  # noqa: E731
                                                            **dict(self._cur_case, **kw)))
-        if self._arb_on():
+        pwd = self._is_pwrdis()
+        if pwd:
+            self._pw_begin(seq, prog)                              # 12-09 PWRDIS：主機在 Start 準位開好機（要的話重開）
+            if self.stop_evt.is_set():
+                raise Stopped()
+        elif self._arb_on():
             if self._no_hotplug() and not self._case_powers_off(seq):
                 self._host_off_begin(seq, prog)                    # 12-07：主機關著上電（每個 case 只開機一次）
             self._arb_prepare(seq)                                 # 先下電（要的話），再 arm
@@ -1939,7 +2109,7 @@ class Capture:
         if self._arb_on():
             # 12-07 實機（Test ID 10 七個 case 只有 1 個真的觸發，其他都是強制擷取 → 波形是上電後的平線，每次不一樣）
             # 使用者：「pass 也要有波形」→ ARB 跑完沒觸發：DUT 放電到 0 V、停住，兩台重新 arm、ARB 再跑一次；還是沒觸發才強制擷取
-            for k in range(1 + int(c.get("arb_retry", 2))):
+            for k in range(1 if pwd else 1 + int(c.get("arb_retry", 2))):     # PWRDIS pattern 長（最長約 1 h）→ 不重跑
                 if k:
                     self.log(f"↻ 第 {seq} 次：ARB 跑完主沒觸發 → DUT 放電到 0 V、重新 arm 再跑一次（第 {k} 次重試）")
                     prog("arming", msg=f"沒觸發 → 重試 {k}")
@@ -1956,10 +2126,15 @@ class Capture:
                 arb_info, dur = self._arb_go(seq)
                 tmo = dur + 1.0
                 prog("waiting", msg="已 arm（輔 → 主），等觸發" + (f"（ARB {self._arb_txt}）" if arb_info else ""))
+                if pwd:
+                    self._pw["t_end"] = t_go + dur
+                    tmo = min(tmo, max(5.0, float(c.get("pw_trig_s") or 0) or (dur + 1.0)))
                 hit = wait_trig(ms, tmo, self.stop_evt)
                 if hit:
                     break
-            if self._arb_off:
+            if pwd:
+                pass                                               # 12-09 PWRDIS：pattern 跑完才重開主機認碟（_pw_collect）
+            elif self._arb_off:
                 if self._nv is not None and self._nv.enabled:
                     self.log(f"第 {seq} 次 ARB 結束在 0 V（下電 case，DUT 沒電）→ 這次不認碟")
             else:
