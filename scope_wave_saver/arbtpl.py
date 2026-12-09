@@ -17,6 +17,11 @@ Test ID（2026-11-29 使用者：「這個 UI tool 定義給 3/5/10/11/12 用即
   SV10  Voltage margin：80–120 % 每個準位一次（vinsv.margin_levels；12 V 用表列電壓），停留後維持該準位
   SV11  Instant ON/OFF：0 V OFF → VIN 維持 t → 0 V 2 s → VIN（vinsv.instant_steps；case 1–6，7–10 需 DUT UART → N/A）
   SV12  Brownout：intermediate potential 4 個 pattern（vinsv.id12_pattern_steps，6 V／3.3 V 板 1.65 V，cycle 預設 10）
+  SV13  PWRDIS（12-09 使用者：「把 pwrdis 加進來這個 UI 內，會透過 6705 ARB 去控制 pwrdis，M.2 會由主板供電」）：
+        N6705 選的輸出通道只打 PWRDIS（L = 0 V 不 disable、H = 3.3 V disable），DUT 吃主機板 M.2 槽的 3.3 V。
+        case = All in Test Test ID 13 的 PWRDIS-1～8（pwrdis.excel_io.SAMPLE_ROWS，pattern 語法同 pwrdis.pattern）；
+        一個 pattern 轉成一個 User Defined ARB（L／H 準位＋停留，> 262 s 拆段）。Start＝主機已開機、DUT 有電之後的停留；
+        I/O Run／I/O Verify 本工具不跑主機 I/O → 略過（ARB 裡不佔時間，報告註明）。
 """
 from __future__ import annotations
 
@@ -26,6 +31,7 @@ TEMPLATES = [("NONE", "不使用"), ("RAMP", "Ramp（上升 / 下降）"), ("BRO
              ("ONOFFON", "Instant ON-OFF-ON"),
              ("SV3", "Test ID 3 · Voltage ramp"), ("SV5", "Test ID 5 · Reset IC"), ("SV10", "Test ID 10 · Voltage margin"),
              ("SV11", "Test ID 11 · Instant ON/OFF"), ("SV12", "Test ID 12 · Brownout"),
+             ("SV13", "Test ID 13 · PWRDIS"),
              ("CUSTOM", "自訂 ARB（N6705 全形狀）")]
 TPL_NAME = dict(TEMPLATES)
 
@@ -59,15 +65,20 @@ FIELDS = {
              ("off", "OFF 時間", "2s", "s", False)],
     "SV12": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("pat", "Pattern", "1/2/3/4", "", True),
              ("cyc", "Cycle 次數", "10", "n", False)],
+    # 12-09：PWRDIS（DUT 主機板供電；N6705 只打 PWRDIS）。vin = DUT 標稱（M.2 3.3 V，設計值對照用，不是 ARB 輸出）
+    "SV13": [("vin", "DUT 標稱（主機板供電）", VIN_DEF, "V", False), ("hv", "PWRDIS High", "3.3", "V", False),
+             ("item", "PWRDIS item", "1/2/3/4/5/6/7/8", "", True), ("end", "End 沒寫時間停留", "5s", "s", False)],
 }
-TESTIDS = ("SV3", "SV5", "SV10", "SV11", "SV12")
+TESTIDS = ("SV3", "SV5", "SV10", "SV11", "SV12", "SV13")
+PWRDIS = "SV13"
+UDEF_DWELL_MAX = 262.0     # N6705 User Defined 每點停留上限 262.144 s → 長的停留拆成幾點
 SV10_OFF_S = 0.1     # Test ID 10 每個 case 開頭的 0 V（之後直接上到 margin 電壓）
 # 2026-12-02 使用者：「做一個 6705 ARB 設定頁面 不局限 test id」→ CUSTOM：參數 p = {"cfg": ArbConfig.to_dict()}，
 #   由 GUI 的 N6705 ARB 設定頁（u2core.arbmodule.ArbPanel：Step／Ramp／Staircase／Pulse／Trapezoid／Sine／Exp／
 #   User Defined／Constant Dwell／Sequence，與 N6705 前面板 Arb Selection 相同）編輯；一次 ARB = 一次擷取。
 FIELDS["CUSTOM"] = []
 # 主觸發斜率（12-04 起主 C8 VIN）：Ramp／Reset 階梯上下都有 → Either；其他 → Falling
-TID_SLOPE = {"SV3": "EITHER", "SV5": "EITHER", "SV10": "POS", "SV11": "NEG", "SV12": "NEG"}   # 12-04：Test ID 10 改 Power On → RSTn ↑
+TID_SLOPE = {"SV3": "EITHER", "SV5": "EITHER", "SV10": "POS", "SV11": "NEG", "SV12": "NEG", "SV13": "NEG"}   # 12-04：Test ID 10 改 Power On → RSTn ↑
 ID11_NA_NOTE = "N/A：case 7–10（127 s 級）要從 DUT UART 下「CAP test」，本工具沒有 DUT UART → 請用 All in Test tool 跑"
 
 
@@ -180,7 +191,77 @@ def tid_cases(tpl, p):
                         "make": lambda ch, no=no, nm=nm, hold=hold, c=c: SV._udef(
                             "SV12", SV.id12_pattern_steps(no, nm, hold, c, cyc, vin=vin), ch, vin, True)})
         return out
+    if tpl == "SV13":
+        AM = _AM()
+        hv = num(p.get("hv", 3.3), "V") or 3.3
+        end_s = num(p.get("end", "5s"), "s")
+        items = {no: (pat, title) for no, pat, title, _d in pwrdis_items()}
+        for tok in values(p.get("item", "")):
+            no = int(float(tok))
+            if no not in items:
+                raise ValueError(f"Test ID 13 PWRDIS item 只有 {min(items)}–{max(items)}：{tok}")
+            pat, title = items[no]
+            steps, skip, end = pwrdis_steps(pat, hv, end_s)
+            out.append({"case": no, "label": f"PWRDIS-{no} {title}", "point": pat + ("（I/O 步驟略過）" if skip else ""),
+                        "end": end, "io_skip": skip,
+                        "make": lambda ch, steps=steps, no=no: AM.ArbConfig(
+                            channel=ch, shape="UDEF", steps=[list(x) for x in steps], last_value=True, dc_value=0.0,
+                            repeat=1, name=f"PWRDIS-{no}")})
+        return out
     return out
+
+
+def pwrdis_items():
+    """All in Test Test ID 13 的 PWRDIS-1～8：[(編號, pattern, 名稱, 說明)]（Autotest_tool pwrdis.excel_io.SAMPLE_ROWS）"""
+    from pwrdis.excel_io import SAMPLE_ROWS
+    out = []
+    for nm, pat, title, desc in SAMPLE_ROWS:
+        m = re.search(r"(\d+)$", nm)
+        out.append((int(m.group(1)) if m else len(out) + 1, pat, title, desc))
+    return out
+
+
+def pwrdis_steps(pattern, hv=3.3, end_s=5.0):
+    """PWRDIS pattern → (UDEF steps [[V, dwell, trig, note]], 略過的 I/O 步驟數, 結束準位 'L'／'H')。
+    L = 0 V、H = hv；Start／level／End／Wait = 停留；End 沒寫時間 → end_s；最後的「H」「L」標記 = 設準位、停 10 ms；
+    > 262 s 的停留拆成幾點（N6705 User Defined 每點上限）"""
+    from pwrdis.pattern import parse
+    steps, skip, lvl = [], 0, "L"
+
+    def add(level, dur, note):
+        v = hv if level == "H" else 0.0
+        left = max(float(dur), 0.0)
+        while True:
+            d = min(left, UDEF_DWELL_MAX)
+            steps.append([v, max(d, 0.01), 0, note])
+            left -= d
+            if left <= 1e-9:
+                break
+    for st in parse(pattern):
+        if st.kind in ("io_run", "io_verify"):
+            skip += 1
+            continue
+        if st.kind == "wait":
+            add(lvl, st.duration or 0.0, st.text or "Wait")
+            continue
+        lvl = st.level or lvl
+        if st.kind == "end":
+            add(lvl, st.duration if st.duration is not None else end_s, st.text or f"{lvl}:End")
+        elif st.kind == "final":
+            add(lvl, 0.01, st.text or lvl)
+        else:
+            add(lvl, st.duration or 0.0, st.text or lvl)
+    if not steps:
+        raise ValueError(f"PWRDIS pattern 沒有任何步驟：{pattern}")
+    if len(steps) > 511:
+        raise ValueError(f"PWRDIS pattern 轉成 {len(steps)} 點，超過 N6705 User Defined 511 點")
+    return steps, skip, lvl
+
+
+def pwrdis_end(p, idx):
+    """這個 case 的 PWRDIS 結束準位 'L'／'H'（報告用：H 結束 = 碟應該已 disable）"""
+    cs = tid_cases(PWRDIS, p)
+    return cs[(idx or 0) % len(cs)]["end"] if cs else "L"
 
 
 def custom_cfg(p, ch=None, name=""):

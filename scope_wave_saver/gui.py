@@ -555,6 +555,7 @@ class WaveSaverUI(tk.Tk):
         ("SV10", "Test ID 10", "Voltage margin", "≡", "#0969da"),
         ("SV11", "Test ID 11", "Instant ON/OFF", "⚡", "#0550ae"),
         ("SV12", "Test ID 12", "Brownout", "▼", "#bc4c00"),
+        ("SV13", "Test ID 13", "PWRDIS", "⏻", "#cf222e"),     # 12-09：N6705 只打 PWRDIS，DUT 主機板供電
         ("CUSTOM", "自訂 ARB", "N6705 全部形狀", "✎", "#0077B3"),
     )
 
@@ -707,7 +708,7 @@ class WaveSaverUI(tk.Tk):
         self._style_ch_btns()
 
     # ---- Test ID 排程（2026-12-08 使用者：「可以多一個功能加入 test id 排程嗎」「UI 給我一個可以加入 test id 的功能，晚上可以放下去跑」）
-    SCHED_TIDS = ("SV3", "SV5", "SV10", "SV11", "SV12")
+    SCHED_TIDS = ("SV3", "SV5", "SV10", "SV11", "SV12", "SV13")
     # 12-08 使用者：「每個 test id 要有預估完成時間」→ 每次擷取估多久（還沒實測時用；跑起來後改用這次實測的平均）
     SCHED_CAP_HOST_S = 80.0     # 主機關著上電：OS 關機＋斷電＋DUT 放電＋ARB／擷取／存檔＋開機約 50 s＋認碟（12-08 實機 1:18～1:20）
     SCHED_CAP_S = 15.0          # 不重開主機：ARB／擷取／存檔＋rescan
@@ -749,7 +750,7 @@ class WaveSaverUI(tk.Tk):
             m = re.fullmatch(r"(?:SV|TID|Test\s*ID)?\s*(\d+)\s*(?:[×xX*]\s*(\d+)\s*(?:次)?)?", tok, re.I)
             key = f"SV{int(m.group(1))}" if m else None
             if key not in self.SCHED_TIDS:
-                raise ValueError(f"看不懂「{tok}」（Test ID 只能是 3／5／10／11／12，例 10×3）")
+                raise ValueError(f"看不懂「{tok}」（Test ID 只能是 3／5／10／11／12／13，例 10×3）")
             n = int(m.group(2)) if m.group(2) else 1
             if n <= 0:
                 raise ValueError(f"「{tok}」循環次數要 ≥ 1")
@@ -1091,6 +1092,12 @@ class WaveSaverUI(tk.Tk):
             par.columnconfigure(c, weight=1)
         if tpl == "SV10":
             self._cham_rows(par, (len(T.FIELDS.get(tpl, [])) + 3) // 4 * 2)
+        if tpl == T.PWRDIS:                            # 12-09：接線／觸發提醒
+            lb = ttk.Label(par, foreground="#9a6700", justify="left", text=(
+                "PWRDIS：N6705 上面選的輸出通道只接 M.2 PWRDIS（L = 0 V、H = PWRDIS High），DUT 吃主機板 M.2 槽電（N6705 不供 DUT）。\n"
+                "每個 case：主機在 Start 準位開好機 → arm → 跑 pattern（擷取第一個觸發）→ 跑完 PS_ON 重開主機（PWRDIS L）認碟 = 結果。\n"
+                "觸發：VIN 是主機板 3.3 V 不會動 → ③ 主觸發改 RSTn 或 VBUS（PWRDIS H 時掉下來）；I/O Run／Verify 本工具不跑（略過）。"))
+            lb.grid(row=(len(T.FIELDS.get(tpl, [])) + 3) // 4 * 2, column=0, columnspan=4, sticky="w", pady=(2, 4))
 
     # ---- 溫箱 SU-221（12-07 使用者：「在 DC margin 加入 SU-221 0/25/50 degree 控制，會量三種溫度下的 DC margin」）
     CHAM_KEY = "scope_tid10"
