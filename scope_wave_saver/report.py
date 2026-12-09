@@ -535,7 +535,8 @@ def health_table(s_head, s_rows, t_head=(), t_rows=(), pre=None):
     """12-09 使用者：「PCIe 還要多 case 前後 AER／warn 值比較」→ summary.csv 每次認到碟時記的
     PCIe AER（corr／nonfatal／fatal）＋ SMART（critical warning、media errors、error log、警告／臨界溫度時間）
     排成一張表，每格「本次值（+Δ 跟前一次比）」；第 1 列跟「開始前」比（nvme_開始前.json 的 health）。
-    只記錄、不判（有增加的格子標 ⚠）。沒有任何值 → None"""
+    0.098（12-09 使用者同意）：AER 計數每次上電重新列舉就歸零 → AER 欄只寫本次值、不算 Δ，不是 0 就 ⚠；
+    SMART（ME／EL／溫度時間）是碟內累計值，照舊比前一次。只記錄、不判。沒有任何值 → None"""
     from .nvmecheck import HEALTH_COLS
     sh = {h: i for i, h in enumerate(s_head)}
     th = {h: i for i, h in enumerate(t_head)}
@@ -574,6 +575,10 @@ def health_table(s_head, s_rows, t_head=(), t_rows=(), pre=None):
                 continue
             if c == "SMART CW":
                 cells.append(f"0x{v:X}" + (" ⚠" if v else ""))
+            elif c.startswith("AER"):
+                # 0.098：AER 計數每次 DUT 上電／主機開機重新列舉就歸零 → 本次值 = 這個 case 新發生的錯誤；
+                # 不跟前一次比（前 3、本次 1 以前會漏標），不是 0 就 ⚠
+                cells.append(f"{v} ⚠" if v else str(v))
             elif p0 is not None and v > p0:
                 cells.append(f"{v}（+{v - p0}）⚠")
             else:
@@ -583,7 +588,7 @@ def health_table(s_head, s_rows, t_head=(), t_rows=(), pre=None):
         rows.append([seq, cond.get(seq, "") or g(r, sh, "NVMe 觸發"), g(r, sh, "NVMe 判定")] + cells)
     if not any_v:
         return None
-    return ("PCIe AER／SMART 每個 case 前後比較（只記錄不判；（+Δ）= 比前一次增加 ⚠；AER 計數每次開機歸零）",
+    return ("PCIe AER／SMART 每個 case 前後比較（只記錄不判；AER = 本次上電後的計數，不是 0 就 ⚠；SMART（+Δ）= 比前一次增加 ⚠）",
             ["序號", "條件", "認碟", "AER corr", "AER nonfatal", "AER fatal", "SMART CW", "Media errors", "Error log",
              "警告溫度時間", "臨界溫度時間"], rows, {})
 

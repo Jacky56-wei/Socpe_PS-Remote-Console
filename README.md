@@ -9,6 +9,13 @@
 
 ## 更新紀錄
 
+## 0.098 HTML 報告 AER 欄改「本次值，不是 0 就 ⚠」（2026-12-09）
+
+- 使用者問「HTML ARB warn 值如何欄位呈現／AER 值」→ 發現 AER 計數每次 DUT 上電／主機開機重新列舉就歸零，但報告還拿這次跟前一次比：前一個 case 3、這次 1 只寫「1」沒 ⚠（新錯誤漏標）→ 使用者：「好修改」。
+- HTML「PCIe AER／SMART 每個 case 前後比較」表：AER corr／nonfatal／fatal 只寫本次值，不算（+Δ），不是 0 就加 ⚠；SMART CW 照舊（不是 0 就 ⚠）；Media errors／Error log／溫度時間是碟內累計，照舊跟前一次比（+Δ）⚠。表標題同步改。
+- 執行監看／nvme_check.log 的 AER／SMART 那行同規則：AER 不帶（+Δ），corr 不是 0 開頭也變 ⚠。
+- 只記錄、不判，認碟判定不變。測試：`tests/test_aer_smart_compare.py` 多一項（3 → 1 → 0 依序 ⚠／⚠／✔）。
+
 ## 0.097 UI 名稱改 Abnormal VIN test；右欄簡化；④／② 可拖曳分隔；多圈波形每圈一段（2026-12-09）
 
 - 使用者：「這個 UI name 改為 Abnormal VIN test」→ 視窗標題「Abnormal VIN test v2.0（8208HD 主 ＋ 6104B 輔 ＋ N6705）」、執行監看標題、HTML 報告表頭「工具」= Abnormal VIN test（ScopeWaveSaver）。執行檔名稱、資料夾、設定不變。

@@ -359,7 +359,11 @@ class AutoRescan:
         prev = self.prev_health or {}
         try:
             from u2core import aerhealth as AH
-            res["health_txt"] = AH.health_line(h.get("aer"), h.get("smart"), prev.get("aer"), prev.get("smart"))
+            # 0.098：AER 每次上電重新列舉就歸零 → 不給前一次 AER 當基準（不算 Δ），本次 corr 不是 0 也標 ⚠
+            res["health_txt"] = AH.health_line(h.get("aer"), h.get("smart"), None, prev.get("smart"))
+            aer = h.get("aer") or {}
+            if any(aer.get(k) for k in ("corr", "nonfatal", "fatal")) and res["health_txt"].startswith("✔"):
+                res["health_txt"] = "⚠" + res["health_txt"][1:]
             sm = h.get("smart") or {}
             psm = prev.get("smart") or {}
             extra = []
