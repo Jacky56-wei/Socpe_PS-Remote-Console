@@ -36,5 +36,15 @@ class CaseWavesNameTest(unittest.TestCase):
             self.assertEqual(got, exp)
 
 
+    def test_png_new_and_old(self):
+        d = tempfile.mkdtemp()
+        for n in ("0001_TID10_Case01_Loop2_畫面_上下.png", "0002_波形_合併.png", "0010_TID10_Case01_Loop1_畫面_上下.png"):
+            open(os.path.join(d, n), "wb").write(b"png")
+        self.assertTrue(R._seq_png(d, 1, "畫面_上下.png").endswith("0001_TID10_Case01_Loop2_畫面_上下.png"))
+        self.assertTrue(R._seq_png(d, 2, "波形_合併.png").endswith("0002_波形_合併.png"))
+        self.assertIsNone(R._seq_png(d, 1, "波形_合併.png"))
+        self.assertIsNone(R._seq_png(None, 1, "畫面_上下.png"))
+
+
 if __name__ == "__main__":
     unittest.main()
