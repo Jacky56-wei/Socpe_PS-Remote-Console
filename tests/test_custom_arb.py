@@ -118,7 +118,7 @@ class CustomCaptureTest(unittest.TestCase):
         # 每次只存波形：上下實圖、兩台實圖、CSV、info.json；沒有時序／突波檔
         files = [os.path.basename(p) for p in glob.glob(os.path.join(cap.run_dir, "0001_*", "*"))]
         self.assertIn("0001_畫面_上下.png", files)
-        self.assertIn("0001_輔_6104B_C1_VIN.csv", files)
+        self.assertIn("0001_Case01_Loop1_輔_6104B_C1_VIN.csv", files)     # 0.099：自訂 ARB 不帶 TID
         self.assertFalse(any("時序" in x or "突波" in x or "pmeas" in x for x in files), files)
         info = json.load(open(glob.glob(os.path.join(cap.run_dir, "0001_*", "0001_info.json"))[0], encoding="utf-8"))
         self.assertEqual(info["arb"]["channels"][0]["shape"], "UDEF")

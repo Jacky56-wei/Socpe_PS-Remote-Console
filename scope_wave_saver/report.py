@@ -431,7 +431,8 @@ def _case_waves(run_dir, seq):
     out = []
     if not folder:
         return out
-    pat = re.compile(rf"^{int(seq):04d}_(主|輔)_[^_]+_C(\d+)_(.+)\.(trc|csv)$")
+    # 0.099：序號後面可能多 TID10_Case01_Loop1_（舊資料沒有也讀得到）
+    pat = re.compile(rf"^{int(seq):04d}_(?:(?:TID\d+_)?Case[^_]+_Loop\d+_)?(主|輔)_[^_]+_C(\d+)_(.+)\.(trc|csv)$")
     seen = set()
     for fn in sorted(os.listdir(folder), key=lambda x: (not x.endswith(".trc"), x)):
         m = pat.match(fn)

@@ -738,6 +738,29 @@ class Capture:
                 name += f"_第{co.get('round', 1)}輪"
         return name
 
+    def _file_tag(self, seq):
+        """0.099（12-10 使用者：「主輔機每個 case 波形檔名可以有 test id、test case、loop 檔名嗎？」）
+        → 波形檔（.trc／CSV／NPZ）與兩台實圖檔名在序號後面加 TID10_Case01_Loop1_：
+        0001_TID10_Case01_Loop1_主_WR8208HD_C1_CORE.trc。非 Test ID 的 ARB → 不帶 TID；只擷取（沒有 case）→ 空（照舊）"""
+        co = self._case_of(seq)
+        if not co.get("case_no"):
+            return ""
+        parts = []
+        try:
+            from . import arbtpl as T
+            tpl = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl", "")
+            m = re.match(r"Test ID (\d+)", T.TPL_NAME.get(tpl, "") if tpl else "")
+            if m:
+                parts.append(f"TID{m.group(1)}")
+        except Exception:  # noqa: BLE001
+            pass
+        try:
+            parts.append(f"Case{int(co['case_no']):02d}")
+        except (TypeError, ValueError):
+            parts.append(_BAD_CH.sub("-", f"Case{co['case_no']}"))
+        parts.append(f"Loop{int(co.get('round') or 1)}")
+        return "_".join(parts) + "_"
+
     def _arb_prepare(self, seq):
         """arm 示波器之前：這次 ARB 從 0 V 開始、輸出可能還在高電壓 → 先下電（12-04 實機：下電放在 arm 之後，
         示波器被放電的下降沿觸發／佔掉，抓到的是放電不是 ramp）"""
@@ -2307,13 +2330,14 @@ class Capture:
         folder = os.path.join(self.run_dir, self._seq_folder(seq))
         os.makedirs(folder, exist_ok=True)
         pre = f"{seq:04d}_"
+        wpre = pre + self._file_tag(seq)          # 0.099：波形檔／實圖帶 TID／Case／Loop（其他檔名照舊 0001_）
         files, waves, raws, pngs, idn = [], {}, {}, {}, {}
         # 12-05 使用者：「抓波形是以上 P 都要顯示一起抓」→ 先讀 Pn（等示波器把這筆的量測算完），再截實圖，畫面上就有這次的 P 值
         pm_inst = self._pm_inst(seq, s_ok)
         for role, ln in (("輔", ss), ("主", ms)):
             m = ln.model
             pngs[m] = ln.call(lambda d: d.screen_png())
-            p = os.path.join(folder, f"{pre}{role}_{m}_實圖.png")
+            p = os.path.join(folder, f"{wpre}{role}_{m}_實圖.png")
             with open(p, "wb") as f:
                 f.write(pngs[m])
             files.append(p)
@@ -2325,7 +2349,7 @@ class Capture:
                 waves[(m, ch)] = (t, y)
                 raws[(m, ch)] = (raw, meta, nm)
         # ---- 畫面：上下無縫實圖
-        sp, mp = os.path.join(folder, f"{pre}輔_{ss.model}_實圖.png"), os.path.join(folder, f"{pre}主_{ms.model}_實圖.png")
+        sp, mp = os.path.join(folder, f"{wpre}輔_{ss.model}_實圖.png"), os.path.join(folder, f"{wpre}主_{ms.model}_實圖.png")
         out = os.path.join(folder, f"{pre}畫面_上下.png")
         CP.save(out, "stack", sp, mp, right=c.get("trig_text", "") + f"　#{seq}  {t_trig:%H:%M:%S}",
                 legend=c.get("legend", ""), slave_model=ss.model, master_model=ms.model)
@@ -2334,7 +2358,7 @@ class Capture:
         # ---- 波形資料
         for (m, ch), (raw, meta, nm) in raws.items():
             role = "主" if m == ms.model else "輔"
-            stem = os.path.join(folder, f"{pre}{role}_{m}_C{ch}_{nm}")
+            stem = os.path.join(folder, f"{wpre}{role}_{m}_C{ch}_{nm}")
             if fmt.get("trc", True):
                 with open(stem + ".trc", "wb") as f:
                     f.write(raw)
@@ -2349,7 +2373,7 @@ class Capture:
                 d = {f"t_C{ch}": waves[(mm, ch)][0] for (mm, ch) in waves if mm == m}
                 d.update({f"y_C{ch}": waves[(mm, ch)][1] for (mm, ch) in waves if mm == m})
                 if d:
-                    p = os.path.join(folder, f"{pre}{role}_{m}.npz")
+                    p = os.path.join(folder, f"{wpre}{role}_{m}.npz")
                     np.savez_compressed(p, **d)
                     files.append(p)
         # ---- 報告圖（12-02 使用者：「波形和實圖要放進 HTML，且 ARB CASE 也要有單一張波形」）
