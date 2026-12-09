@@ -1067,6 +1067,8 @@ class Capture:
             if (nv.get("gate") or {}).get("dut_off_retry"):         # 12-08：第一次開機卡住 → DUT 斷電開機正常 → 回 VIN 再開機認到
                 return "PASS", ("主機關著時 DUT 在這個 case 的 VIN 上電（示波器擷取）→ 第一次開主機沒回來；"
                                 "DUT 斷電主機開得起來 → DUT 回到這個 case 的 VIN 再開機後認到")
+            if (nv.get("gate") or {}).get("boot_edge"):             # 12-09：主機開機瞬間 DUT 上電
+                return "PASS", "PS_ON 拉低開機瞬間 DUT 在這個 case 的 VIN 上電（示波器擷取）→ 主機開機後認到（M.2 槽不支援熱插拔）"
             if (nv.get("gate") or {}).get("host_off"):              # 12-07：主機關著 DUT 上電 → 開主機認到
                 return "PASS", "主機關著時 DUT 在這個 case 的 VIN 上電（示波器擷取）→ 開主機後認到（M.2 槽不支援熱插拔）"
             if (nv.get("gate") or {}).get("after_reboot"):          # 12-07：重開主機（DUT 一起上電）後才認到
@@ -1430,15 +1432,21 @@ class Capture:
         if not callable(fn) or self.stop_evt.is_set():
             return False
         ev_off, ev_done, box = threading.Event(), threading.Event(), {}
+        boot = self._dut_on_boot()
+        ev_armed, ev_on = threading.Event(), threading.Event()
 
         def during_off():
             ev_off.set()
+            if boot:                                              # 12-09：主機關著只放電＋arm，不上電
+                ev_armed.wait(600.0)
+                return "主機關著：DUT 放電到 0 V、示波器 arm 好（DUT 不上電）→ 開主機，PS_ON 拉低瞬間 DUT 上電"
             ev_done.wait(600.0)                                   # 擷取（含重試、存檔）最多 10 分鐘
             return "主機關著：DUT 上電、示波器擷取完成 → 開主機"
 
         def run():
             try:
-                box["r"] = self._call_reboot(fn, during_off, box, limit=True)
+                box["r"] = self._call_reboot(fn, during_off, box, limit=True,
+                                             **({"on_boot": ev_on.set} if boot else {}))
             except Exception as e:  # noqa: BLE001
                 box["r"] = (False, f"測試主機重開失敗：{type(e).__name__}: {e}")
             ev_off.set()
@@ -1451,9 +1459,10 @@ class Capture:
             ev_done.set()
             self.log(f"⚠ 第 {seq} 次：PS_ON 關主機失敗（{(box.get('r') or (False, '沒回應'))[1]}）→ 主機開著跑這個 case")
             return False
-        self._hostoff = {"seq": seq, "done": ev_done, "th": th, "box": box}
+        self._hostoff = {"seq": seq, "done": ev_done, "th": th, "box": box, "boot": boot, "armed": ev_armed, "on": ev_on}
         self._arb_end.clear()                                     # 主機關著 → 一定先把 DUT 放電到 0 V
-        self.log(f"⏻ 第 {seq} 次：PS_ON 放開（主機關著）→ DUT 放電到 0 V → ARB 上電＋示波器觸發 → 開主機認碟")
+        self.log(f"⏻ 第 {seq} 次：PS_ON 放開（主機關著）→ DUT 放電到 0 V → "
+                 + ("示波器 arm → PS_ON 拉低開機瞬間 ARB 上電＋觸發 → 認碟" if boot else "ARB 上電＋示波器觸發 → 開主機認碟"))
         return True
 
     def _dut_zero_fn(self, box):
@@ -1519,18 +1528,27 @@ class Capture:
         except (TypeError, ValueError):
             return HOSTOFF_FAIL_S
 
-    def _call_reboot(self, fn, during_off, box, limit=False):
+    def _dut_on_boot(self):
+        """12-09 使用者：「這可以試」→ ④「DUT 上電時機」= 主機開機瞬間（nvme["dut_on"] == "boot"）：
+        主機關著時 DUT 只放電、不上電（避免 DUT 有電時經 PERST#／CLKREQ#／SMBus pull-up 倒灌已斷電的主機），
+        PS_ON 一拉低馬上 ARB 上這個 case 的電壓＋擷取（主機到 BIOS PCIe link training 還要好幾秒，DUT 趕得上）"""
+        return str((self.cfg.get("nvme") or {}).get("dut_on") or "off") == "boot"
+
+    def _call_reboot(self, fn, during_off, box, limit=False, **extra):
         """reboot(during_off, retry_off)；舊的 reboot 函式不收 retry_off → 照舊。
         limit：主機關著上電的 case（12-08）→ 開機最多等 _fail_s()、不再 PS_ON 重試"""
         kw = {"boot_s": self._fail_s(), "retries": 0} if limit else {}
         ro = None if limit else self._dut_zero_fn(box)
         if ro is not None:
             kw["retry_off"] = ro
+        kw.update(extra)
         if not kw:
             return fn(self.log, self.stop_evt, during_off=during_off)
         try:
             return fn(self.log, self.stop_evt, during_off=during_off, **kw)
         except TypeError:
+            if extra.get("on_boot") is not None:            # 舊 reboot 不收 on_boot → 開機瞬間上電做不到，照舊流程
+                box["no_on_boot"] = True
             return fn(self.log, self.stop_evt, during_off=during_off)
 
     def _dut_back_boot(self, seq, prog=None):
@@ -1554,7 +1572,31 @@ class Capture:
         ho, self._hostoff = self._hostoff, None
         if ho is not None:
             ho["done"].set()
+            if ho.get("armed") is not None:
+                ho["armed"].set()
         return ho
+
+    def _wait_boot_edge(self, seq, prog=None):
+        """「主機開機瞬間 DUT 上電」：示波器 arm 好 → 讓 PS_ON 拉低 → 等拉低那一刻（最多 120 s）才跑 ARB。
+        → True = 可以上電；False = 這次不是這個模式／PS_ON 沒拉低（照舊直接跑）"""
+        ho = self._hostoff
+        if not ho or not ho.get("boot") or ho.get("seq") != seq:
+            return False
+        if prog:
+            prog("reboot", msg="示波器已 arm → PS_ON 拉低開機，開機瞬間 DUT 上電")
+        ho["armed"].set()
+        t0 = time.monotonic()
+        while not ho["on"].is_set() and not self.stop_evt.is_set() and time.monotonic() - t0 < 120.0:
+            if ho["box"].get("no_on_boot") or not ho["th"].is_alive():
+                break
+            ho["on"].wait(0.05)
+        if self.stop_evt.is_set():
+            raise Stopped()
+        if ho["on"].is_set():
+            self.log(f"⚡ 第 {seq} 次：PS_ON 拉低（開機）{time.monotonic() - t0:.1f} s → 馬上 ARB 上電（主機開機瞬間）")
+            return True
+        self.log(f"⚠ 第 {seq} 次：等不到 PS_ON 拉低（{(ho['box'].get('r') or (False, '開機流程沒走到'))[1]}）→ 直接跑 ARB")
+        return False
 
     def _nvme_kick(self, seq, phase, delay_s):
         """上電事件：開背景執行緒做「等 settle → rescan → 判定」。沒啟用 → 什麼都不做（不連線、不 import paramiko）。"""
@@ -1888,6 +1930,8 @@ class Capture:
                        "phase": "主機關著上電", "detail": msg if not ok else "認碟沒有結果"}
             res = dict(res)
             res["gate"] = {"host_off": True}
+            if ho.get("boot") and not ho["box"].get("no_on_boot"):
+                res["gate"]["boot_edge"] = True                    # 12-09：主機開機瞬間 DUT 上電
             if ho["box"].get("dut_off"):
                 res["gate"]["dut_off_retry"] = True
             if hang is not None:
@@ -2151,7 +2195,9 @@ class Capture:
         if self._arb_on():
             # 12-07 實機（Test ID 10 七個 case 只有 1 個真的觸發，其他都是強制擷取 → 波形是上電後的平線，每次不一樣）
             # 使用者：「pass 也要有波形」→ ARB 跑完沒觸發：DUT 放電到 0 V、停住，兩台重新 arm、ARB 再跑一次；還是沒觸發才強制擷取
-            for k in range(1 if pwd else 1 + int(c.get("arb_retry", 2))):     # PWRDIS pattern 長（最長約 1 h）→ 不重跑
+            boot_edge = self._wait_boot_edge(seq, prog)
+            for k in range(1 if pwd or boot_edge else 1 + int(c.get("arb_retry", 2))):
+                # PWRDIS pattern 長（最長約 1 h）、開機瞬間上電（主機已在開機）→ 不重跑 ARB
                 if k:
                     self.log(f"↻ 第 {seq} 次：ARB 跑完主沒觸發 → DUT 放電到 0 V、重新 arm 再跑一次（第 {k} 次重試）")
                     prog("arming", msg=f"沒觸發 → 重試 {k}")

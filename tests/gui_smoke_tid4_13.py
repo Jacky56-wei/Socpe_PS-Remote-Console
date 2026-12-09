@@ -91,3 +91,38 @@ class HangPopupGuiTest(Tid13GuiTest):
         a._hang_close()
         a.update()
         self.assertIsNone(a._hang_win)
+
+
+@unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
+class DutOnGuiTest(Tid13GuiTest):
+    """0.093：④「M.2 DUT 上電時機」下拉真的顯示；選「主機開機瞬間上電」→ nvme cfg dut_on = boot"""
+    def test_button_cases_hint(self):
+        pass
+
+    def test_tid4_button(self):
+        pass
+
+    def test_dut_on_combo(self):
+        from scope_wave_saver.gui import DUT_ON
+        a = self.app
+        a.v["nvme_on"].set(True)
+        a._nvme_toggle(start=False)
+        a._apply_fold(unfold="nvme_cfg")
+        a.update()
+        cbs = []
+
+        def walk(w):
+            for c in w.winfo_children():
+                if c.winfo_class() == "TCombobox" and str(c.cget("textvariable")) == str(a.v["nvme_dut_on"]):
+                    cbs.append(c)
+                walk(c)
+        walk(a)
+        self.assertEqual(len(cbs), 1)
+        self.assertTrue(self._shown(cbs[0]), "下拉沒顯示")
+        self.assertGreater(cbs[0].winfo_width(), 60, "下拉被擠扁")
+        self.assertEqual(a.v["nvme_dut_on"].get(), DUT_ON[0])
+        a.v["nvme_on"].set(True)
+        a.v["nvme_dut_on"].set(DUT_ON[1])
+        self.assertEqual(a._nvme_cfg()["dut_on"], "boot")
+        a.v["nvme_dut_on"].set(DUT_ON[0])
+        self.assertEqual(a._nvme_cfg()["dut_on"], "off")

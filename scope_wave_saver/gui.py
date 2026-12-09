@@ -52,10 +52,11 @@ def settings_path():
 
 
 # 自動儲存的欄位（密碼不存）
-GATE_FAIL = ("記 FAIL、繼續下一個", "停止（留現場）")     # 認碟關卡逾時（12-04 使用者：ramp 超出一定值就會認不到 NVMe）
+GATE_FAIL = ("記 FAIL、繼續下一個", "停止（留現場）")
+DUT_ON = ("主機關著時上電", "主機開機瞬間上電")     # 12-09：M.2 每個 case DUT 什麼時候上這個 case 的電壓     # 認碟關卡逾時（12-04 使用者：ramp 超出一定值就會認不到 NVMe）
 SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
-             "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each",
+             "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each", "nvme_dut_on",
              "nvme_auto", "nvme_settle", "nvme_timeout", "nvme_retries", "nvme_expect", "nvme_stop_drop", "nvme_remove",
              "shot_every", "live", "ref", "ps_volt", "ps_curr", "tid10_temps",
              "dut_model", "dut_cap", "dut_rev", "operator",
@@ -1923,6 +1924,14 @@ class WaveSaverUI(tk.Tk):
         self.Tip(cre, "2026-12-04 使用者：「每次完一個 test case，就重開機上下一個 arb，不然會有 VBUS 存在 1 V 問題」。"
                       "Host 開著時 PERST#／CLKREQ#／PEWAKE# 經 DUT 端 pull-up 反灌 VBUS 約 1 V，DUT 沒真的斷電。"
                       "勾選：每個 case 結束（最後一個除外）→ PS_ON 放開、主機斷電期間 DUT VIN 放電到 0 V → 主機開機連回 → 下一個 ARB")
+        ttk.Label(re_, text="　M.2 DUT 上電時機").pack(side="left", padx=(14, 0))
+        cdo = ttk.Combobox(re_, textvariable=self._sv("nvme_dut_on", DUT_ON[0]), values=DUT_ON, state="readonly", width=16)
+        cdo.pack(side="left", padx=4)
+        self.Tip(cdo, "M.2 槽不支援熱插拔：每個 case 都是 PS_ON 放開（主機斷電）→ DUT 放電到 0 V → …\n"
+                      "・主機關著時上電（原本）：主機還關著就 ARB 上這個 case 的電壓、擷取存檔，再開主機認碟（主機斷電約 22 s，DUT 有電約 16 s）\n"
+                      "・主機開機瞬間上電（12-09）：主機關著時 DUT 只放電、示波器 arm 好；PS_ON 一拉低馬上 ARB 上電＋擷取。"
+                      "主機斷電時不會遇到有電的 DUT（避免 DUT 經 PERST#／CLKREQ#／SMBus pull-up 倒灌已斷電的主機）；"
+                      "主機到 BIOS PCIe link training 還要好幾秒，DUT 趕得上被認到。波形裡會有主機開機的動作")
         r2 = ttk.Frame(nl)
         r2.pack(fill="x", pady=(4, 0))
         ttk.Label(r2, text="預期 link").pack(side="left")
@@ -2605,6 +2614,8 @@ class WaveSaverUI(tk.Tk):
                     m = during_off()
                     if m:
                         log(m)
+                if callable(_kw.get("on_boot")):        # 12-09：開機瞬間 DUT 上電
+                    _kw["on_boot"]()
                 return True, "（示範）測試主機重開完成"
             return sim
         L = self.pclink
@@ -2793,6 +2804,7 @@ class WaveSaverUI(tk.Tk):
                 "reboot": self._host_reboot_fn() if self.v["nvme_reboot"].get() else None,
                 "reboot_each": self._host_reboot_fn() if self.v["nvme_reboot_each"].get() else None,
                 "alive": self._host_alive_fn(),             # 12-09：主機卡住暫停 → 等連回自動繼續
+                "dut_on": "boot" if self.v["nvme_dut_on"].get() == DUT_ON[1] else "off",
                 "gate_fail": "stop" if self.v["nvme_gate_fail"].get() == GATE_FAIL[1] else "next",
                 "pre": bool(self.v["nvme_gate"].get()),     # 12-02：開始前也先認碟
                 "host_os": dict(getattr(self, "_host_os", None) or {}),   # 報告「測試主機」段：作業系統等
