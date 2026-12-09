@@ -9,6 +9,17 @@
 
 ## 更新紀錄
 
+## 0.096 ④「每個 case 重開測試主機」可選 OS 關機 → PWR_SW 開機（保險，預設）（2026-12-09）
+
+- 使用者問 BIOS 卡住（Q-code 00）原因 → 推測 PS_ON 繼電器硬切 PSU、5VSB 一直在，主機板 PCH 電源狀態機偶爾跟實際電對不上（不放 reset，CPU 沒開始跑 BIOS）；長按電源鍵會讓 PCH 回 S5 歸零所以救得回來 → 使用者：「保險做法做選單 OS 關機 → PWR_SW 短按開機」。
+- ④ 多一列「每個 case 重開測試主機：[OS 關機 → PWR_SW 開機（保險）／PS_ON 斷電重開]」（預設保險、記住上次）：
+  - **OS 關機 → PWR_SW 開機**（`hostpower.pwrsw_reboot`）：叫 OS 正常關機（Linux systemctl poweroff／Windows shutdown）→ 連線斷了再等 15 s 關完 → DUT 放電／ARB（主機關著時上電模式在這時擷取）→ PWR_SW 短按 0.5 s 開機（開機瞬間上電模式在這時 ARB）→ 等連回。PS_ON 繼電器完全不動，跟人手按電源鍵一樣由主機板自己控 PS_ON。
+  - OS 關不掉（60 s 連線沒斷）、主機沒連著、關機指令送不出去 → PWR_SW 長按 6 s 強制關機再走下去。
+  - 開機 120 s 還沒連回 → PWR_SW 長按關機、DUT 斷電、再短按一次（同原本 PS_ON 重試）；還是沒回來 → 0.094 自動救主機 → 0.095 等人 5 分。
+  - PWR_SW CH =「無」或跟 PS_ON 同一 CH → 自動改用 PS_ON 斷電重開（log 記一行）。
+  - 每個 case 多花約 20–30 s（OS 關機＋等關完）。
+- 測試：`tests/test_pwrsw_relay.py` 多 6 項（關機→短按、關不掉→長按、沒連著→長按、重試、沒回來、沒設通道）、`tests/gui_smoke_tid4_13.py` 下拉真的顯示（ismapped、寬度）；全部 365 passed（`test_screenfit` 在 main 上 xvfb 也失敗，與本次無關）。
+
 ## 0.095 主機卡住等人最多 5 分（原 2 小時）（2026-12-09）
 
 - 使用者：「最長等五分鐘，不然測試拉太長」→ PWR_SW 自動救 2 次都沒連回後跳提示等人，最多等 **5 分**（`Capture.HANG_WAIT_S` 300 s），沒連回就停止擷取（已存的波形、結果保留）；連回照樣自動繼續。

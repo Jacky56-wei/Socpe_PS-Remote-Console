@@ -37,6 +37,10 @@ PWRSW_LONG_S = 6.0
 PWRSW_GAP_S = 5.0
 PWRSW_SHORT_S = 0.5
 PWRSW_BOOT_S = 180.0
+# 12-09 使用者：「保險做法做選單：OS 關機 → PWR_SW 短按開機」→ 每個 case 走跟人手一樣的開關機路徑（主機板自己控 PS_ON），
+# 避免 PS_ON 硬切讓 PCH 電源狀態對不上卡 Q-code 00
+PWRSW_SHUTDOWN_S = 60.0     # 送 OS 關機後最多等多久看到連線斷（心跳偵測慢）；等不到 → 長按強制關機
+PWRSW_OFF_SETTLE_S = 15.0   # 連線斷了再等 OS 關完（停在 S5）才短按開機
 
 
 def os_shutdown(link):
@@ -144,6 +148,147 @@ def pwrsw_recover(S, state, ch, wiring="NO", log=print, stop_evt=None, **kw):
         return False, f"PWR_SW 繼電器開不起來：{e}"
     try:
         return pwrsw_cycle(r, state, log=log, stop_evt=stop_evt, **kw)
+    finally:
+        try:
+            r.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def pwrsw_reboot_cycle(relay, state, log=print, stop_evt=None, shutdown=None, during_off=None, retry_off=None,
+                       on_boot=None, note=None, off_s=OFF_S, boot_s=BOOT_S, settle_s=SETTLE_S, poll_s=POLL_S,
+                       retry_after_s=RETRY_AFTER_S, retries=RETRIES, shutdown_s=PWRSW_SHUTDOWN_S,
+                       off_settle_s=PWRSW_OFF_SETTLE_S, long_s=PWRSW_LONG_S, short_s=PWRSW_SHORT_S,
+                       sleep=time.sleep, now=time.monotonic):
+    """保險重開（12-09）：OS 正常關機 → 等連線斷再等 off_settle_s（主機停在 S5）→ during_off()（DUT 放電／ARB）
+    → PWR_SW 短按開機（on_boot() 緊接著做）→ 等斷線後連回 → settle_s。PS_ON 繼電器完全不動。
+    - 主機沒連著／關機指令送不出去／shutdown_s 內連線沒斷 → PWR_SW 長按 long_s 強制關機
+    - 開機 retry_after_s 還沒連回 → 長按強制關機 → retry_off()（DUT 斷電）→ 短按再開一次（最多 retries 次）
+    relay.host(True) = 按下電源鍵。→ (成功, 說明)；結束前一定放開電源鍵"""
+    def stopped():
+        return stop_evt is not None and stop_evt.is_set()
+
+    def press(sec, what):
+        log(f"⏻ PWR_SW {what}（{sec:g} s）")
+        relay.host(True)
+        try:
+            sleep(sec)
+        finally:
+            relay.host(False)
+
+    def run_hook(fn, what):
+        if fn is None:
+            return
+        try:
+            m = fn()
+            if m:
+                log(m)
+        except Exception as e:  # noqa: BLE001
+            log(f"⚠ {what}失敗：{type(e).__name__}: {e}")
+
+    def why():
+        try:
+            return str(note() or "").strip() if note is not None else ""
+        except Exception:  # noqa: BLE001
+            return ""
+
+    if hasattr(relay, "on_note"):
+        relay.on_note = log
+    try:
+        forced = False
+        if state() == "ok" and shutdown is not None:
+            try:
+                how = shutdown()
+                t_sd = now()
+                while state() == "ok" and now() - t_sd < shutdown_s:
+                    if stopped():
+                        return False, "使用者停止"
+                    sleep(poll_s)
+                if state() != "ok":
+                    log(f"⏻ 測試主機 OS 正常關機（{how}）：{now() - t_sd:.0f} s 後連線斷了 → 再等 {off_settle_s:g} s 關完")
+                    sleep(off_settle_s)
+                else:
+                    log(f"⚠ 送 OS 關機（{how}）{shutdown_s:g} s 連線還沒斷 → PWR_SW 長按強制關機")
+                    forced = True
+            except Exception as e:  # noqa: BLE001
+                log(f"⚠ 測試主機關機指令送不出去（{type(e).__name__}: {e}）→ PWR_SW 長按強制關機")
+                forced = True
+        else:
+            log("⚠ 測試主機沒連著（或沒有關機指令）→ PWR_SW 長按強制關機")
+            forced = True
+        if forced:
+            press(long_s, "長按：強制關機")
+        t_off = now()
+        run_hook(during_off, "主機關機期間 DUT 上下電")
+        while now() - t_off < off_s:
+            if stopped():
+                return False, "使用者停止"
+            sleep(poll_s)
+        if stopped():
+            return False, "使用者停止"
+        seen_lost = state() != "ok"
+        press(short_s, "短按：開機")
+        t_on = t_note = now()
+        run_hook(on_boot, "開機瞬間的動作")
+        log(f"⏻ 等測試主機開機連回（最多 {boot_s:g} s）")
+        n_retry = 0
+        while now() - t_on < boot_s:
+            if stopped():
+                return False, "使用者停止"
+            sleep(poll_s)
+            if n_retry < retries and retry_after_s and now() - t_on >= retry_after_s:
+                n_retry += 1
+                w = why()
+                log(f"⏻ 開機 {now() - t_on:.0f} s 還沒連回" + (f"（自動連線：{w}）" if w else "")
+                    + f" → PWR_SW 長按關機再開一次（第 {n_retry} 次" + ("，DUT 先斷電" if retry_off is not None else "") + "）")
+                press(long_s, "長按：強制關機")
+                t_off = now()
+                run_hook(retry_off, "重開前 DUT 斷電")
+                while now() - t_off < off_s:
+                    if stopped():
+                        return False, "使用者停止"
+                    sleep(poll_s)
+                press(short_s, "短按：開機")
+                t_on = t_note = now()
+                seen_lost = True
+                continue
+            if note is not None and now() - t_note >= 60.0:
+                t_note = now()
+                w = why()
+                log(f"… 開機 {t_note - t_on:.0f} s 還沒連回" + (f"（自動連線：{w}）" if w else "（自動連線沒有新訊息）"))
+            st = state()
+            if st != "ok":
+                seen_lost = True
+            elif seen_lost:
+                sleep(settle_s)
+                return True, (f"測試主機重開完成（OS 關機 → PWR_SW 開機）：開機 {now() - t_on:.0f} s 後重新連上"
+                              + (f"（第一次沒回來，PWR_SW 再重開 {n_retry} 次）" if n_retry else ""))
+        if not seen_lost:
+            return False, (f"PWR_SW 按了 {boot_s:g} s 測試主機連線一直沒斷 → 繼電器可能沒接到電源鍵，或接法（NO／NC）設反")
+        w = why()
+        return False, (f"測試主機 PWR_SW 開機後 {boot_s:g} s 內沒連回來" + (f"（PWR_SW 再重開 {n_retry} 次也一樣）" if n_retry else "")
+                       + " → 需人工處理" + (f"（自動連線：{w}）" if w else ""))
+    except Exception as e:  # noqa: BLE001
+        return False, f"測試主機重開失敗：{type(e).__name__}: {e}"
+    finally:
+        try:
+            relay.host(False)
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def pwrsw_reboot(S, state, ch, wiring="NO", link=None, log=print, stop_evt=None, **kw):
+    """開 PWR_SW 繼電器 → pwrsw_reboot_cycle（link 有給 → OS 關機用 os_shutdown(link)）→ 關。→ (成功, 說明)"""
+    if ch_override(ch) is None:
+        return False, "沒設 PWR_SW 繼電器通道"
+    try:
+        r = open_relay(S, ch, wiring or "NO")
+    except Exception as e:  # noqa: BLE001
+        return False, f"PWR_SW 繼電器開不起來：{e}"
+    if link is not None and "shutdown" not in kw:
+        kw["shutdown"] = lambda: os_shutdown(link)
+    try:
+        return pwrsw_reboot_cycle(r, state, log=log, stop_evt=stop_evt, **kw)
     finally:
         try:
             r.close()

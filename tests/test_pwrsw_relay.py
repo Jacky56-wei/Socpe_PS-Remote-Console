@@ -164,3 +164,66 @@ class CaptureRecoverTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class PwrSwRebootTest(unittest.TestCase):
+    """0.096（12-09 使用者：「保險做法做選單 OS 關機 → PWR_SW 短按開機」）"""
+    def _run(self, states, **kw):
+        clk = Clock()
+        r = FakeRelay(clk)
+        it = iter(states)
+        last = {"v": "ok"}
+
+        def state():
+            last["v"] = next(it, last["v"])
+            return last["v"]
+        log = []
+        hooks = []
+        kw.setdefault("shutdown", lambda: hooks.append(("sd", clk.t)) or "Linux systemctl poweroff")
+        ok, msg = HP.pwrsw_reboot_cycle(r, state, log=log.append, sleep=clk.sleep, now=clk.now, settle_s=0,
+                                        during_off=lambda: hooks.append(("off", clk.t)) or "",
+                                        on_boot=lambda: hooks.append(("boot", clk.t)), **kw)
+        return ok, msg, r, hooks, log
+
+    def test_os_shutdown_then_short_press(self):
+        # ok（送關機前）→ ok（等斷）×3 → lost … → ok
+        ok, msg, r, hooks, _log = self._run(["ok", "ok", "ok", "lost"] + ["lost"] * 40 + ["ok"])
+        self.assertTrue(ok, msg)
+        self.assertIn("PWR_SW", msg)
+        self.assertEqual(sum(1 for _t, on in r.ev if on), 1)         # 只短按一次，沒有長按
+        self.assertAlmostEqual(r.ev[1][0] - r.ev[0][0], HP.PWRSW_SHORT_S)
+        kinds = [k for k, _t in hooks]
+        self.assertEqual(kinds, ["sd", "off", "boot"])               # 關機 → DUT 上下電 → 短按後開機瞬間
+        self.assertGreaterEqual(hooks[1][1] - hooks[0][1], HP.PWRSW_OFF_SETTLE_S)   # 等 OS 關完才動 DUT
+        self.assertFalse(r.ev[-1][1])
+
+    def test_shutdown_not_down_forces_long_press(self):
+        ok, msg, r, _hooks, log = self._run(["ok"] * 80 + ["lost"] * 5 + ["ok"], shutdown_s=10)
+        self.assertTrue(ok, msg)
+        self.assertAlmostEqual(r.ev[1][0] - r.ev[0][0], HP.PWRSW_LONG_S)   # 先長按強制關機
+        self.assertTrue(any("長按" in x for x in log))
+
+    def test_not_connected_forces_long_press(self):
+        ok, _msg, r, hooks, _log = self._run(["lost"] * 5 + ["ok"])
+        self.assertTrue(ok)
+        self.assertAlmostEqual(r.ev[1][0] - r.ev[0][0], HP.PWRSW_LONG_S)
+        self.assertNotIn("sd", [k for k, _t in hooks])               # 沒連著不送關機
+
+    def test_retry_long_then_short(self):
+        ro = []
+        ok, msg, r, _hooks, _log = self._run(["ok", "lost"] + ["lost"] * 300 + ["ok"], retry_after_s=30, retries=1,
+                                             boot_s=400, retry_off=lambda: ro.append(1) or "DUT 0 V")
+        self.assertTrue(ok, msg)
+        self.assertIn("再重開 1 次", msg)
+        self.assertEqual(ro, [1])
+        self.assertEqual(sum(1 for _t, on in r.ev if on), 3)         # 短按、長按、短按
+
+    def test_never_back(self):
+        ok, msg, r, _hooks, _log = self._run(["ok", "lost"], retries=0, boot_s=30)
+        self.assertFalse(ok)
+        self.assertIn("需人工處理", msg)
+        self.assertFalse(r.ev[-1][1])
+
+    def test_no_channel(self):
+        ok, msg = HP.pwrsw_reboot(None, lambda: "ok", "無")
+        self.assertFalse(ok)
