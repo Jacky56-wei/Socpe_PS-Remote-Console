@@ -647,13 +647,16 @@ class WaveSaverUI(tk.Tk):
         bi = ttk.Button(cb_bar, text="還原全部", style="U.Small.TButton", command=self._case_ovr_clear)
         bi.pack(side="right", padx=(4, 12))
         self.Tip(bi, "所有 case 的 ARB 改回 Test ID 定義（清掉匯入／編輯）")
-        self.btn_case_imp = ttk.Button(cb_bar, text="⇧ 匯入 CSV…", style="U.Small.TButton", command=self._case_import)
+        # 0.100（12-10 使用者：「6705 ARB 匯入匯出可以用 Excel 在同一份表格嗎？比較好整理」）→ 預設 Excel 一個檔
+        self.btn_case_imp = ttk.Button(cb_bar, text="⇧ 匯入…", style="U.Small.TButton", command=self._case_import)
         self.btn_case_imp.pack(side="right", padx=4)
-        self.Tip(self.btn_case_imp, "選一個或多個 N6705 ARB CSV：檔名有 Case 編號（例 TestID11_Case03.csv）就套到那個 case；"
+        self.Tip(self.btn_case_imp, "選 Excel（一個檔，每個 case 一張工作表 Case01、Case02…）→ 依工作表的 Case 編號套回各 case；\n"
+                                    "也可以選一個或多個 N6705 ARB CSV：檔名有 Case 編號（例 TestID11_Case03.csv）就套到那個 case，"
                                     "沒有編號時只選一個檔 → 套到目前點選的那一列")
-        self.btn_case_exp = ttk.Button(cb_bar, text="⇩ 匯出 CSV…", style="U.Small.TButton", command=self._case_export)
+        self.btn_case_exp = ttk.Button(cb_bar, text="⇩ 匯出…", style="U.Small.TButton", command=self._case_export)
         self.btn_case_exp.pack(side="right", padx=4)
-        self.Tip(self.btn_case_exp, "每個 case 的 ARB 各存一個 N6705 CSV（TestID11_Case01.csv…），可用 Excel／記事本改點表後再匯入；"
+        self.Tip(self.btn_case_exp, "預設存成一個 Excel：「總表」列出所有 case，每個 case 一張工作表 = N6705 ARB 點表（VALUE／TIME／TRIGGER），"
+                                    "改好後按「⇧ 匯入…」選回來；\n存檔類型選 CSV → 照舊每個 case 各存一個 N6705 CSV（可直接給 N6705 面板讀）。"
                                     "雙擊一列 → 直接在對話框編輯那個 case")
         cols = ("run", "case", "cond", "point", "dur", "src", "stat")
         # 12-09 使用者：「所有子視窗都可以手動縮放」→ case 表／ARB 預覽圖中間是可拖曳分隔條（u2core.panesplit）
@@ -1313,14 +1316,29 @@ class WaveSaverUI(tk.Tk):
         tpl, p = self._arb_params()
         return tpl, p, self._T.case_rows(tpl, p)
 
-    def _case_export(self, folder=None):
+    def _case_export(self, folder=None, xlsx=None):
+        """⇩ 匯出：預設一個 Excel（0.100）；存檔類型選 CSV／folder 有給 → 每個 case 一個 N6705 CSV（舊做法）"""
         from tkinter import filedialog, messagebox
         from u2core import arbmodule as AM
         T = self._T
         tpl, p, rows = self._case_list()
         if not rows:
             return []
-        d = folder or filedialog.askdirectory(parent=self, title="匯出每個 case 的 ARB CSV 到…")
+        asked = folder is None and xlsx is None             # 從按鈕來（跳存檔對話框）才顯示完成訊息
+        if asked:
+            tid = os.path.splitext(T.case_csv_name(tpl, 1))[0].rsplit("_Case", 1)[0]
+            path = filedialog.asksaveasfilename(
+                parent=self, title="匯出每個 case 的 ARB", defaultextension=".xlsx", initialfile=f"{tid}_ARB.xlsx",
+                filetypes=[("Excel（一個檔，每個 case 一張工作表）", "*.xlsx"), ("N6705 CSV（每個 case 一個檔，存到這個資料夾）", "*.csv")])
+            if not path:
+                return []
+            if path.lower().endswith(".csv"):
+                folder = os.path.dirname(path)
+            else:
+                xlsx = path
+        if xlsx:
+            return self._case_export_xlsx(xlsx, tpl, p, rows, ask=asked)
+        d = folder
         if not d:
             return []
         ch, out = self._arb_sel_ch(), []
@@ -1330,10 +1348,32 @@ class WaveSaverUI(tk.Tk):
             AM.export_csv(T.build(tpl, p, ch=ch, idx=idx), path, note=note)
             out.append(path)
         self.log(f"⇩ 匯出 {len(out)} 個 case 的 ARB CSV → {d}")
-        if folder is None:
-            messagebox.showinfo("匯出 ARB", f"已匯出 {len(out)} 個檔案到\n{d}\n\n改好後按「⇧ 匯入 CSV…」選回來（檔名的 Case 編號對回去）",
+        if asked:
+            messagebox.showinfo("匯出 ARB", f"已匯出 {len(out)} 個檔案到\n{d}\n\n改好後按「⇧ 匯入…」選回來（檔名的 Case 編號對回去）",
                                 parent=self)
         return out
+
+    def _case_export_xlsx(self, path, tpl, p, rows, ask=False):
+        from tkinter import messagebox
+        from u2core import arbmodule as AM
+        from . import arbxlsx as AX
+        T = self._T
+        ch, cases = self._arb_sel_ch(), []
+        for idx, no, cond, pt, dur, ed in rows:
+            note = os.path.splitext(T.case_csv_name(tpl, no))[0] + (" (edited)" if ed else "")
+            cases.append((no, cond, pt, dur, ed, AM.csv_text(T.build(tpl, p, ch=ch, idx=idx), note=note)))
+        try:
+            AX.export_xlsx(path, f"{T.TPL_NAME.get(tpl, tpl)} — N6705 CH{ch} ARB（{len(cases)} 個 case）", cases)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 匯出 Excel 失敗：{type(e).__name__}: {e}")
+            if ask:
+                messagebox.showerror("匯出 ARB", f"匯出 Excel 失敗：{e}", parent=self)
+            return []
+        self.log(f"⇩ 匯出 {len(cases)} 個 case 的 ARB → {path}（每個 case 一張工作表）")
+        if ask:
+            messagebox.showinfo("匯出 ARB", f"已匯出 {len(cases)} 個 case 到\n{path}\n\n每個 case 一張工作表（Case01…），"
+                                "改好後按「⇧ 匯入…」選這個檔", parent=self)
+        return [path]
 
     def _case_import(self, paths=None):
         from tkinter import filedialog, messagebox
@@ -1344,8 +1384,9 @@ class WaveSaverUI(tk.Tk):
             return 0
         ask = paths is None
         if ask:
-            paths = filedialog.askopenfilenames(parent=self, title="匯入 case ARB CSV（可多選）",
-                                                filetypes=[("N6705 ARB CSV", "*.csv"), ("全部", "*.*")])
+            paths = filedialog.askopenfilenames(parent=self, title="匯入 case ARB（Excel 或 CSV，CSV 可多選）",
+                                                filetypes=[("Excel／N6705 ARB CSV", "*.xlsx *.csv"), ("Excel", "*.xlsx"),
+                                                           ("N6705 ARB CSV", "*.csv"), ("全部", "*.*")])
         paths = list(paths or [])
         if not paths:
             return 0
@@ -1353,24 +1394,49 @@ class WaveSaverUI(tk.Tk):
         sel = self.tv_case.selection()
         ch, ok, bad = self._arb_sel_ch(), 0, []
         ovr = self._case_ovr.setdefault(tpl, {})
+        same = same_back = 0
+        items = []                                        # (顯示名稱, case 編號 or None, 讀檔函式)
+        n_csv = sum(1 for x in paths if not str(x).lower().endswith(".xlsx"))
         for path in paths:
-            no = T.case_no_from_name(path)
-            idx = by_no.get(no) if no is not None else (int(sel[0]) if sel and len(paths) == 1 else None)
+            if str(path).lower().endswith(".xlsx"):       # 0.100：Excel 一個檔，每個 case 一張工作表
+                from . import arbxlsx as AX
+                try:
+                    sheets = AX.import_xlsx(path)
+                except Exception as e:  # noqa: BLE001
+                    bad.append(f"{os.path.basename(path)}：{type(e).__name__}: {e}")
+                    continue
+                if not sheets:
+                    bad.append(f"{os.path.basename(path)}：沒有 Case01、Case02… 工作表")
+                for no, txt in sorted(sheets.items()):
+                    items.append((f"{os.path.basename(path)}［{AX.sheet_name(no)}］", no,
+                                  lambda base, txt=txt: AM.parse_csv(txt, base)))
+            else:
+                items.append((os.path.basename(path), T.case_no_from_name(path),
+                              lambda base, path=path: AM.import_csv(path, base=base)))
+        for name, no, read in items:
+            idx = by_no.get(no) if no is not None else (int(sel[0]) if sel and n_csv == 1 and len(items) == 1 else None)
             if idx is None:
-                bad.append(f"{os.path.basename(path)}：檔名沒有對得上的 Case 編號（先點一列再只選一個檔）")
+                bad.append(f"{name}：" + ("沒有這個 Case 編號" if no is not None else "檔名沒有對得上的 Case 編號（先點一列再只選一個檔）"))
                 continue
             try:
-                c, _iw = AM.import_csv(path, base=T.build(tpl, p, ch=ch, idx=idx))
+                c, _iw = read(T.build(tpl, p, ch=ch, idx=idx))
                 c.channel = ch
                 err, _w = AM.validate(c)
                 if err:
                     raise ValueError("；".join(err[:3]))
             except Exception as e:  # noqa: BLE001
-                bad.append(f"{os.path.basename(path)}：{e}")
+                bad.append(f"{name}：{e}")
+                continue
+            if self._same_as_def(tpl, p, ch, idx, c):       # 0.100：Excel 整本匯入，沒改的 case 不標「已編輯」
+                if ovr.pop(str(idx), None) is not None:
+                    same_back += 1
+                else:
+                    same += 1
                 continue
             ovr[str(idx)] = c.to_dict()
             ok += 1
-        self.log(f"⇧ 匯入 {ok} 個 case ARB" + (f"，{len(bad)} 個失敗" if bad else ""))
+        self.log(f"⇧ 匯入 {ok} 個 case ARB" + (f"；{same} 個跟 Test ID 定義相同（不標已編輯）" if same else "")
+                 + (f"；{same_back} 個改回 Test ID 定義" if same_back else "") + (f"，{len(bad)} 個失敗" if bad else ""))
         for b in bad:
             self.log(f"⚠ {b}")
         self._case_fill()
@@ -1379,6 +1445,17 @@ class WaveSaverUI(tk.Tk):
         if ask and bad:
             messagebox.showwarning("匯入 ARB", f"成功 {ok} 個，失敗 {len(bad)} 個：\n" + "\n".join(bad[:8]), parent=self)
         return ok
+
+    def _same_as_def(self, tpl, p, ch, idx, cfg):
+        """匯入的 ARB 點表跟 Test ID 定義（不含覆寫）一樣？（電壓 1 mV、時間 1 µs 內算一樣）"""
+        from u2core import arbmodule as AM
+        try:
+            base = self._T.build(tpl, {k: v for k, v in p.items() if k != "override"}, ch=ch, idx=idx)
+            a, b = AM.to_udef(cfg), AM.to_udef(base)
+            return cfg.arb_type == base.arb_type and len(a) == len(b) and all(
+                abs(x[0] - y[0]) <= 1e-3 and abs(x[1] - y[1]) <= 1e-6 and int(x[2]) == int(y[2]) for x, y in zip(a, b))
+        except Exception:  # noqa: BLE001
+            return False
 
     def _case_ovr_clear(self, idx=None):
         tpl = self.v["arb_tpl"].get()

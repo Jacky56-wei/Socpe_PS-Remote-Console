@@ -192,6 +192,20 @@ class SimpleGuiTest(unittest.TestCase):
         _t, p = a._arb_params()
         self.assertIn("1", p["override"])
         self.assertIn("1", a._arb_cfg()["chans"][0]["p"]["override"])
+        # 0.100：Excel 一個檔（每個 case 一張工作表）匯出 → 改 Case01 → 匯入只動 Case01
+        x = os.path.join(self.tmp, "TestID11_ARB.xlsx")
+        self.assertEqual(a._case_export(xlsx=x), [x])
+        from openpyxl import load_workbook
+        wb = load_workbook(x)
+        self.assertEqual(wb.sheetnames[:2], ["總表", "Case01"])
+        self.assertEqual(len(wb.sheetnames), n + 1)
+        ws = wb["Case01"]
+        r0 = next(r for r in range(1, ws.max_row + 1) if ws.cell(r, 1).value == "VALUE")
+        ws.cell(r0 + 1, 1).value = 1.234
+        wb.save(x)
+        self.assertEqual(a._case_import([x]), 2)                 # Case01 剛改、Case02 之前就編輯過；其他跟定義一樣不標
+        self.assertEqual(a.tv_case.item("0", "values")[5], "✎ 已編輯")
+        self.assertEqual(a.tv_case.item("2", "values")[5], "Test ID 定義")
         # 雙擊編輯對話框
         w = a._case_edit(0)
         self._spin(0.6)
