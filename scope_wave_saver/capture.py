@@ -1497,7 +1497,11 @@ class Capture:
         → 記完這個 case 的 FAIL 後暫停：UI 跳出「請長按測試主機電源鍵 5 秒、再按一下開機」，
         每 5 s 看測試主機連線，連回（再等 20 s 驅動）就自動繼續下一個 case；最多等 2 小時，按 ■ 停止也會結束。→ 連回 True"""
         alive = (self.cfg.get("nvme") or {}).get("alive")
-        if not callable(alive) or self.stop_evt.is_set():
+        if self.stop_evt.is_set():
+            return False
+        if self._pwrsw_recover(seq, why):                # 12-09：接了 PWR_SW 繼電器 → 先自動救
+            return True
+        if not callable(alive):
             return False
         t0 = time.monotonic()
         self.log(f"⏸ 第 {seq} 次後暫停：{why} → 測試主機可能卡在 BIOS（Q-code 00），PS_ON 救不回來。"
@@ -1520,6 +1524,52 @@ class Capture:
             self.log(f"■ 等 {self.HANG_WAIT_S / 3600:g} 小時測試主機還沒連回 → 停止擷取")
             self.stop_evt.set()
         self.emit("host_back", {"seq": seq, "stopped": True})
+        return False
+
+    PWRSW_TRIES = 2
+
+    def _dut_zero_now(self):
+        """N6705 ARB 通道設 0 V（輸出 ON）→ 說明；救主機時 DUT 先斷電，主機乾淨開機"""
+        from . import n6705 as N
+        out = []
+        if self.psu is None:
+            return ""
+        for x in (self.cfg.get("arb") or {}).get("chans") or []:
+            ch = int(x["ch"])
+            try:
+                rb = self.psu.call(lambda d, ch=ch: N.set_dc(d, ch, 0.0, output=True))
+                self._arb_end[ch] = 0.0
+                out.append(f"CH{ch} 0 V" + (f"（讀回 {rb:.3f} V）" if rb is not None else ""))
+            except Exception as e:  # noqa: BLE001
+                out.append(f"CH{ch} 設 0 V 失敗：{e}")
+        return ("主機關機期間 N6705 " + "、".join(out)) if out else ""
+
+    def _pwrsw_recover(self, seq, why):
+        """12-09 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」→ 主機開機沒連回時，
+        先用 PWR_SW 繼電器自動救（DUT 先斷電 → 長按電源鍵 6 s 強制關機 → 等 5 s → 短按開機 → 等連回），最多 2 次；
+        救回 → True（不用人）；沒設 PWR_SW／救不回 → False（再跳提示等人）"""
+        fn = (self.cfg.get("nvme") or {}).get("pwrsw")
+        if not callable(fn):
+            return False
+        t0 = time.monotonic()
+        for k in range(1, self.PWRSW_TRIES + 1):
+            if self.stop_evt.is_set():
+                return False
+            self.log(f"🔧 第 {seq} 次後：{why} → PWR_SW 自動救主機（第 {k}/{self.PWRSW_TRIES} 次）："
+                     "DUT 斷電、長按電源鍵關機 → 短按開機")
+            self.emit("progress", {"seq": seq, "state": "reboot", "msg": f"PWR_SW 自動救主機（第 {k} 次）"})
+            try:
+                ok, msg = fn(self.log, self.stop_evt, on_off=self._dut_zero_now)
+            except TypeError:
+                ok, msg = fn(self.log, self.stop_evt)
+            except Exception as e:  # noqa: BLE001
+                ok, msg = False, f"PWR_SW 失敗：{type(e).__name__}: {e}"
+            self.log(("✓ " if ok else "✗ ") + str(msg))
+            if ok:
+                self.log(f"▶ PWR_SW 救回測試主機（{(time.monotonic() - t0) / 60:.1f} 分）→ 繼續下一個 case")
+                self.emit("host_back", {"seq": seq, "wait_s": round(time.monotonic() - t0, 1), "pwrsw": True})
+                return True
+        self.log(f"✗ PWR_SW 自動救 {self.PWRSW_TRIES} 次主機都沒連回 → 等人處理")
         return False
 
     def _fail_s(self):
