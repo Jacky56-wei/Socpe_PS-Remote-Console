@@ -175,3 +175,43 @@ class RelayRowGuiTest(Tid13GuiTest):
         a.v["rl_sw_ch"].set("2")
         a.v["rl_sw_auto"].set(False)
         self.assertIsNone(a._nvme_cfg()["pwrsw"])
+
+
+@unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
+class RebootHowGuiTest(Tid13GuiTest):
+    """0.096：④「每個 case 重開測試主機」下拉真的顯示；預設 OS 關機 → PWR_SW；PWR_SW 沒設 → 退回 PS_ON"""
+    def test_button_cases_hint(self):
+        pass
+
+    def test_tid4_button(self):
+        pass
+
+    def test_reboot_how(self):
+        from scope_wave_saver import gui as G
+        a = self.app
+        a.v["nvme_on"].set(True)
+        a._nvme_toggle(start=False)
+        a._apply_fold(unfold="nvme_cfg")
+        a.update()
+        rw = a.reboot_how_row
+        self.assertTrue(self._shown(rw), "重開方式列沒顯示")
+        cb = [c for c in rw.winfo_children() if c.winfo_class() == "TCombobox"]
+        self.assertEqual(len(cb), 1)
+        self.assertTrue(self._shown(cb[0]))
+        self.assertGreater(cb[0].winfo_width(), 150, "下拉被擠扁")
+        self.assertIn("nvme_reboot_how", G.SAVE_KEYS)
+        self.assertEqual(a.v["nvme_reboot_how"].get(), G.REBOOT_HOW[0])
+        self.assertEqual(a._reboot_sw_ch(), 2)
+        logs = []
+        fn = a._host_reboot_fn()
+        ok, _m = fn(logs.append, None)
+        self.assertTrue(ok)
+        self.assertIn("PWR_SW", logs[0])
+        a.v["rl_sw_ch"].set("無")
+        self.assertIsNone(a._reboot_sw_ch())
+        a.v["rl_sw_ch"].set("2")
+        a.v["nvme_reboot_how"].set(G.REBOOT_HOW[1])
+        self.assertIsNone(a._reboot_sw_ch())
+        logs = []
+        a._host_reboot_fn()(logs.append, None)
+        self.assertIn("PS_ON", logs[0])

@@ -54,11 +54,12 @@ def settings_path():
 # 自動儲存的欄位（密碼不存）
 GATE_FAIL = ("記 FAIL、繼續下一個", "停止（留現場）")     # 認碟關卡逾時（12-04 使用者：ramp 超出一定值就會認不到 NVMe）
 DUT_ON = ("主機關著時上電", "主機開機瞬間上電")     # 12-09：M.2 每個 case DUT 什麼時候上這個 case 的電壓
+REBOOT_HOW = ("OS 關機 → PWR_SW 開機（保險）", "PS_ON 斷電重開")   # 12-09：每個 case 怎麼重開測試主機
 # 12-09 使用者：「採用 1 方式」→ 預設改「主機開機瞬間上電」；設定鍵改 nvme_dut_on_v2（舊鍵存的是之前的預設，不沿用）
 SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
              "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each", "nvme_dut_on_v2",
-             "rl_ps_ch", "rl_ps_wr", "rl_sw_ch", "rl_sw_wr", "rl_sw_auto",
+             "rl_ps_ch", "rl_ps_wr", "rl_sw_ch", "rl_sw_wr", "rl_sw_auto", "nvme_reboot_how",
              "nvme_auto", "nvme_settle", "nvme_timeout", "nvme_retries", "nvme_expect", "nvme_stop_drop", "nvme_remove",
              "shot_every", "live", "ref", "ps_volt", "ps_curr", "tid10_temps",
              "dut_model", "dut_cap", "dut_rev", "operator",
@@ -1955,6 +1956,18 @@ class WaveSaverUI(tk.Tk):
             self.Tip(w_, "找哪顆繼電器接哪裡：選好的 CH 反轉 0.6 s 再回原狀，看繼電器板的燈／聽喀一聲、看主機反應。\n"
                          "・點到 PS_ON 那顆：主機會斷電一下（重開）\n・點到 PWR_SW 那顆：等於按一下電源鍵（OS 可能會關機）\n"
                          "擷取中不能點")
+        rw2 = ttk.Frame(nl)
+        rw2.pack(fill="x", pady=(2, 0))
+        self.reboot_how_row = rw2
+        ttk.Label(rw2, text="每個 case 重開測試主機：").pack(side="left")
+        cbh = ttk.Combobox(rw2, textvariable=self._sv("nvme_reboot_how", REBOOT_HOW[0]), values=REBOOT_HOW,
+                           state="readonly", width=30)
+        cbh.pack(side="left")
+        self.Tip(cbh, "12-09 主機偶爾卡 Q-code 00（PS_ON 硬切 PSU，主機板電源狀態對不上）→\n"
+                      "・OS 關機 → PWR_SW 開機（保險，預設）：先叫 OS 正常關機、等關好，DUT 放電／ARB 後 PWR_SW 短按開機，"
+                      "跟人手按電源鍵一樣；PS_ON 繼電器不動。OS 關不掉 → PWR_SW 長按強制關機\n"
+                      "・PS_ON 斷電重開（原本）：PS_ON 放開 5 s 再拉低\n"
+                      "PWR_SW CH =「無」或跟 PS_ON 同一 CH → 自動改用 PS_ON")
         self.Tip(csw, "開主機 180 s 沒連回（主機卡在 BIOS，PS_ON 救不回來）→ DUT 先斷電、PWR_SW 長按 6 s 強制關機、"
                       "等 5 s、短按開機、等連回（最多 180 s），最多 2 次；救回自動繼續，救不回才跳提示等人。PWR_SW CH = 無 → 不自動救")
         r2 = ttk.Frame(nl)
@@ -2630,11 +2643,22 @@ class WaveSaverUI(tk.Tk):
             pass
 
     # ---- 測試主機重開（PS_ON# USB 繼電器；2026-12-04 使用者：「你可以透過 PS_ON relay 去讓主機重開」）
+    def _reboot_sw_ch(self):
+        """④「每個 case 重開」選 PWR_SW 且通道有效（不是無、跟 PS_ON 不同）→ PWR_SW 通道 int；否則 None（用 PS_ON）"""
+        from . import hostpower as HP
+        if self.v["nvme_reboot_how"].get() != REBOOT_HOW[0]:
+            return None
+        ch = HP.ch_override(self.v["rl_sw_ch"].get())
+        if ch is None or ch == HP.ch_override(self.v["rl_ps_ch"].get()):
+            return None
+        return ch
+
     def _host_reboot_fn(self):
         """→ fn(log, stop_evt) → (成功, 說明)；沒有測試主機連線 → None"""
+        sw = self._reboot_sw_ch()
         if self.demo:
             def sim(log, stop_evt, during_off=None, retry_off=None, **_kw):
-                log("⏻（示範）PS_ON 重開測試主機")
+                log("⏻（示範）OS 關機 → PWR_SW 短按開機" if sw is not None else "⏻（示範）PS_ON 重開測試主機")
                 if during_off is not None:
                     m = during_off()
                     if m:
@@ -2647,6 +2671,14 @@ class WaveSaverUI(tk.Tk):
         if L is None:
             return None
         from . import hostpower as HP
+        note = (lambda: getattr(L, "autolink_note", "") or getattr(L, "err", ""))
+        if sw is not None:                              # 12-09 保險做法：OS 關機 → PWR_SW 短按開機
+            sw_wr = self.v["rl_sw_wr"].get()
+            return lambda log, stop_evt, during_off=None, retry_off=None, **kw: HP.pwrsw_reboot(
+                L.S, L.linux_state, sw, sw_wr, link=L, log=log, stop_evt=stop_evt, during_off=during_off,
+                retry_off=retry_off, note=note, **kw)
+        if self.v["nvme_reboot_how"].get() == REBOOT_HOW[0]:
+            self.log("⚠ 重開方式選 PWR_SW，但 PWR_SW CH 沒設或跟 PS_ON 同一顆 → 改用 PS_ON 斷電重開")
         ps_ch, ps_wr = self.v["rl_ps_ch"].get(), self.v["rl_ps_wr"].get()
         return lambda log, stop_evt, during_off=None, retry_off=None, **kw: HP.reboot(
             L.S, L.linux_state, log=log, stop_evt=stop_evt, during_off=during_off, retry_off=retry_off, **kw,
