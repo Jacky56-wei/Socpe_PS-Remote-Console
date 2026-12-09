@@ -194,6 +194,16 @@ class WaveSaverUI(tk.Tk):
             ent.pack(side="left")
             self.ent_dut[k] = ent
             self.v[k].trace_add("write", lambda *_a: self.after_idle(self.autosave))
+        # 12-09 使用者：「請把環境照片改進去」→ 跟 All in Test 主視窗同一組（共用元件 u2core.envphoto.controls，
+        # 放在測試人員後面）；照片 base64 內嵌進報告「測試環境照片」段落（write_summary 本來就有這段）
+        try:
+            from u2core import envphoto as _EP
+            self.envphoto_ctl = _EP.controls(eqb, font=big)
+            self.envphoto_ctl.pack(side="left", padx=(12, 0))
+            self.Tip(self.envphoto_ctl, "加入測試環境照片（jpg／png／bmp，可多張）→ 擷取完的報告、或按「📄 匯出 HTML」重產時帶入。\n"
+                                        "照片只在這次程式執行期間保留。")
+        except Exception:  # noqa: BLE001  （All in Test 版本太舊沒有 controls）
+            self.envphoto_ctl = None
         self.Tip(self.ent_dut["dut_model"], "案子／型號（例 PJ2、EQ1），帶進報告表頭「受測裝置」")
         self.Tip(self.ent_dut["dut_cap"], "容量（例 960G、32T），帶進報告表頭「受測裝置」")
         self.Tip(self.ent_dut["dut_rev"], "PCBA 版本（例 A1；下拉讀 All in Test 的 pcba_matrix，也可以手打）")
@@ -312,8 +322,10 @@ class WaveSaverUI(tk.Tk):
         b_rd.pack(side="left", padx=(0, 6))
         self.Tip(b_rd, "兩台示波器目前的設定讀回 UI：主／輔 T/div、Delay，主觸發通道／準位／斜率，各通道 V/div／Offset"
                        "（擷取後照這組還原，不做 Auto scale）。按 ▶ 開始時也會先自動讀回一次，人工在示波器上調好的不會被蓋掉。")
-        self.btn_html = ttk.Button(bar, text="📄 匯出 HTML", width=13, state="disabled", command=self.export_html)
+        self.btn_html = ttk.Button(bar, text="📄 匯出 HTML", width=13, command=self.export_html)
         self.btn_html.pack(side="left", padx=(0, 6))
+        self.Tip(self.btn_html, "重產 報告.html（含目前加入的測試環境照片）：先選要重產的整輪資料夾（預設最近一次擷取），\n"
+                                "可以選搬到別處的舊資料夾（例 PJ2_EVT_test_2026\\960GB\\TestID10_…）。")
         self._last_run = ""
         self.lb_v = tk.Label(bar, text="已同步" if self.demo else "未連線", font=(self.fam, 15, "bold"),
                              fg=(PASS_C if self.demo else ERR_C)[0], bg=(PASS_C if self.demo else ERR_C)[1], width=8)
@@ -467,6 +479,14 @@ class WaveSaverUI(tk.Tk):
         warn.pack(fill="x")
         for m, _s, _r in items:
             self.bg_warn[m] = tk.Label(warn, text="", fg=FAIL_C[0], bg=FAIL_C[1], font=(self.fam, 9), padx=5)
+        # 12-09 使用者：「再多一個測試環境照片輸入」→「放在儀器連線區」：All in Test 儀器連線中心同一個面板
+        # （u2core.envphoto.panel：縮圖＋說明＋移除），跟待測物列那組共用同一份照片清單
+        try:
+            from u2core import envphoto as _EP
+            self.envphoto_panel = _EP.panel(body.conn)
+            self.envphoto_panel.pack(fill="x", pady=(6, 0))
+        except Exception:  # noqa: BLE001  （沒有 u2core.envphoto）
+            self.envphoto_panel = None
 
     def _conn_dialog(self):
         if getattr(self, "_conn_win", None) is not None:
@@ -3506,11 +3526,31 @@ class WaveSaverUI(tk.Tk):
             if getattr(self, "_sched", None) is not None and not self._temp_active:
                 self._sched_after(kind, stopped_here=drop_stop)
 
+    def pick_run_dir(self, ask=None):
+        """12-09：匯出 HTML 前選整輪資料夾（預設最近一次擷取；重開程式後、或資料夾搬走了也能重產）→ 路徑／""（取消、不是整輪資料夾）"""
+        last = self._last_run if self._last_run and os.path.isdir(self._last_run) else ""
+        if ask is None:
+            from tkinter import filedialog
+            ask = lambda init: filedialog.askdirectory(parent=self, title="選要重產報告的整輪資料夾", initialdir=init,  # noqa: E731
+                                                       mustexist=True)
+        try:
+            init = last or self.save_dir()
+        except Exception:  # noqa: BLE001
+            init = last
+        d = ask(init) or ""
+        if not d:
+            return ""
+        d = os.path.normpath(d)
+        if not os.path.isfile(os.path.join(d, "run_info.json")):
+            self.v_status.set(f"✗ {d} 不是整輪資料夾（沒有 run_info.json）→ 選 TestID…_日期 那一層")
+            return ""
+        self._last_run = d
+        return d
+
     def export_html(self, open_it=True):
         """📄 匯出 HTML：重產最近一次 run 的 報告.html（背景執行，圖多時要幾秒）→ 用瀏覽器打開"""
-        d = self._last_run
-        if not d or not os.path.isdir(d):
-            self.v_status.set("還沒有擷取過，沒有報告可以匯出")
+        d = self.pick_run_dir()
+        if not d:
             return
         self.btn_html.configure(state="disabled")
         self.v_status.set("產生 HTML 報告中…")
