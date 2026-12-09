@@ -8,7 +8,7 @@
   4. 等主觸發：每 15 ms INR? bit0（每第 10 次改問 TRIG_MODE? = STOP）
   5. 主觸發後等輔（≤ SLAVE_WAIT_S）→ 兩台 WaitUntilIdle → 才讀
   6. 讀：兩台 SCREEN_DUMP、開啟通道 Cn:WAVEFORM? ALL
-  7. 存：<序號>_畫面_上下.png（上下無縫）、兩台原始實圖、.trc / CSV / NPZ、info.json、
+  7. 存：<序號>_TID<n>_Case<nn>_Loop<n>_畫面_上下.png（上下無縫；0.099 起圖片／波形檔帶 TID／Case／Loop）、兩台原始實圖、.trc / CSV / NPZ、info.json、
      <序號>_波形.png（各通道，PC 畫）、<序號>_ARB波形.png（這個 ARB case；報告用）
      （2026-12-02 使用者：「控制 ARB 加兩台示波器波形抓取」「多一個自動認碟功能」→ 拿掉 P 量測、時序、突波雜訊、規格判比）
   ARB（N6705，cfg["arb"]）：兩台 arm 完 → 下載各通道 ARB（每次擷取用掃描的下一個值）→ OUTP ON → INIT:TRAN → *TRG
@@ -24,7 +24,7 @@
   7b. 上電後自動 NVMe rescan（選用，nvmecheck.py 背景執行）→ 判定寫入 summary.csv、info.json、nvme_check.log
   8. summary.csv 加一列（序號、時間、上電 / 下電、觸發方式、輔有沒有觸發、ARB、NVMe 認碟判定）
   9. 全部結束 → 報告.html（report.py：測試資訊、儀器型號、中控電腦、結果總覽、Test ID 結果、Rail 時序整理、每次上下實圖）
-資料夾：<存到>\\TestID10_Voltage margin_20261209\\0001_Case01\\0001_畫面_上下.png …、summary.csv 在整輪資料夾。
+資料夾：<存到>\\TestID10_Voltage margin_20261209\\0001_Case01\\0001_TID10_Case01_Loop1_畫面_上下.png …、summary.csv 在整輪資料夾。
 """
 from __future__ import annotations
 
@@ -2330,7 +2330,7 @@ class Capture:
         folder = os.path.join(self.run_dir, self._seq_folder(seq))
         os.makedirs(folder, exist_ok=True)
         pre = f"{seq:04d}_"
-        wpre = pre + self._file_tag(seq)          # 0.099：波形檔／實圖帶 TID／Case／Loop（其他檔名照舊 0001_）
+        wpre = pre + self._file_tag(seq)          # 0.099：波形檔／實圖／波形圖片帶 TID／Case／Loop（csv／json 等照舊 0001_）
         files, waves, raws, pngs, idn = [], {}, {}, {}, {}
         # 12-05 使用者：「抓波形是以上 P 都要顯示一起抓」→ 先讀 Pn（等示波器把這筆的量測算完），再截實圖，畫面上就有這次的 P 值
         pm_inst = self._pm_inst(seq, s_ok)
@@ -2350,7 +2350,7 @@ class Capture:
                 raws[(m, ch)] = (raw, meta, nm)
         # ---- 畫面：上下無縫實圖
         sp, mp = os.path.join(folder, f"{wpre}輔_{ss.model}_實圖.png"), os.path.join(folder, f"{wpre}主_{ms.model}_實圖.png")
-        out = os.path.join(folder, f"{pre}畫面_上下.png")
+        out = os.path.join(folder, f"{wpre}畫面_上下.png")
         CP.save(out, "stack", sp, mp, right=c.get("trig_text", "") + f"　#{seq}  {t_trig:%H:%M:%S}",
                 legend=c.get("legend", ""), slave_model=ss.model, master_model=ms.model)
         files.insert(0, out)
@@ -2390,9 +2390,9 @@ class Capture:
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 第 {seq} 次 P 量測失敗：{type(e).__name__}: {e}")
         try:
-            FG.wave_png(waves, c["chans"], c.get("units") or {}, ss.model, ms.model, os.path.join(folder, f"{pre}波形.png"),
+            FG.wave_png(waves, c["chans"], c.get("units") or {}, ss.model, ms.model, os.path.join(folder, f"{wpre}波形.png"),
                         title=f"#{seq}　{t_trig:%H:%M:%S}　{c.get('trig_text', '')}", pm=self._pm_labels(pm_rows))
-            files.append(os.path.join(folder, f"{pre}波形.png"))
+            files.append(os.path.join(folder, f"{wpre}波形.png"))
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 第 {seq} 次波形圖失敗：{type(e).__name__}: {e}")
         means = {}
@@ -2405,9 +2405,9 @@ class Capture:
             if self._ramp_t1(seq) is not None:     # 12-08 Test ID 3：輔時基每個 case 不一樣（Ramp down 要包 PLP＋VBUS 放電）→ 時間照這次
                 xl = self._scope_window(ms, ss) or xl
             FG.combined_png(waves, c["chans"], c.get("units") or {}, ss.model, ms.model,
-                            os.path.join(folder, f"{pre}波形_合併.png"), title=ttl,
+                            os.path.join(folder, f"{wpre}波形_合併.png"), title=ttl,
                             xlim=xl, ylim=self._combo_lim[1])
-            files.append(os.path.join(folder, f"{pre}波形_合併.png"))
+            files.append(os.path.join(folder, f"{wpre}波形_合併.png"))
             means = FG.tail_means(waves, c["chans"])
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 第 {seq} 次合併波形圖失敗：{type(e).__name__}: {e}")
@@ -2419,7 +2419,7 @@ class Capture:
                 named = {nm: waves[(m, ch)] for m in (ss.model, ms.model) for ch, nm in c["chans"].get(m, [])
                          if (m, ch) in waves and nm in ("VIN", "VBUS", "RSTn")}
                 de0 = ((arb_info or {}).get("channels") or [{}])[0]
-                zp = FG.ramp_zoom_png(named, slew, os.path.join(folder, f"{pre}VIN_ramp放大.png"),
+                zp = FG.ramp_zoom_png(named, slew, os.path.join(folder, f"{wpre}VIN_ramp放大.png"),
                                       title=f"#{seq}　{de0.get('case_label') or ''}", down=self._case_powers_off(seq), vbus=slew)
                 if zp:
                     files.append(zp)
@@ -2430,7 +2430,7 @@ class Capture:
                     named = {nm: waves[(ss.model, ch)] for ch, nm in c["chans"].get(ss.model, [])
                              if (ss.model, ch) in waves and nm in ("VIN", "VBUS")}
                     de0 = ((arb_info or {}).get("channels") or [{}])[0]
-                    fp = FG.fall_png(named, slew["falls"], os.path.join(folder, f"{pre}下電_fall_time.png"),
+                    fp = FG.fall_png(named, slew["falls"], os.path.join(folder, f"{wpre}下電_fall_time.png"),
                                      title=f"#{seq}　{de0.get('case_label') or ''}　Ramp down fall time")
                     if fp:
                         files.append(fp)
@@ -2440,10 +2440,10 @@ class Capture:
             try:
                 x, acfg = self._arb_cfgs[0]
                 de = arb_info["channels"][0]
-                FG.arb_png(acfg, os.path.join(folder, f"{pre}ARB波形.png"),
+                FG.arb_png(acfg, os.path.join(folder, f"{wpre}ARB波形.png"),
                            title=f"CH{x['ch']} {de.get('template_name', '')}　" + _uniq_join(
                                (f"Case {de['case']}" if de.get("case") else "", de.get("case_label", ""), de.get("sweep", ""))))
-                files.append(os.path.join(folder, f"{pre}ARB波形.png"))
+                files.append(os.path.join(folder, f"{wpre}ARB波形.png"))
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 第 {seq} 次 ARB 波形圖失敗：{type(e).__name__}: {e}")
         # ---- 上／下電方向（決定要不要自動認碟）＋ 各 rail Rise／Fall／Δt 整理表（12-02 簡化：不再存 P 量測、時序圖、突波雜訊、規格判比）
@@ -2466,7 +2466,7 @@ class Capture:
         if c.get("design_ref", True) and sq_rows:
             try:
                 from . import designref as DR
-                design_png = DR.png(os.path.join(folder, f"{pre}PJ2設計對照.png"), waves, sq_rows,
+                design_png = DR.png(os.path.join(folder, f"{wpre}PJ2設計對照.png"), waves, sq_rows,
                                     title=f"#{seq} {t_trig:%H:%M:%S}" + (f"　{dtx}" if dtx else ""),
                                     demo=any(getattr(getattr(ln, "dev", None), "sim", False) for ln in (ms, ss)))
                 files.append(design_png)
