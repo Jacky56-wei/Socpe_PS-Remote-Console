@@ -535,6 +535,63 @@ def _tid10_tables(caps, info, t_rows, run_dir="", log=None):
             PP.set_current(old)
 
 
+def health_table(s_head, s_rows, t_head=(), t_rows=(), pre=None):
+    """12-09 使用者：「PCIe 還要多 case 前後 AER／warn 值比較」→ summary.csv 每次認到碟時記的
+    PCIe AER（corr／nonfatal／fatal）＋ SMART（critical warning、media errors、error log、警告／臨界溫度時間）
+    排成一張表，每格「本次值（+Δ 跟前一次比）」；第 1 列跟「開始前」比（nvme_開始前.json 的 health）。
+    只記錄、不判（有增加的格子標 ⚠）。沒有任何值 → None"""
+    from .nvmecheck import HEALTH_COLS
+    sh = {h: i for i, h in enumerate(s_head)}
+    th = {h: i for i, h in enumerate(t_head)}
+    if not all(c in sh for c in HEALTH_COLS):
+        return None
+
+    def g(r, h, k):
+        i = h.get(k)
+        return r[i] if i is not None and i < len(r) else ""
+
+    def num(x):
+        try:
+            return int(float(x))
+        except (TypeError, ValueError):
+            return None
+    cond = {g(r, th, "序號"): g(r, th, "條件") for r in t_rows}
+    keymap = dict(zip(HEALTH_COLS, (("aer", "corr"), ("aer", "nonfatal"), ("aer", "fatal"), ("smart", "crit_warn"),
+                                    ("smart", "media_err"), ("smart", "err_log"), ("smart", "warn_temp"), ("smart", "crit_temp"))))
+    prev = {}
+    if pre:
+        for c, (grp, k) in keymap.items():
+            prev[c] = num(((pre.get(grp) or {}) if isinstance(pre, dict) else {}).get(k))
+    rows, any_v = [], False
+    if any(v is not None for v in prev.values()):
+        rows.append(["開始前", "—", "OK"] + ["" if prev[c] is None else str(prev[c]) for c in HEALTH_COLS])
+    for r in s_rows:
+        vals = {c: num(g(r, sh, c)) for c in HEALTH_COLS}
+        if all(v is None for v in vals.values()):
+            continue
+        any_v = True
+        cells = []
+        for c in HEALTH_COLS:
+            v, p0 = vals[c], prev.get(c)
+            if v is None:
+                cells.append("—")
+                continue
+            if c == "SMART CW":
+                cells.append(f"0x{v:X}" + (" ⚠" if v else ""))
+            elif p0 is not None and v > p0:
+                cells.append(f"{v}（+{v - p0}）⚠")
+            else:
+                cells.append(str(v))
+            prev[c] = v
+        seq = g(r, sh, "序號")
+        rows.append([seq, cond.get(seq, "") or g(r, sh, "NVMe 觸發"), g(r, sh, "NVMe 判定")] + cells)
+    if not any_v:
+        return None
+    return ("PCIe AER／SMART 每個 case 前後比較（只記錄不判；（+Δ）= 比前一次增加 ⚠；AER 計數每次開機歸零）",
+            ["序號", "條件", "認碟", "AER corr", "AER nonfatal", "AER fatal", "SMART CW", "Media errors", "Error log",
+             "警告溫度時間", "臨界溫度時間"], rows, {})
+
+
 def seq_order_tables(r_head, r_rows):
     """12-09 使用者：「Test ID 4 可自動量測 VIN－Each rail time slot；each rail rise time；fall time 嗎？然後按前後排在 report 內」
     → rail_時序整理.csv（railstat）→ 兩張表，依實測先後排：
@@ -795,6 +852,19 @@ def build(run_dir, out=None, log=None):
     elif t_rows:
         tables.append(("Test ID 結果（TestID_結果.csv）", t_head, t_rows,
                        {"verdict_col": t_head.index("PC recognition") if "PC recognition" in t_head else None, "wrap": {7}}))
+    try:                                             # 12-09：PCIe AER／SMART 每個 case 前後比較
+        pre_h = None
+        try:
+            with open(os.path.join(run_dir, "nvme_開始前.json"), encoding="utf-8") as f:
+                pre_h = (json.load(f) or {}).get("health")
+        except (OSError, ValueError):
+            pass
+        ht = health_table(s_head, s_rows, t_head, t_rows, pre_h)
+        if ht:
+            tables.append(ht)
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log(f"⚠ AER／SMART 前後比較表失敗：{type(e).__name__}: {e}")
     try:
         tables += seq_order_tables(r_head, r_rows) if str(info.get("test_id") or "") == "4" else []
     except Exception as e:  # noqa: BLE001

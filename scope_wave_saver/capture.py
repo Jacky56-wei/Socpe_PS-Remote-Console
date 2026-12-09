@@ -1913,7 +1913,8 @@ class Capture:
             if hang is not None:
                 res = None
             elif ok and self._nv is not None and not self.stop_evt.is_set():
-                self._nv.kick(seq, "主機關著上電後開機", 1.0)
+                self._nv.kick(seq, "開機瞬間上電後開機" if ho.get("boot") and not ho["box"].get("no_on_boot")
+                              else "主機關著上電後開機", 1.0)
                 res = self._nv.wait(seq)
             else:
                 res = None

@@ -113,16 +113,16 @@ class DutOnGuiTest(Tid13GuiTest):
 
         def walk(w):
             for c in w.winfo_children():
-                if c.winfo_class() == "TCombobox" and str(c.cget("textvariable")) == str(a.v["nvme_dut_on"]):
+                if c.winfo_class() == "TCombobox" and str(c.cget("textvariable")) == str(a.v["nvme_dut_on_v2"]):
                     cbs.append(c)
                 walk(c)
         walk(a)
         self.assertEqual(len(cbs), 1)
         self.assertTrue(self._shown(cbs[0]), "下拉沒顯示")
         self.assertGreater(cbs[0].winfo_width(), 60, "下拉被擠扁")
-        self.assertEqual(a.v["nvme_dut_on"].get(), DUT_ON[0])
+        self.assertEqual(a.v["nvme_dut_on_v2"].get(), DUT_ON[1])   # 12-09「採用 1 方式」→ 預設開機瞬間上電
         a.v["nvme_on"].set(True)
-        a.v["nvme_dut_on"].set(DUT_ON[1])
+        a.v["nvme_dut_on_v2"].set(DUT_ON[1])
         self.assertEqual(a._nvme_cfg()["dut_on"], "boot")
-        a.v["nvme_dut_on"].set(DUT_ON[0])
+        a.v["nvme_dut_on_v2"].set(DUT_ON[0])
         self.assertEqual(a._nvme_cfg()["dut_on"], "off")
