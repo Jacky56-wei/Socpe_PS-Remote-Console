@@ -168,6 +168,10 @@
 - 照片只在這次程式執行期間保留（同 All in Test）。要 PC 上 All in Test 也拉到 0.317，按鈕才會出現。
 - 測試：`tests/gui_smoke_envphoto.py`（按鈕真的顯示、位置在測試人員後面、選資料夾、報告內嵌照片）；`tests/gui_smoke_simple.py` 11 passed。
 
+## 0.088 PJ2 保護門檻：BUSPG release 出處改正（2026-12-09 使用者：「MP5519 去看一下設計」）
+
+- `designref.VIN_LIMITS_FALLBACK["PJ2"]` 的「MP5519 BUSPG release ↑ 2.96–3.15 V」出處原寫「× FBD 100k/27k」→ 改為「VPGB_RISING × FBR(FBB) 150k/39k」（數值本來就是用 FBR 分壓算的：0.63 V × 4.846 = 3.053 V，只改說明文字）。
+
 ## 0.087 USB 繼電器中途掉線 → 自動重新連上再切換（2026-12-09 實機）
 
 - 12-09 09:04 實機 log（Test ID 10 Case 1 85 %）：擷取完要拉低 PS_ON# 開主機 →「✗ 測試主機重開失敗：RelayError: 寫入繼電器失敗」；09:04:25 第 2 次要放開 PS_ON 時 Windows 已找不到 USBRelay（16C0:05DF），09:04:58 又出現。
