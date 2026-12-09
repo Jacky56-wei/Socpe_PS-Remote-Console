@@ -9,13 +9,20 @@
 
 ## 更新紀錄
 
-## 0.097 右欄簡化（2026-12-09）
+## 0.097 UI 名稱改 Abnormal VIN test；右欄簡化；④／② 可拖曳分隔；多圈波形每圈一段（2026-12-09）
+
+- 使用者：「這個 UI name 改為 Abnormal VIN test」→ 視窗標題「Abnormal VIN test v2.0（8208HD 主 ＋ 6104B 輔 ＋ N6705）」、執行監看標題、HTML 報告表頭「工具」= Abnormal VIN test（ScopeWaveSaver）。執行檔名稱、資料夾、設定不變。
+- 使用者：「底下系統資訊變很小格」「有文字太長造成錯位」「所有子視窗都可以手動縮放」：
+  - ④ 繼電器列文字縮短（「繼電器 PS_ON [1][NC]　PWR_SW [2][NO]　💡 PS_ON　💡 PWR_SW」），「卡住 → PWR_SW 自動救」移到「重開主機 [OS 關機 → PWR_SW 開機（保險）]」那列；「認不到 → 重開主機再認」「每個 case 完 → 重開主機再跑下一個 ARB」「DUT 上電」不再寫死 PS_ON。左欄不再撐寬，碟機資訊（OS／CPU／主機板）恢復寬度。
+  - ④ 設定／碟機資訊中間、② case 表／ARB 預覽圖中間改成可拖曳分隔條（共用元件 `u2core.panesplit`）；右欄本來就可拖。
+- 使用者：「多圈以上排版方式不要用累加呈現」→ AskUserQuestion 選「每圈分開一段」：HTML 報告 Test Result Waveform 同一個 case 跑多圈時，不再把每圈並排在同一列，改成「Test Result Waveform — 第 1 圈」「— 第 2 圈」…各一段，每段照單圈排法（一列三個 case；Test ID 3 每個 t1 一列 Power On／Power Off 大圖）。
+- HTML 表格格線在 All in Test 0.319 改（共用 `u2core.reportlayout`）。
 
 - 使用者：「可以把右側視窗再簡化」：
   - 卡片標題縮短：「波形」「Rail 時序（平均）」。
   - 波形卡：「更新／即時更新」只在 📷 實機畫面時顯示；波形上方說明列拿掉開頭的重複提示（畫布中間已有），擷取後只寫「#n 時間　起 → 迄」，不再寫寬度。
   - Rail 時序表只顯示平均（rail、CH、V、Rise、Fall、Δt 上電、Δt 下電、次數），本次值欄藏起來 → 1920×1080 右欄不用橫捲；說明縮成「V、ms；平均 上電 n／下電 n 次」，細節放滑鼠提示。資料照填，rail_時序整理.csv、HTML 報告都不變。
-- 測試：`tests/gui_smoke_tid4_13.py` 多一項（只顯示平均欄、不用橫捲、更新選項只在實機畫面顯示）、`gui_smoke_simple` 表頭改 V；全部 `tests/test_*.py` 365 passed、GUI 煙霧／文字截切 28 passed。
+- 測試：`tests/gui_smoke_tid4_13.py` 多三項（右欄只顯示平均欄／不用橫捲／更新選項只在實機畫面；④、② 分隔條拖得動、碟機資訊寬度、繼電器列不超過左欄）、`gui_smoke_simple` 表頭改 V、`test_wave_grid_tries` 改每圈一段；全部 `tests/test_*.py`、GUI 煙霧／文字截切通過。
 
 ## 0.096 ④「每個 case 重開測試主機」可選 OS 關機 → PWR_SW 開機（保險，預設）（2026-12-09）
 

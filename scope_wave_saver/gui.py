@@ -38,7 +38,7 @@ from .rails import MASTER_DEF, NAMES, NCH, SLAVE_DEF, TRIG_NAME, UNIT_A, VNOM  #
 PASS_C, FAIL_C, ERR_C = ("#1a7f37", "#dafbe1"), ("#cf222e", "#ffebe9"), ("#9a6700", "#fff8c5")
 TITLE_M = {"8208HD": "WaveRunner 8208HD（8 CH）", "6104B": "HDO6104B（4 CH）"}
 ADDR = {"8208HD": "USB0::0x05FF::0x1023::5003N60268::0::INSTR", "6104B": "USB0::0x05FF::0x1023::5108N13350::0::INSTR"}
-APP_TITLE = "雙示波器 ＋ N6705 ARB 波形工具 v2.0（8208HD 主 ＋ 6104B 輔 ＋ N6705）"
+APP_TITLE = "Abnormal VIN test v2.0（8208HD 主 ＋ 6104B 輔 ＋ N6705）"   # 12-09 使用者：「這個 UI name 改為 Abnormal VIN test」
 
 
 def _cfg_dir():
@@ -58,7 +58,7 @@ DUT_ON = ("主機關著時上電", "主機開機瞬間上電")     # 12-09：M.2
 RAIL_SHOW = ("rail", "示波器", "電壓 平均", "Rise 平均", "Fall 平均", "Δt 上電 平均", "Δt 下電 平均", "次數 上／下")
 RAIL_HEAD = {"電壓 平均": "V", "Rise 平均": "Rise", "Fall 平均": "Fall", "Δt 上電 平均": "Δt 上電", "Δt 下電 平均": "Δt 下電",
              "次數 上／下": "次數"}
-REBOOT_HOW = ("OS 關機 → PWR_SW 開機（保險）", "PS_ON 斷電重開")   # 12-09：每個 case 怎麼重開測試主機
+REBOOT_HOW = ("OS 關機 → PWR_SW 開機（保險）", "PS_ON 斷電重開")   # 存值沿用，文字不改   # 12-09：每個 case 怎麼重開測試主機
 # 12-09 使用者：「採用 1 方式」→ 預設改「主機開機瞬間上電」；設定鍵改 nvme_dut_on_v2（舊鍵存的是之前的預設，不沿用）
 SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
@@ -382,7 +382,7 @@ class WaveSaverUI(tk.Tk):
             _orig = pagetpl.install
             pagetpl.install = lambda b, _o=_orig: None if getattr(b, "_no_tpl", False) else _o(b)
             pagetpl._ws_patched = True
-        body = UnifiedBody(self, left_ratio=1125 / 1920, monitor=True, monitor_title="雙示波器 執行監看")
+        body = UnifiedBody(self, left_ratio=1125 / 1920, monitor=True, monitor_title="Abnormal VIN test 執行監看")
         body._no_tpl = True
         body.pack(fill="both", expand=True, padx=8, pady=(0, 8))
         self.body = body
@@ -656,7 +656,10 @@ class WaveSaverUI(tk.Tk):
         self.Tip(self.btn_case_exp, "每個 case 的 ARB 各存一個 N6705 CSV（TestID11_Case01.csv…），可用 Excel／記事本改點表後再匯入；"
                                     "雙擊一列 → 直接在對話框編輯那個 case")
         cols = ("run", "case", "cond", "point", "dur", "src", "stat")
-        tbox, tv = TF.scrolled(self.arb_tid, columns=cols, show="headings", height=6, selectmode="browse",
+        # 12-09 使用者：「所有子視窗都可以手動縮放」→ case 表／ARB 預覽圖中間是可拖曳分隔條（u2core.panesplit）
+        from u2core import panesplit as PS
+        self.arb_split, (p_tab, p_fig) = PS.panes(self.arb_tid, weights=(1, 1), orient="vertical", pady=(2, 0))
+        tbox, tv = TF.scrolled(p_tab, columns=cols, show="headings", height=6, selectmode="browse",
                               fit_min={"stat": 150})
         for c, h, w, anc in (("run", "跑", 40, "center"), ("case", "Case", 50, "center"), ("cond", "條件", 200, "w"),
                              ("point", "Point", 170, "w"), ("dur", "ARB 長度 ms", 90, "e"), ("src", "ARB", 100, "center"),
@@ -669,7 +672,7 @@ class WaveSaverUI(tk.Tk):
         tv.tag_configure("st_run", foreground=ERR_C[0], background=ERR_C[1])
         tv.tag_configure("st_pass", foreground=PASS_C[0])
         tv.tag_configure("st_fail", foreground=FAIL_C[0])
-        tbox.pack(fill="x", pady=(2, 0))
+        tbox.pack(fill="both", expand=True)
         tv.bind("<Button-1>", self._case_click, add="+")
         tv.bind("<<TreeviewSelect>>", lambda _e: self._arb_changed())
         tv.bind("<Double-1>", self._case_dbl, add="+")
@@ -680,8 +683,8 @@ class WaveSaverUI(tk.Tk):
         self._case_stat = {}
         self._temp_active, self._temp_done, self._temp_stop = False, None, None   # 12-07 Test ID 10 溫度點（SU-221）                              # tpl → {idx: (進度文字, tag)}（擷取中更新）
         self.fig_arb = Figure(figsize=(8.2, 1.7), dpi=96, facecolor="#FFFFFF")
-        self.cv_arb = FigureCanvasTkAgg(self.fig_arb, self.arb_tid)
-        self.cv_arb.get_tk_widget().pack(fill="x", pady=(4, 0))
+        self.cv_arb = FigureCanvasTkAgg(self.fig_arb, p_fig)
+        self.cv_arb.get_tk_widget().pack(fill="both", expand=True, pady=(4, 0))
         self.arb_custom = ttk.Frame(self.arb_body)
         self.arb_panel = None
         self._custom_pending = None
@@ -1872,9 +1875,21 @@ class WaveSaverUI(tk.Tk):
         self._os_row_build(f)
         self.nvme_box = ttk.Frame(f)
         # 2026-12-02 使用者：「認碟後，碟機資訊 show 在空白地方」→ 設定列靠左，右邊空白放碟機資訊
-        nl = ttk.Frame(self.nvme_box)
-        nl.pack(side="left", fill="y", anchor="n")
-        self._nvme_info_build(self.nvme_box)
+        # 12-09 使用者：「所有子視窗都可以手動縮放」→ 設定／碟機資訊中間是可拖曳分隔條（u2core.panesplit）
+        from u2core import panesplit as PS
+        pw = PS.split(self.nvme_box, orient="horizontal")
+        self.nvme_split = pw
+        pl, pr = PS.pane(pw, weight=0), PS.pane(pw, weight=1)
+        nl = ttk.Frame(pl)
+        nl.pack(fill="both", expand=True, anchor="n")
+        self._nvme_info_build(pr)
+
+        def _init_sash(_e=None):                       # 第一次真的排版（④ 打開、有寬度）才量左欄寬 → 分隔條放在左欄右邊
+            if pw.winfo_width() <= 1 or getattr(pw, "_sash_done", False):
+                return
+            pw._sash_done = True
+            PS.initial(pw, top=nl.winfo_reqwidth() + 6)
+        pw.bind("<Configure>", _init_sash, add="+")
         r = ttk.Frame(nl)
         r.pack(fill="x", pady=(4, 0))
         ttk.Label(r, text="測試主機").pack(side="left")
@@ -1919,19 +1934,19 @@ class WaveSaverUI(tk.Tk):
                      "「停止（留現場）」= 第一個認不到的 case 就停，N6705 輸出不關")
         rr = ttk.Frame(nl)
         rr.pack(fill="x", pady=(4, 0))
-        crb = ttk.Checkbutton(rr, text="認不到 → PS_ON 繼電器重開測試主機再認", variable=self._bv("nvme_reboot", True))
+        crb = ttk.Checkbutton(rr, text="認不到 → 重開主機再認", variable=self._bv("nvme_reboot", True))
         crb.pack(side="left")
         self.Tip(crb, "2026-12-04 實機：主機重開後第一次斷電再上電認得回來，第二次 rescan 就救不回來。"
                       "勾選：開始前認不到 → 重開主機再認；case 後超過「最多等」還認不到（且選「記 FAIL、繼續」）"
                       "→ 這個 case 記 FAIL，重開主機讓下一個 case 從乾淨狀態開始")
         re_ = ttk.Frame(nl)
         re_.pack(fill="x", pady=(4, 0))
-        cre = ttk.Checkbutton(re_, text="每個 case 完 → PS_ON 重開主機再跑下一個 ARB", variable=self._bv("nvme_reboot_each", True))
+        cre = ttk.Checkbutton(re_, text="每個 case 完 → 重開主機再跑下一個 ARB", variable=self._bv("nvme_reboot_each", True))
         cre.pack(side="left")
         self.Tip(cre, "2026-12-04 使用者：「每次完一個 test case，就重開機上下一個 arb，不然會有 VBUS 存在 1 V 問題」。"
                       "Host 開著時 PERST#／CLKREQ#／PEWAKE# 經 DUT 端 pull-up 反灌 VBUS 約 1 V，DUT 沒真的斷電。"
                       "勾選：每個 case 結束（最後一個除外）→ PS_ON 放開、主機斷電期間 DUT VIN 放電到 0 V → 主機開機連回 → 下一個 ARB")
-        ttk.Label(re_, text="　M.2 DUT 上電時機").pack(side="left", padx=(14, 0))
+        ttk.Label(re_, text="　DUT 上電").pack(side="left", padx=(10, 0))
         cdo = ttk.Combobox(re_, textvariable=self._sv("nvme_dut_on_v2", DUT_ON[1]), values=DUT_ON, state="readonly", width=16)
         cdo.pack(side="left", padx=4)
         self.Tip(cdo, "M.2 槽不支援熱插拔：每個 case 都是 PS_ON 放開（主機斷電）→ DUT 放電到 0 V → …\n"
@@ -1944,29 +1959,30 @@ class WaveSaverUI(tk.Tk):
         rw.pack(fill="x", pady=(4, 0))
         self.relay_row = rw
         chs = ("1", "2", "3", "4")
-        ttk.Label(rw, text="USB 繼電器：PS_ON CH").pack(side="left")
+        # 12-09 使用者：「有文字太長造成錯位」→ 文字縮短、勾選移到下一列（④ 左欄不再撐寬，碟機資訊不被擠小）
+        ttk.Label(rw, text="繼電器 PS_ON").pack(side="left")
         ttk.Combobox(rw, textvariable=self._sv("rl_ps_ch", "1"), values=chs, state="readonly", width=3).pack(side="left", padx=2)
         ttk.Combobox(rw, textvariable=self._sv("rl_ps_wr", "NC"), values=("NC", "NO"), state="readonly", width=4).pack(side="left")
-        ttk.Label(rw, text="　PWR_SW CH").pack(side="left")
+        ttk.Label(rw, text="　PWR_SW").pack(side="left")
         ttk.Combobox(rw, textvariable=self._sv("rl_sw_ch", "2"), values=("無",) + chs, state="readonly", width=4).pack(side="left", padx=2)
         ttk.Combobox(rw, textvariable=self._sv("rl_sw_wr", "NO"), values=("NO", "NC"), state="readonly", width=4).pack(side="left")
-        bps = ttk.Button(rw, text="💡 點 PS_ON", style="U.Small.TButton", command=lambda: self._relay_blink("ps"))
+        bps = ttk.Button(rw, text="💡 PS_ON", style="U.Small.TButton", command=lambda: self._relay_blink("ps"))
         bps.pack(side="left", padx=(8, 0))
-        bsw = ttk.Button(rw, text="💡 點 PWR_SW", style="U.Small.TButton", command=lambda: self._relay_blink("sw"))
+        bsw = ttk.Button(rw, text="💡 PWR_SW", style="U.Small.TButton", command=lambda: self._relay_blink("sw"))
         bsw.pack(side="left", padx=(4, 0))
-        csw = ttk.Checkbutton(rw, text="主機卡住 → PWR_SW 自動長按關機再開機", variable=self._bv("rl_sw_auto", True))
-        csw.pack(side="left", padx=(10, 0))
         for w_ in (bps, bsw):
-            self.Tip(w_, "找哪顆繼電器接哪裡：選好的 CH 反轉 0.6 s 再回原狀，看繼電器板的燈／聽喀一聲、看主機反應。\n"
+            self.Tip(w_, "點一下：找哪顆繼電器接哪裡：選好的 CH 反轉 0.6 s 再回原狀，看繼電器板的燈／聽喀一聲、看主機反應。\n"
                          "・點到 PS_ON 那顆：主機會斷電一下（重開）\n・點到 PWR_SW 那顆：等於按一下電源鍵（OS 可能會關機）\n"
                          "擷取中不能點")
         rw2 = ttk.Frame(nl)
         rw2.pack(fill="x", pady=(2, 0))
         self.reboot_how_row = rw2
-        ttk.Label(rw2, text="每個 case 重開測試主機：").pack(side="left")
+        ttk.Label(rw2, text="重開主機").pack(side="left")
         cbh = ttk.Combobox(rw2, textvariable=self._sv("nvme_reboot_how", REBOOT_HOW[0]), values=REBOOT_HOW,
-                           state="readonly", width=30)
-        cbh.pack(side="left")
+                           state="readonly", width=26)
+        cbh.pack(side="left", padx=4)
+        csw = ttk.Checkbutton(rw2, text="卡住 → PWR_SW 自動救", variable=self._bv("rl_sw_auto", True))
+        csw.pack(side="left", padx=(10, 0))
         self.Tip(cbh, "12-09 主機偶爾卡 Q-code 00（PS_ON 硬切 PSU，主機板電源狀態對不上）→\n"
                       "・OS 關機 → PWR_SW 開機（保險，預設）：先叫 OS 正常關機、等關好，DUT 放電／ARB 後 PWR_SW 短按開機，"
                       "跟人手按電源鍵一樣；PS_ON 繼電器不動。OS 關不掉 → PWR_SW 長按強制關機\n"
@@ -2422,7 +2438,7 @@ class WaveSaverUI(tk.Tk):
     def _nvme_info_build(self, parent):
         """④ 右邊：碟機資訊（型號／序號／韌體／容量／Link／BDF／裝置；判定上色）。認碟前顯示提示。"""
         box = tk.Frame(parent, bg="#FFFFFF", highlightthickness=1, highlightbackground="#D0D7DE")
-        box.pack(side="left", fill="both", expand=True, padx=(16, 0), pady=(4, 0))
+        box.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=(4, 0))
         hd = tk.Frame(box, bg="#FFFFFF")
         hd.pack(fill="x", padx=8, pady=(4, 0))
         tk.Label(hd, text="碟機資訊", font=(self.fam, 10, "bold"), fg="#0077B3", bg="#FFFFFF").pack(side="left")
