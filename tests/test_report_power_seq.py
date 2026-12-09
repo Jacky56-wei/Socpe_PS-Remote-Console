@@ -59,7 +59,8 @@ class PowerSeqReportTest(unittest.TestCase):
         seg = html[i:]
         tb = seg[:seg.index("</table>")]
         imgs = re.findall(r"<img style='width:100%' src='data:image/png;base64,[^']*' alt='([^']*)'", tb)
-        self.assertEqual(len([a for a in imgs if "VIN ramp 放大" not in a]), 4)          # 每個 case 一張主＋輔
+        self.assertEqual(len([a for a in imgs if "VIN ramp 放大" not in a and "fall time" not in a]), 4)   # 每個 case 一張主＋輔
+        self.assertTrue(all("Ramp down" in a or "Power Off" in a for a in imgs if "fall time" in a))   # 0.090：fall time 圖只在下電
         self.assertTrue(all("Power" in a for a in imgs if "VIN ramp 放大" in a))      # 12-08：放大圖跟在同一格
         self.assertIn("C8　<b>RSTn</b>", html)
 

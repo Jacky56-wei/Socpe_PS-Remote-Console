@@ -361,3 +361,60 @@ def ramp_zoom_png(named, r, path, title="", down=False, vbus=None):
     fig.subplots_adjust(left=0.07 if n == 2 else 0.1, right=0.98, top=0.82, bottom=0.17, wspace=0.18)
     fig.savefig(path)
     return path
+
+
+def fall_time(t, y, min_dv=0.3):
+    """12-09 使用者：「ramp down VIN／VBUS fall time（SS）也要抓一張圖跟數字」→ 下電 90 %→10 % 時間。
+    起點／終點電壓同 slew_rate（前後 5 % 中位數，不夠再用中間電位交越切兩段）；終點是畫面結束的電壓
+    （VBUS 停在主機板漏電的 0.9 V 也照實算到那裡）。→ {"fall_ms", "slew", "v_from", "v_to", "t90_s", "t10_s"}／{"why"}"""
+    r = slew_rate(t, y, min_dv=min_dv)
+    if r.get("why"):
+        return {"why": r["why"]}
+    if r["v_to"] >= r["v_from"]:
+        return {"why": "不是下降（終點電壓比起點高）"}
+    return {"fall_ms": r["t1090_ms"], "slew": r["VIN"], "v_from": r["v_from"], "v_to": r["v_to"],
+            "t90_s": r["t10_s"], "t10_s": r["t90_s"]}       # 下降：先過 90 %（slew_rate 的 10 % 交越）再到 10 %
+
+
+def fall_png(named, falls, path, title=""):
+    """12-09：Ramp down 的 VIN／VBUS fall time 圖（PC 用輔示波器存下來的資料畫）：每個 rail 一格，
+    放大到 90 %→10 %（前後各留 0.5 倍 fall time），標 90 %／10 % 準位、交越時間、fall time、slew。
+    named {"VIN": (t, y), "VBUS": …}；falls {"VIN": fall_time(...), "VBUS": …}。一格都畫不出來 → None"""
+    keys = [k for k in ("VIN", "VBUS") if named.get(k) is not None and (falls.get(k) or {}).get("fall_ms") is not None]
+    if not keys:
+        return None
+    n = len(keys)
+    fig = _fig(9.0 if n == 2 else 6.0, 3.2)
+    axs = fig.subplots(1, n, squeeze=False)[0]
+    for ax, nm in zip(axs, keys):
+        r = falls[nm]
+        t, y = np.asarray(named[nm][0], float), np.asarray(named[nm][1], float)
+        t90, t10 = float(r["t90_s"]), float(r["t10_s"])
+        dt = max(t10 - t90, 1e-6)
+        x0, x1 = t90 - 0.5 * dt, t10 + 0.5 * dt
+        k, u = _tscale(x1 - x0)
+        sel = (t >= x0) & (t <= x1)
+        if np.count_nonzero(sel) >= 2:
+            tt, yy = _decimate(t[sel], y[sel])
+            ax.plot(tt * k, yy, lw=1.2, color=COMBO_COLORS.get(nm, "#57606A"), label=nm)
+        v0, v1 = float(r["v_from"]), float(r["v_to"])
+        for frac, tx in ((0.9, t90), (0.1, t10)):
+            lv = v1 + frac * (v0 - v1)
+            ax.axhline(lv, color="#9A6700", lw=0.6, ls="--")
+            ax.axvline(tx * k, color="#9A6700", lw=0.6, ls=":")
+            ax.text(x0 * k, lv, f" {int(frac * 100)} % {lv:.2f} V", fontsize=7, va="bottom", color="#9A6700")
+        ax.annotate("", xy=(t10 * k, v1 + 0.5 * (v0 - v1)), xytext=(t90 * k, v1 + 0.5 * (v0 - v1)),
+                    arrowprops={"arrowstyle": "<->", "color": "#CF222E", "lw": 0.8})
+        ax.set_xlim(x0 * k, x1 * k)
+        ax.set_xlabel(f"時間 ({u})　觸發 = 0", fontsize=8)
+        ax.set_ylabel("V", fontsize=8)
+        ax.set_title(f"{nm} fall 90→10 %：{r['fall_ms']:.4g} ms、slew {r['slew']:+.3g} V/ms（{v0:.2f} → {v1:.2f} V）",
+                     fontsize=9, color="#0B5394")
+        ax.grid(alpha=0.25)
+        ax.tick_params(labelsize=7)
+        ax.legend(fontsize=7, loc="upper right")
+    if title:
+        fig.suptitle(title, fontsize=9, x=0.01, ha="left")
+    fig.subplots_adjust(left=0.07 if n == 2 else 0.1, right=0.98, top=0.82, bottom=0.17, wspace=0.18)
+    fig.savefig(path)
+    return path
