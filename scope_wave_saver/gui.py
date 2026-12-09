@@ -61,7 +61,7 @@ RAIL_HEAD = {"電壓 平均": "V", "Rise 平均": "Rise", "Fall 平均": "Fall",
 REBOOT_HOW = ("OS 關機 → PWR_SW 開機（保險）", "PS_ON 斷電重開")   # 存值沿用，文字不改   # 12-09：每個 case 怎麼重開測試主機
 # 12-09 使用者：「採用 1 方式」→ 預設改「主機開機瞬間上電」；設定鍵改 nvme_dut_on_v2（舊鍵存的是之前的預設，不沿用）
 SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
-             "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
+             "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv_v2", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
              "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each", "nvme_dut_on_v2",
              "rl_ps_ch", "rl_ps_wr", "rl_sw_ch", "rl_sw_wr", "rl_sw_auto", "nvme_reboot_how",
              "nvme_auto", "nvme_settle", "nvme_timeout", "nvme_retries", "nvme_expect", "nvme_stop_drop", "nvme_remove",
@@ -1672,8 +1672,14 @@ class WaveSaverUI(tk.Tk):
         r3 = ttk.Frame(f)
         r3.pack(fill="x", pady=(4, 0))
         ttk.Label(r3, text="波形資料").pack(side="left")
-        for k, txt, d in (("trc", "原始 .trc", True), ("csv", "CSV", True), ("npz", "NPZ", False)):
-            ttk.Checkbutton(r3, text=txt, variable=self._bv(f"fmt_{k}", d)).pack(side="left", padx=(8, 0))
+        # 12-09 使用者：「整個測試資料檔案太大，需調整」→ 選「預設不存 CSV」：CSV 是 .trc 同一份資料的文字檔（約 10 倍大），
+        # 預設不勾（設定鍵改 fmt_csv_v2，舊的「有勾」不沿用）；原始 .trc 照存，報告／重算都讀 .trc
+        for k, txt, d in (("trc", "原始 .trc", True), ("csv_v2", "CSV", False), ("npz", "NPZ", False)):
+            cb_ = ttk.Checkbutton(r3, text=txt, variable=self._bv(f"fmt_{k}", d))
+            cb_.pack(side="left", padx=(8, 0))
+            if k == "csv_v2":
+                self.Tip(cb_, "每個通道再存一份 CSV（時間, 電壓 文字檔）：跟 .trc 同一份資料，約 10 倍大（實機幾百萬點時一次擷取可到 1 GB 以上）。"
+                              "預設不存；要給 Excel／其他程式用再勾")
         r4 = ttk.Frame(f)
         r4.pack(fill="x", pady=(6, 0))
         self.pb = ttk.Progressbar(r4, mode="determinate", length=240, maximum=10)
@@ -3404,7 +3410,7 @@ class WaveSaverUI(tk.Tk):
         force = True                                   # 12-07：沒觸發一律強制擷取存波形（勾選框拿掉）
         return dict(count=n, trig_timeout_s=to, base=base, prefix=self.v["prefix"].get().strip(),
                     chans={m: [(i + 1, NAMES[m][i]) for i in range(NCH[m])] for m in NCH},
-                    fmt={"png": True, "trc": self.v["fmt_trc"].get(), "csv": self.v["fmt_csv"].get(), "npz": self.v["fmt_npz"].get()},
+                    fmt={"png": True, "trc": self.v["fmt_trc"].get(), "csv": self.v["fmt_csv_v2"].get(), "npz": self.v["fmt_npz"].get()},
                     legend=self._legend(), trig=trig, trig_text=self._trig_text(), nvme=self._nvme_cfg(),
                     force_on_miss=force, autoscale_on_miss=force, autoscale=self._autoscale_plan(),
                     vhold={k: [dict(r) for r in v] for k, v in getattr(self, "scope_vhold", {}).items()}, ref=self.v["ref"].get() or "VIN",

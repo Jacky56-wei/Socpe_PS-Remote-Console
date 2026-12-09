@@ -2339,7 +2339,7 @@ class Capture:
                 with open(stem + ".trc", "wb") as f:
                     f.write(raw)
                 files.append(stem + ".trc")
-            if fmt.get("csv", True):
+            if fmt.get("csv", False):
                 t, y = waves[(m, ch)]
                 np.savetxt(stem + ".csv", np.column_stack([t, y]), delimiter=",", fmt="%.9g",
                            header=f"time_s,{nm}_{meta.get('vunit', 'V')}", comments="")

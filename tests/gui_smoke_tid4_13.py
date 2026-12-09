@@ -236,6 +236,8 @@ class RightPaneSimpleTest(Tid13GuiTest):
         self.assertTrue(self._shown(tv))
         self.assertLessEqual(sum(tv.column(c, "width") for c in G.RAIL_SHOW), tv.winfo_width() + 2, "Rail 表要橫捲")
         self.assertFalse(a.shot_opts.winfo_ismapped())            # 波形畫面：不顯示更新／即時更新
+        self.assertFalse(a.v["fmt_csv_v2"].get())                    # 12-09「測試資料太大」→ CSV 預設不存
+        self.assertTrue(a.v["fmt_trc"].get())
         a._pick_view("實機")
         a.update()
         self.assertTrue(self._shown(a.shot_opts))
