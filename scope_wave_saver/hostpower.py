@@ -25,6 +25,8 @@ RETRIES = 1           # 再重開幾次
 SETTLE_S = 5.0        # 連上之後再等一下（Windows 列舉裝置）
 # 12-08 實機（Test ID 10 ×3 兩輪）：110 % 起主機開機卡住（Q-Code 31／32），DUT 斷電再 PS_ON 重開也回不來 → 主機本身卡住。
 # 使用者選「關主機前先正常關機」：PS_ON 放開前先叫測試主機 OS 關機，等它關好才斷電（不再每個 case 硬斷電）
+# 12-09 實機：OS 關機後主機板停在 S5，PS_ON# 強制拉起 PSU 主機板也不會開機（08:41 開機 120 s 沒連回）
+# → gui 不再傳 shutdown（改回硬斷電）；shutdown 參數保留給有電源鍵控制的接法
 SHUTDOWN_S = 30.0     # 送關機指令後最多等多久看到連線斷（心跳 30 s 沒回也算斷）
 SHUTDOWN_SETTLE_S = 8.0  # 連線斷了再等一下（OS 關機收尾、寫完磁碟）才放開 PS_ON
 LINUX_POWEROFF = "(sleep 1; sudo -n systemctl poweroff || systemctl poweroff || sudo -n poweroff) >/dev/null 2>&1 &"

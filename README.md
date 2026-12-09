@@ -9,6 +9,13 @@
 
 ## 更新紀錄
 
+## 0.086 拿掉「斷電前先讓 OS 正常關機」，改回硬斷電（2026-12-09 實機）
+
+- 12-09 08:40 實機 log：08:40:08「⏻ 測試主機先正常關機（Linux systemctl poweroff）：10 s 後連線斷了 → 再放開 PS_ON」→ 08:41:01 PS_ON# 拉低開機 → 60 s、120 s 都沒連回（以前硬斷電約 50 s 連回）。繼電器沒有錯誤（讀回一致），不是 USB 問題。
+- 原因：OS 關機後主機板停在 S5（軟關機）；PS_ON# 繼電器只是強制拉起 PSU，主機板不會自己開機（要按電源鍵）。
+- 0.078 的 `hostpower.cycle(shutdown=…)` 保留，但 GUI 不再傳 `shutdown` → 改回 PS_ON# 直接斷電。180 s 沒認到碟就 FAIL（0.079）不變。
+- 測試：`tests/test_host_graceful_off.py` 加 `NoGracefulInGuiTest`。
+
 ## 0.085 整輪資料夾名稱：Test ID＋SV item＋日期（2026-12-09 使用者：「主資料夾名稱：Test ID sv item_日期」）
 
 - 以前：`<前綴>_<日期時間>_連續`（例 `960GB_20261208_145906_連續`）。現在（`capture.run_name`）：

@@ -2585,7 +2585,8 @@ class WaveSaverUI(tk.Tk):
         from . import hostpower as HP
         return lambda log, stop_evt, during_off=None, retry_off=None, **kw: HP.reboot(
             L.S, L.linux_state, log=log, stop_evt=stop_evt, during_off=during_off, retry_off=retry_off, **kw,
-            shutdown=lambda: HP.os_shutdown(L),
+            # 12-09 實機：先 OS 正常關機 → 主機板停在 S5，PS_ON# 強制拉起 PSU 也不會開機（開機 120 s 沒連回）
+            # → 不送 shutdown，改回硬斷電（hostpower.cycle 的 shutdown 參數保留不用）
             note=lambda: getattr(L, "autolink_note", "") or getattr(L, "err", ""))
 
     def _host_reboot_now(self):
