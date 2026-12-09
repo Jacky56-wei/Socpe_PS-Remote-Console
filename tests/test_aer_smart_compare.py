@@ -62,7 +62,8 @@ class CompareTest(unittest.TestCase):
         r1 = ar.compare_health({"result": NV.OK, "health": h1})
         self.assertNotIn("(+", r1["health_txt"])
         r2 = ar.compare_health({"result": NV.OK, "health": h2})
-        self.assertIn("corr=3(+2)", r2["health_txt"])
+        self.assertIn("corr=3", r2["health_txt"])
+        self.assertNotIn("corr=3(+", r2["health_txt"])                        # 0.098：AER 不算 Δ
         self.assertIn("EL=12(+2)", r2["health_txt"])
         self.assertIn("警告溫度時間=5(+2)", r2["health_txt"])
         self.assertTrue(r2["health_txt"].startswith("⚠"))
@@ -92,12 +93,29 @@ class ReportTableTest(unittest.TestCase):
         self.assertIn("前後比較", title)
         self.assertEqual([r[0] for r in out], ["開始前", "1", "3"])
         self.assertEqual(out[1][1], "t1 1.65 ms Ramp up")
-        self.assertEqual(out[1][3], "1（+1）⚠")                                     # corr 0 → 1
-        self.assertEqual(out[2][3], "4（+3）⚠")                                     # 1 → 4
+        self.assertEqual(out[1][3], "1 ⚠")                                          # 0.098：AER 只寫本次值
+        self.assertEqual(out[2][3], "4 ⚠")
+        self.assertEqual(out[2][4], "0")
         self.assertEqual(out[2][8], "13（+3）⚠")                                    # EL 10 → 13
         self.assertEqual(out[2][7], "2")                                            # ME 沒變
         self.assertEqual(out[2][6], "0x0")
         self.assertIsNone(R.health_table(["序號"], rows))
+
+    def test_aer_reset_each_boot(self):
+        """0.098：前一個 case corr 3、這次重新上電後 1 → 以前寫「1」沒 ⚠（漏標），現在「1 ⚠」"""
+        head = ["序號", "NVMe 判定", "NVMe 觸發"] + list(NV.HEALTH_COLS)
+        rows = [["1", "OK", "", "3", "0", "0", "0", "0", "0", "0", "0"],
+                ["2", "OK", "", "1", "0", "0", "0", "0", "0", "0", "0"],
+                ["3", "OK", "", "0", "0", "0", "0", "0", "0", "0", "0"]]
+        _t, _h, out, _o = R.health_table(head, rows)
+        self.assertEqual([r[3] for r in out], ["3 ⚠", "1 ⚠", "0"])
+        ar = NV.AutoRescan({"on": True, "sim": True}, run_dir_fn=lambda: None, log=lambda *_: None)
+        sm = {"crit_warn": 0, "media_err": 0, "err_log": 0}
+        ar.compare_health({"result": NV.OK, "health": {"aer": {"corr": 3, "nonfatal": 0, "fatal": 0}, "smart": sm}})
+        r = ar.compare_health({"result": NV.OK, "health": {"aer": {"corr": 1, "nonfatal": 0, "fatal": 0}, "smart": sm}})
+        self.assertTrue(r["health_txt"].startswith("⚠"))
+        r = ar.compare_health({"result": NV.OK, "health": {"aer": {"corr": 0, "nonfatal": 0, "fatal": 0}, "smart": sm}})
+        self.assertTrue(r["health_txt"].startswith("✔"))
 
 
 if __name__ == "__main__":
