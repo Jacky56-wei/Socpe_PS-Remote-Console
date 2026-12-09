@@ -66,3 +66,28 @@ class Tid13GuiTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+@unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
+class HangPopupGuiTest(Tid13GuiTest):
+    """0.092：主機沒連回 → 提示視窗真的顯示；連回自動關"""
+    def test_button_cases_hint(self):
+        pass
+
+    def test_tid4_button(self):
+        pass
+
+    def test_popup_show_close(self):
+        a = self.app
+        a._hang_popup({"seq": 13, "why": "第 13 次開主機 180 s 沒連回"})
+        a.update()
+        w = a._hang_win
+        self.assertTrue(w.winfo_ismapped())
+        self.assertGreater(w.winfo_height(), 100)
+        txt = " ".join(str(c.cget("text")) for c in w.winfo_children() if "text" in c.keys())
+        self.assertIn("長按測試主機電源鍵 5 秒", txt)
+        self.assertIn("暫停", a.v_status.get() + txt)
+        self.assertTrue(a._host_alive_fn()())                   # 示範模式一直連著
+        a._hang_close()
+        a.update()
+        self.assertIsNone(a._hang_win)
