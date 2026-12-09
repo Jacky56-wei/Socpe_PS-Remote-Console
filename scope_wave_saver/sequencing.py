@@ -66,7 +66,7 @@ def movavg_valid(yp, n):
 
 def first_cross(t, y, thr, rising=True):
     """第一次穿越 thr 的時間（線性內插；rising = 由下往上，否則由上往下）
-    一開始就在終點那側 → (None, "一開始就高 / 低於門檻")；沒穿越 → (None, "未到門檻")"""
+    一開始就在終點那側 → (None, "一開始就高 / 低於門檻")；沒穿越 → (None, "實測最高／最低 … V（門檻 … V）")"""
     t = np.asarray(t, float)
     ys = _smooth(np.asarray(y, float))
     if len(ys) < 2:
@@ -75,8 +75,9 @@ def first_cross(t, y, thr, rising=True):
     if side[: max(3, len(ys) // 200)].all():
         return None, "一開始就" + ("高" if rising else "低") + "於門檻"
     idx = np.where(~side[:-1] & side[1:])[0]
-    if not len(idx):
-        return None, "未到門檻"
+    if not len(idx):                     # 12-09 使用者：「HTML 未到都改為實測數值」→ 寫實測最高／最低與門檻
+        return None, (f"實測最高 {float(np.max(ys)):.4g} V（門檻 {thr:.4g} V）" if rising
+                      else f"實測最低 {float(np.min(ys)):.4g} V（門檻 {thr:.4g} V）")
     i = int(idx[0])
     y0, y1 = ys[i], ys[i + 1]
     return (float(t[i] + (thr - y0) * (t[i + 1] - t[i]) / (y1 - y0)) if y1 != y0 else float(t[i])), ""

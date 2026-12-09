@@ -56,3 +56,38 @@ class Template(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class SeqOrderTables(unittest.TestCase):
+    """12-09「Test ID 4 可自動量測 VIN－Each rail time slot；rise time；fall time，然後按前後排在 report 內」"""
+    HEAD = ["rail", "示波器", "CH", "類型", "電壓 平均 V", "電壓 最小 V", "電壓 最大 V", "電壓 次數"] + [
+        f"{k} {s}" for k in ("Rise time", "Fall time", "Δt 上電", "Δt 下電") for s in ("平均 ms", "最小 ms", "最大 ms", "次數")]
+
+    def _row(self, name, ch, kind, v, rise, fall, up, dn):
+        def q(x):
+            return ["參考", "", "", ""] if x == "參考" else (["", "", "", 0] if x is None else [f"{x:.4f}", f"{x - 0.1:.4f}", f"{x + 0.1:.4f}", 3])
+        return [name, "8208HD", ch, kind, f"{v:.4f}", "", "", 3] + q(rise) + q(fall) + q(up) + q(dn)
+
+    def test_sorted_by_measured_order(self):
+        rows = [self._row("CORE", "C1", "電源", 0.75, 0.5, 2.0, 3.2, 40.0),
+                self._row("VIN", "C1", "電源", 3.3, 0.04, 0.05, "參考", "參考"),
+                self._row("RSTn", "C8", "邏輯", 1.8, 0.1, 0.1, 9.5, 1.0),
+                self._row("GPIO", "C3", "電源", 1.8, 0.4, 1.5, 1.1, None),
+                self._row("IBUS (A)", "C4", "電流", 1.0, 0.2, 0.2, None, None)]
+        out = R.seq_order_tables(self.HEAD, rows)
+        self.assertEqual(len(out), 2)
+        on, off = out
+        self.assertIn("Power On 順序", on[0])
+        self.assertEqual([r[1] for r in on[2]], ["VIN", "GPIO", "CORE", "RSTn"])          # 依 Δt 上電先後
+        self.assertEqual([r[0] for r in on[2]], ["1", "2", "3", "4"])
+        self.assertEqual(on[2][0][3], "0（參考）")
+        self.assertTrue(on[2][1][3].startswith("1.1000（"))
+        self.assertTrue(on[2][2][4].startswith("0.5000"))                                 # Rise time
+        self.assertEqual([r[1] for r in off[2]], ["VIN", "RSTn", "CORE", "GPIO"])         # 下電先後；GPIO 沒量到排最後
+        self.assertEqual(off[2][-1][0], "—")
+        self.assertEqual(off[2][-1][3], "—（沒量到）")
+        self.assertIn("Fall time ms", off[1])
+        self.assertNotIn("IBUS (A)", [r[1] for r in on[2]])                               # 電流不排
+
+    def test_no_data_no_table(self):
+        self.assertEqual(R.seq_order_tables(self.HEAD, [self._row("VIN", "C1", "電源", 3.3, None, None, "參考", "參考")]), [])

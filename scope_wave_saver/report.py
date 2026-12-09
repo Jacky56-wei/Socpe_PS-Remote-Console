@@ -535,6 +535,60 @@ def _tid10_tables(caps, info, t_rows, run_dir="", log=None):
             PP.set_current(old)
 
 
+def seq_order_tables(r_head, r_rows):
+    """12-09 使用者：「Test ID 4 可自動量測 VIN－Each rail time slot；each rail rise time；fall time 嗎？然後按前後排在 report 內」
+    → rail_時序整理.csv（railstat）→ 兩張表，依實測先後排：
+      · Power On 順序：Δt 上電（參考 rail＝VIN → 該 rail 到 90 %／邏輯門檻）由小到大＋ Rise time（10→90 %）＋穩態電壓
+      · Power Off 順序：Δt 下電（參考 rail 開始掉 → 該 rail 掉到門檻）由小到大＋ Fall time（90→10 %）
+    每格「平均（最小～最大）」ms；參考 rail 排第一（0）；沒量到的排最後寫「—（沒量到）」；電流 rail（IBUS）不排"""
+    rh = {h: i for i, h in enumerate(r_head)}
+
+    def g(r, k):
+        i = rh.get(k)
+        return r[i] if i is not None and i < len(r) else ""
+
+    def num(x):
+        try:
+            return float(x)
+        except (TypeError, ValueError):
+            return None
+
+    def cell(r, key):
+        m = g(r, f"{key} 平均 ms")
+        if m in ("", "參考"):
+            return m
+        lo, hi = g(r, f"{key} 最小 ms"), g(r, f"{key} 最大 ms")
+        return f"{m}（{lo}～{hi}）" if lo and hi and lo != hi else m
+
+    def volt(r):
+        m, lo, hi = g(r, "電壓 平均 V"), g(r, "電壓 最小 V"), g(r, "電壓 最大 V")
+        return f"{m}（{lo}～{hi}）" if m and lo and hi and lo != hi else m
+
+    rails = [r for r in r_rows if g(r, "類型") != "電流" and "(A)" not in str(r[0])]
+    out = []
+    for key, tm, title in (("Δt 上電", "Rise time", "Power On 順序（VIN → 各 rail time slot，依實測先後；Rise = 10 → 90 %）"),
+                           ("Δt 下電", "Fall time", "Power Off 順序（VIN → 各 rail time slot，依實測先後；Fall = 90 → 10 %）")):
+        def k_(r, key=key):
+            m = g(r, f"{key} 平均 ms")
+            if m == "參考":
+                return (0, 0.0)
+            v = num(m)
+            return (1, v) if v is not None else (2, 0.0)
+        have = [r for r in rails if k_(r)[0] < 2]
+        if len([r for r in have if k_(r)[0] == 1]) < 1:
+            continue
+        rows, k = [], 0
+        for r in sorted(rails, key=k_):
+            o = k_(r)
+            if o[0] < 2:
+                k += 1
+            dt = cell(r, key)
+            rows.append([str(k) if o[0] < 2 else "—", r[0], f"{g(r, '示波器')} {g(r, 'CH')}".strip(),
+                         "0（參考）" if dt == "參考" else (dt or "—（沒量到）"), cell(r, tm) or "—", volt(r) or "—"])
+        out.append((title, ["順序", "rail", "示波器 CH", f"{key} ms（平均（最小～最大））", f"{tm} ms", "電壓 V"], rows, {}))
+    return out
+
+
 def _power_seq(run_dir, caps, s_rows, col, info, img_src):
     """2026-12-04 使用者貼人工報告（Power Sequence：左邊 CH／rail 名＋t1 清單，右邊每個 t1 一張 Power On、一張 Power Off）
     →「改為上下圖合在一起」→「這個 UI 內 Test ID report 都改這樣子，因為訊號都量一樣，但 test case 要變動」：
@@ -741,6 +795,11 @@ def build(run_dir, out=None, log=None):
     elif t_rows:
         tables.append(("Test ID 結果（TestID_結果.csv）", t_head, t_rows,
                        {"verdict_col": t_head.index("PC recognition") if "PC recognition" in t_head else None, "wrap": {7}}))
+    try:
+        tables += seq_order_tables(r_head, r_rows) if str(info.get("test_id") or "") == "4" else []
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log(f"⚠ Test ID 4 上／下電順序表失敗：{type(e).__name__}: {e}")
     if r_rows:                                       # CSV 有 20 欄 → 報告收成「平均（最小–最大）」一格，不用橫捲
         rh = {h: i for i, h in enumerate(r_head)}
 

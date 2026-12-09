@@ -9,6 +9,16 @@
 
 ## 更新紀錄
 
+## 0.093 ④「M.2 DUT 上電時機」可選主機開機瞬間上電；Test ID 4 上／下電順序表；報告「未到」改寫實測數值（2026-12-09）
+
+- 使用者問「主機 off 後 PS 多久輸出下一個 test case 電壓」（原本：PS_ON 放開約 6 s DUT 就上電，主機斷電約 22 s、DUT 有電約 16 s）→ 懷疑 DUT 有電時 sideband（PERST#／CLKREQ#／SMBus pull-up）倒灌已斷電的主機、主機板上電時序亂掉卡 Q-code 00 → 使用者：「這可以試」。
+- ④ 多一個下拉「M.2 DUT 上電時機」：
+  - **主機關著時上電**（預設，原本）：主機還關著就 ARB 上這個 case 的電壓、擷取存檔，再開主機認碟。
+  - **主機開機瞬間上電**：主機關著時 DUT 只放電到 0 V、示波器 arm 好（DUT 不上電）→ PS_ON 一拉低（`hostpower.cycle(on_boot=…)`）馬上 ARB 上電＋擷取；主機到 BIOS PCIe link training 還要好幾秒，DUT 趕得上被認到。這種模式不重跑 ARB（主機已在開機）。報告備註「PS_ON 拉低開機瞬間 DUT 在這個 case 的 VIN 上電 → 主機開機後認到」。
+- 使用者：「HTML 未到都改為實測數值」：Rail 時序沒穿越門檻的說明「未到門檻」→「實測最高／最低 x V（門檻 y V）」（`sequencing.first_cross`）；IO 結果摘要的「未到：…」在 All in Test 0.318 改（ScopeWaveSaver 共用）。
+- 使用者：「Test ID 4 可自動量測 VIN－Each rail time slot；each rail rise time；fall time 嗎？然後按前後排在 report 內」→ Test ID 4 報告多兩張表（`report.seq_order_tables`，資料 = Rail 時序整理）：**Power On 順序**（依 Δt 上電由小到大：VIN → 各 rail time slot、Rise time 10→90 %、穩態電壓）、**Power Off 順序**（依 Δt 下電：time slot、Fall time 90→10 %）；每格「平均（最小～最大）」ms，VIN（參考）排第一、沒量到的排最後，IBUS 不排。
+- 測試：`tests/test_dut_on_boot.py`（6）、`tests/test_tid4_powerseq.py`（6）、`tests/gui_smoke_tid4_13.py` 下拉真的顯示（ismapped、寬度）；全部 `tests/test_*.py` 343 passed。
+
 ## 0.092 測試主機開機沒連回 → 暫停等人按電源鍵，連回自動繼續（2026-12-09 實機）
 
 - 12-09 13:37 實機（Test ID 10 第 2 輪）：92.5 % 開主機 180 s 沒連回，95 % PS_ON 再重開一樣卡住 → 之後每個 case 都白跑 FAIL。主機板卡住時 5VSB 一直在，PS_ON 救不回來（早上 Q-code 00 也是長按電源鍵才好）。

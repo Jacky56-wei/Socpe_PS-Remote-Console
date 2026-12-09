@@ -75,7 +75,7 @@ def open_relay(S):
 def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, boot_s=BOOT_S, settle_s=SETTLE_S,
           poll_s=POLL_S, sleep=time.sleep, now=time.monotonic, during_off=None, note=None,
           retry_after_s=RETRY_AFTER_S, retries=RETRIES, retry_off=None, shutdown=None,
-          shutdown_s=SHUTDOWN_S, shutdown_settle_s=SHUTDOWN_SETTLE_S):
+          shutdown_s=SHUTDOWN_S, shutdown_settle_s=SHUTDOWN_SETTLE_S, on_boot=None):
     """用繼電器重開測試主機一次。state() → "ok"／"lost"／"off"（u2core.pclink.linux_state）。
     during_off()：主機斷電期間要做的事（12-04：DUT VIN 也斷電再上電，SSD 才會真的 POR）；做完才拉低開機。
     note()：自動連線現在的狀況（pclink.autolink_note）；12-08 實機主機開機後 4 分鐘都沒連回、重開程式馬上連上 →
@@ -127,6 +127,11 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
         gone = state() != "ok"
         relay.host(True)
         t_on = now()
+        if on_boot is not None:                      # 12-09：PS_ON 一拉低馬上做（「主機開機瞬間 DUT 上電」）
+            try:
+                on_boot()
+            except Exception as e:  # noqa: BLE001
+                log(f"⚠ 開機瞬間的動作失敗：{type(e).__name__}: {e}")
         log(f"⏻ PS_ON# 拉低（開機），斷電 {t_on - t0:.0f} s → 等測試主機斷線再連回（最多 {boot_s:g} s）")
         # 12-04 實機：PS_ON 放開 40 s 內 pclink 還是 "ok"（斷線偵測要 1 分多鐘）→ 開機後一定要先看到「斷線」，
         # 再看到「連上」才算回來；不然會把舊連線當成已經開機完成。
