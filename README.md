@@ -9,6 +9,13 @@
 
 ## 更新紀錄
 
+## 0.089 測試環境照片帶進 HTML 報告；匯出 HTML 可選資料夾重產（2026-12-09 使用者：「請把環境照片改進去」「照片加入html」）
+
+- 待測物列（測試人員後面）加「加入實測環境圖…」「全部清除」「已選 N 張」：All in Test 共用元件 `u2core.envphoto.controls`（0.317），跟 All in Test 主視窗同一組。照片 base64 內嵌進報告「測試環境照片」段落（`write_summary` 本來就有這段，之前沒地方加照片 → 顯示占位框）。
+- 「📄 匯出 HTML」一開程式就能按：先選整輪資料夾（預設最近一次擷取；要有 `run_info.json`），搬到別處的舊資料夾也能重產（例 `PJ2_EVT_test_2026\960GB\TestID10_…`）。
+- 照片只在這次程式執行期間保留（同 All in Test）。要 PC 上 All in Test 也拉到 0.317，按鈕才會出現。
+- 測試：`tests/gui_smoke_envphoto.py`（按鈕真的顯示、位置在測試人員後面、選資料夾、報告內嵌照片）；`tests/gui_smoke_simple.py` 11 passed。
+
 ## 0.087 USB 繼電器中途掉線 → 自動重新連上再切換（2026-12-09 實機）
 
 - 12-09 09:04 實機 log（Test ID 10 Case 1 85 %）：擷取完要拉低 PS_ON# 開主機 →「✗ 測試主機重開失敗：RelayError: 寫入繼電器失敗」；09:04:25 第 2 次要放開 PS_ON 時 Windows 已找不到 USBRelay（16C0:05DF），09:04:58 又出現。
