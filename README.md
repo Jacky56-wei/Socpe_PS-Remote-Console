@@ -9,6 +9,15 @@
 
 ## 更新紀錄
 
+## 0.099 主／輔波形檔名帶 Test ID、Test case、Loop（2026-12-10）
+
+- 使用者：「主輔機每個 case 波形檔名可以有 test id、test case、loop 檔名嗎？」→「我說的是波形圖片檔名」→ 每次擷取的**波形圖片**（畫面_上下、兩台實圖、波形、波形_合併、ARB 波形、VIN ramp 放大、下電 fall time、設計對照）和波形資料（.trc／CSV／NPZ），檔名在序號後面加 `TID<n>_Case<nn>_Loop<n>_`：
+  - `0001_TID10_Case01_Loop1_畫面_上下.png`、`0001_TID10_Case01_Loop1_波形_合併.png`、`0001_TID10_Case01_Loop1_主_WR8208HD_C1_CORE.trc`
+  - 自訂 ARB（不是 Test ID）→ 不帶 TID：`0001_Case01_Loop1_…`；只擷取（沒有 ARB case）→ 照舊 `0001_…`。
+  - Loop = 第幾輪（單輪也寫 Loop1）。
+- 序號照舊放最前面（排序不變）；`P量測.csv`、`info.json` 檔名不變。
+- 報告找圖片、讀 .trc／CSV 新舊檔名都認得（舊資料重產 HTML 照常）。測試：`tests/test_wave_filename_tag.py`、`test_testid_arb` 檢查新檔名。
+
 ## 0.098 HTML 報告 AER 欄改「本次值，不是 0 就 ⚠」（2026-12-09）
 
 - 使用者問「HTML ARB warn 值如何欄位呈現／AER 值」→ 發現 AER 計數每次 DUT 上電／主機開機重新列舉就歸零，但報告還拿這次跟前一次比：前一個 case 3、這次 1 只寫「1」沒 ⚠（新錯誤漏標）→ 使用者：「好修改」。

@@ -207,7 +207,6 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
             if seq is not None else None
         if not folder:
             continue
-        pre = f"{int(seq):04d}_"
         row = next((r for r in s_rows if col(r, "序號") == str(seq)), [])
         ch = ((js.get("arb") or {}).get("channels") or [{}])[0]
         nv = js.get("nvme") or {}
@@ -229,16 +228,16 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
                                                  nv.get("link") or "", nv.get("detail") or "") if x)),
                ("備註", js.get("gap_before", "")), ("資料夾", os.path.basename(folder))] + \
             ([("判定", "只記錄（Ramp down 下電，不判）")] if rec_only else [])
-        img = os.path.join(folder, f"{pre}畫面_上下.png")
-        extra = [(cap_, os.path.join(folder, f"{pre}{fn}")) for cap_, fn in (("ARB 波形（這個 case）", "ARB波形.png"),
+        img = _seq_png(folder, seq, "畫面_上下.png")
+        extra = [(cap_, _seq_png(folder, seq, fn)) for cap_, fn in (("ARB 波形（這個 case）", "ARB波形.png"),
                                                                            ("VIN ramp 放大（slew）／VBUS 放電（PC 繪圖）",
                                                                             "VIN_ramp放大.png"),
                                                                            ("Ramp down VIN／VBUS fall time 90→10 %（PC 繪圖）",
                                                                             "下電_fall_time.png"),
                                                                            ("各通道波形（PC 繪圖）", "波形.png"))
-                 if os.path.isfile(os.path.join(folder, f"{pre}{fn}"))]
+                 if _seq_png(folder, seq, fn)]
         # 12-08 使用者：「HTML 不要點 csv … 那些檔案，因為只會提供 html 出去，點了會沒檔案」→ 不放原始波形連結（圖都內嵌在 HTML）
-        out.append({"title": title, "verdict": v, "kvs": kvs, "image": img if os.path.isfile(img) else None,
+        out.append({"title": title, "verdict": v, "kvs": kvs, "image": img,
                     "caption": f"兩台實圖（輔 6104B 上／主 8208HD 下）· #{seq}", "extra_images": extra, "links": []})
     return out
 
@@ -423,6 +422,20 @@ def _wave_grid(groups, e, img_src, sfx=""):
 IO_MAX_PTS = 5000     # IO 統一表「到正常輸出」用的取樣點數上限（每根波形分段平均成這麼多點）
 
 
+def _seq_png(folder, seq, fn):
+    """0.099：每次擷取的圖片檔 → 路徑（新檔名 0001_TID10_Case01_Loop1_<fn>，舊檔名 0001_<fn> 也找得到）；沒有 → None"""
+    if not folder:
+        return None
+    pat = re.compile(rf"^{int(seq):04d}_(?:(?:TID\d+_)?Case[^_]+_Loop\d+_)?{re.escape(fn)}$")
+    try:
+        for x in sorted(os.listdir(folder)):
+            if pat.match(x) and os.path.isfile(os.path.join(folder, x)):
+                return os.path.join(folder, x)
+    except OSError:
+        pass
+    return None
+
+
 def _case_waves(run_dir, seq):
     """這一次擷取各通道的波形 → [(角色 主／輔, CH, 名稱, y)]（讀 .trc；沒有 → 讀 .csv）"""
     import numpy as np
@@ -431,7 +444,8 @@ def _case_waves(run_dir, seq):
     out = []
     if not folder:
         return out
-    pat = re.compile(rf"^{int(seq):04d}_(主|輔)_[^_]+_C(\d+)_(.+)\.(trc|csv)$")
+    # 0.099：序號後面可能多 TID10_Case01_Loop1_（舊資料沒有也讀得到）
+    pat = re.compile(rf"^{int(seq):04d}_(?:(?:TID\d+_)?Case[^_]+_Loop\d+_)?(主|輔)_[^_]+_C(\d+)_(.+)\.(trc|csv)$")
     seen = set()
     for fn in sorted(os.listdir(folder), key=lambda x: (not x.endswith(".trc"), x)):
         m = pat.match(fn)
@@ -665,8 +679,8 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
         folder = next((d for d in glob.glob(os.path.join(run_dir, f"{int(seq):04d}_*")) if os.path.isdir(d)), None)
         img = ""                                   # 12-04「波形就要以 master＋slave 一起」→ 合併圖優先，沒有才用兩台實圖
         for fn in ("波形_合併.png", "畫面_上下.png"):
-            cand = os.path.join(folder, f"{int(seq):04d}_{fn}") if folder else ""
-            if cand and os.path.isfile(cand):
+            cand = _seq_png(folder, seq, fn)
+            if cand:
                 img = cand
                 break
         row = next((r for r in s_rows if col(r, "序號") == str(seq)), [])
@@ -681,10 +695,8 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
                       "vbus_dis": (js.get("slew") or {}).get("vbus_dis_ms"), "vbus_end": (js.get("slew") or {}).get("vbus_end_v"),
                       "vbus_stuck": (js.get("slew") or {}).get("vbus_stuck"),
                       "vin_fall": (js.get("slew") or {}).get("vin_fall_ms"), "vbus_fall": (js.get("slew") or {}).get("vbus_fall_ms"),
-                      "fall": next((p_ for p_ in ([os.path.join(folder, f"{int(seq):04d}_下電_fall_time.png")] if folder else [])
-                                    if os.path.isfile(p_)), None),
-                      "zoom": next((p_ for p_ in ([os.path.join(folder, f"{int(seq):04d}_VIN_ramp放大.png")] if folder else [])
-                                    if os.path.isfile(p_)), None),
+                      "fall": _seq_png(folder, seq, "下電_fall_time.png"),
+                      "zoom": _seq_png(folder, seq, "VIN_ramp放大.png"),
                       "img": img if img and os.path.isfile(img) else None, "how": col(row, "觸發方式"),
                       "nv": nv.get("result", ""), "link": nv.get("link", "")})
     if not items or not any(it["img"] for it in items):

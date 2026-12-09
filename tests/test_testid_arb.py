@@ -168,6 +168,14 @@ class ForcedCaptureTest(unittest.TestCase):
         self.assertEqual([r["觸發方式"] for r in summ], ["未觸發 → 強制擷取"] * 2)
         # 波形有存（強制擷取）
         self.assertEqual(len(glob.glob(os.path.join(cap.run_dir, "000*_*", "*_輔_6104B_C1_VIN.csv"))), 2)
+        # 0.099：波形檔／實圖檔名帶 TID／Case／Loop
+        names = sorted(os.path.basename(x) for x in glob.glob(os.path.join(cap.run_dir, "000*_*", "*")))
+        self.assertIn("0001_TID10_Case01_Loop1_輔_6104B_C1_VIN.csv", names)
+        self.assertIn("0002_TID10_Case02_Loop1_輔_6104B_C1_VIN.csv", names)
+        self.assertTrue(any(n.startswith("0001_TID10_Case01_Loop1_主_") and n.endswith("_實圖.png") for n in names), names)
+        self.assertIn("0001_TID10_Case01_Loop1_畫面_上下.png", names)               # 波形圖片也帶
+        self.assertIn("0002_TID10_Case02_Loop1_波形_合併.png", names)
+        self.assertIn("0001_info.json", names)                                            # csv／json 照舊
         self.assertTrue(any("Auto scale" in x for x in logs), logs[-5:])
         # Auto scale 調完讀回 V/div → emit("vdiv") 帶回 GUI ③ 通道表
         # 12-07「label 錯位」起：只放大削頂的通道、0 V 位置不動（輔 VIN 12 V 在 1 V/div 削頂）
