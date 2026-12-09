@@ -215,3 +215,30 @@ class RebootHowGuiTest(Tid13GuiTest):
         logs = []
         a._host_reboot_fn()(logs.append, None)
         self.assertIn("PS_ON", logs[0])
+
+
+@unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
+class RightPaneSimpleTest(Tid13GuiTest):
+    """0.097（12-09「可以把右側視窗再簡化」）：Rail 時序表只顯示平均、不用橫捲；更新／即時更新只在實機畫面顯示"""
+    def test_button_cases_hint(self):
+        pass
+
+    def test_tid4_button(self):
+        pass
+
+    def test_right_pane(self):
+        from scope_wave_saver import gui as G
+        a = self.app
+        a.geometry("1920x1080+0+0")
+        a.update()
+        tv = a.tv_rail
+        self.assertEqual(tuple(tv["displaycolumns"]), G.RAIL_SHOW)
+        self.assertTrue(self._shown(tv))
+        self.assertLessEqual(sum(tv.column(c, "width") for c in G.RAIL_SHOW), tv.winfo_width() + 2, "Rail 表要橫捲")
+        self.assertFalse(a.shot_opts.winfo_ismapped())            # 波形畫面：不顯示更新／即時更新
+        a._pick_view("實機")
+        a.update()
+        self.assertTrue(self._shown(a.shot_opts))
+        a._pick_view("波形")
+        a.update()
+        self.assertFalse(a.shot_opts.winfo_ismapped())

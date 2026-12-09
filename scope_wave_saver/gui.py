@@ -54,6 +54,10 @@ def settings_path():
 # 自動儲存的欄位（密碼不存）
 GATE_FAIL = ("記 FAIL、繼續下一個", "停止（留現場）")     # 認碟關卡逾時（12-04 使用者：ramp 超出一定值就會認不到 NVMe）
 DUT_ON = ("主機關著時上電", "主機開機瞬間上電")     # 12-09：M.2 每個 case DUT 什麼時候上這個 case 的電壓
+# 12-09 右欄 Rail 時序表只顯示平均（railstat.COLS 照填）
+RAIL_SHOW = ("rail", "示波器", "電壓 平均", "Rise 平均", "Fall 平均", "Δt 上電 平均", "Δt 下電 平均", "次數 上／下")
+RAIL_HEAD = {"電壓 平均": "V", "Rise 平均": "Rise", "Fall 平均": "Fall", "Δt 上電 平均": "Δt 上電", "Δt 下電 平均": "Δt 下電",
+             "次數 上／下": "次數"}
 REBOOT_HOW = ("OS 關機 → PWR_SW 開機（保險）", "PS_ON 斷電重開")   # 12-09：每個 case 怎麼重開測試主機
 # 12-09 使用者：「採用 1 方式」→ 預設改「主機開機瞬間上電」；設定鍵改 nvme_dut_on_v2（舊鍵存的是之前的預設，不沿用）
 SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
@@ -2949,7 +2953,7 @@ class WaveSaverUI(tk.Tk):
         stack = SashStack(body.right, store=self.ui_store, group="right", defaults={"shots": 3.0, "railt": 1.6, "nvme": 1.0})
         stack.pack(fill="both", expand=True, padx=(6, 0))
         self.right_stack = stack
-        rf = self._right_card("shots", "波形／實機畫面／PJ2 設計對照", default_open=True, weight=3.4)
+        rf = self._right_card("shots", "波形", default_open=True, weight=3.4)   # 12-09「右側視窗再簡化」：標題縮短
         tb = ttk.Frame(rf)
         tb.pack(fill="x")
         # 2026-12-02 使用者：「這個 UI 要把整個 waveform 放至整個頁面，正確觀察區域（auto scale）」
@@ -2961,14 +2965,17 @@ class WaveSaverUI(tk.Tk):
                           command=lambda key=key: self._pick_view(key))
             b.pack(side="left", padx=(0, 4))
             self.view_btns[key] = b
-        ttk.Label(tb, text="　更新").pack(side="left")
-        ttk.Combobox(tb, textvariable=self._sv("shot_every", "1 s"), values=["手動", "0.5 s", "1 s", "2 s", "5 s"],
+        # 12-09 使用者：「可以把右側視窗再簡化」→「更新／即時更新」只對 📷 實機畫面有用 → 只在實機畫面時顯示
+        self.shot_opts = ttk.Frame(tb)
+        ttk.Label(self.shot_opts, text="　更新").pack(side="left")
+        ttk.Combobox(self.shot_opts, textvariable=self._sv("shot_every", "1 s"), values=["手動", "0.5 s", "1 s", "2 s", "5 s"],
                      state="readonly", width=6).pack(side="left", padx=2)
-        cb_live = ttk.Checkbutton(tb, text="即時更新", variable=self._bv("live", True))
+        cb_live = ttk.Checkbutton(self.shot_opts, text="即時更新", variable=self._bv("live", True))
         cb_live.pack(side="left", padx=6)
         self.Tip(cb_live, "📷 實機畫面每隔「更新」秒讀一次兩台 SCREEN_DUMP；擷取中自動暫停")
         from .waveview import WaveView
         self.wave = WaveView(rf, fam=self.fam, tip=self.Tip)
+        self.wave.v_info.set("")                       # 12-09 簡化：畫布中間已經有「擷取後這裡顯示…」，上面不再重複
         # 2026-12-03 使用者：「把 PJ2 each Vol mean／rail-rail 時序／SS time 帶入 UI 說明（用圖片表示方便與實際對照）」
         self.design_box = tk.Frame(rf, bg="#FFFFFF")
         self.design_img = tk.Label(self.design_box, bg="#FFFFFF", anchor="n")
@@ -2995,7 +3002,7 @@ class WaveSaverUI(tk.Tk):
         self.stack_tk = None
         self.shot_area.bind("<Configure>", lambda _e: self.after_idle(self._fit_shots))
         self._pick_view("波形")
-        self._rail_card(self._right_card("railt", "Rail 時序整理（Rise／Fall time、Δt，平均）", default_open=True, weight=1.6))
+        self._rail_card(self._right_card("railt", "Rail 時序（平均）", default_open=True, weight=1.6))
         # 2026-12-02 使用者：「擷取結果 這個可以刪了，不用在 UI show」→ 不放卡片；文字照記（不 pack），報告／資料夾不變
         self.saved_txt = tk.Text(self, font=("Consolas", 9), height=6, relief="flat", wrap="none")
         self._head_text()
@@ -3013,13 +3020,17 @@ class WaveSaverUI(tk.Tk):
         cb = ttk.Combobox(tb, textvariable=self._sv("ref", "VIN"), values=refs, state="readonly", width=8)
         cb.pack(side="left", padx=4)
         self.Tip(cb, "Δt = 該 rail 上／下電時間（高門檻穿越；RSTn／BUSPG 用邏輯門檻）− 參考 rail。改了下一次開始擷取生效")
-        self.v_rail_note = tk.StringVar(self, value="電壓 V、時間 ms；每組「本次｜平均」；Rise／Fall = 10 % ↔ 90 %；擷取後更新")
+        self.v_rail_note = tk.StringVar(self, value="V、ms；擷取後更新")
         lb_rn = ttk.Label(tb, textvariable=self.v_rail_note, style="U.Muted.TLabel", justify="left")
         lb_rn.pack(side="left", padx=8)
         TF.autowrap(lb_rn, pad=16, siblings=True)           # 右欄窄（非 1920 寬）時換行，不切字
+        self.Tip(lb_rn, "電壓 V、時間 ms；Rise／Fall = 10 % ↔ 90 %；每格是這次連續擷取的平均。"
+                        "每次的值、最小／最大存 rail_時序整理.csv")
         tbox, tv = TF.scrolled(f, columns=RS.COLS, show="headings", height=8)
+        # 12-09 使用者：「可以把右側視窗再簡化」→ 畫面只顯示平均（本次值欄藏起來；資料照填，csv／報告不變），不用橫捲
+        tv.configure(displaycolumns=RAIL_SHOW)
         for c, h in zip(RS.COLS, RS.HEAD):
-            tv.heading(c, text=h)
+            tv.heading(c, text=RAIL_HEAD.get(c, h))
             tv.column(c, width=52, minwidth=40, anchor="w" if c in ("rail", "示波器") else "e", stretch=True)
         tv.tag_configure("SLV", background="#F3FAFD")
         tbox.pack(fill="both", expand=True, pady=(4, 0))
@@ -3031,8 +3042,7 @@ class WaveSaverUI(tk.Tk):
         for r in rows or []:
             tv.insert("", "end", values=list(r[:1]) + [r[1].replace(" ", "")] + list(r[2:]), tags=("SLV",) if r[1].startswith("輔") else ())
         if n_up is not None:
-            self.v_rail_note.set(f"電壓 V、時間 ms；上電 {n_up}、下電 {n_dn} 次；Δt 對 {self.cap.cfg.get('ref', 'VIN') if self.cap else 'VIN'}；"
-                                 "最小／最大 → rail_時序整理.csv")
+            self.v_rail_note.set(f"V、ms；平均 上電 {n_up}／下電 {n_dn} 次")
 
     def _head_text(self):
         sl = {"POS": "↑", "NEG": "↓", "EITHER": "↕"}.get(self.v["trig_slope"].get(), "")
@@ -3043,6 +3053,10 @@ class WaveSaverUI(tk.Tk):
         """右上：〰 波形（PC 畫、整頁自動縮放）／📷 實機畫面（兩台 SCREEN_DUMP）／📐 PJ2 設計對照（圖）"""
         self.v_view.set(key)
         boxes = {"波形": self.wave, "實機": self.shot_box, "設計": self.design_box}
+        if key == "實機":
+            self.shot_opts.pack(side="left")
+        else:
+            self.shot_opts.pack_forget()
         for k, b in boxes.items():
             if k != key:
                 b.pack_forget()
@@ -3470,7 +3484,7 @@ class WaveSaverUI(tk.Tk):
             self._case_fill()
         self._head_text()
         self._rail_fill([])
-        self.v_rail_note.set("電壓 V、時間 ms；擷取中…")
+        self.v_rail_note.set("擷取中…")
         self.cap.start()
         self._prog_tick()                 # 要在 cap.start() 之後：之前 running 還是 False，計時器一開始就停掉（12-04 實機）
 
