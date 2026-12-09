@@ -107,3 +107,13 @@ class GracefulOffTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class NoGracefulInGuiTest(unittest.TestCase):
+    """12-09 實機：先 OS 正常關機 → 主機板停在 S5，PS_ON# 拉起 PSU 也不開機（120 s 沒連回）→ GUI 不再傳 shutdown"""
+
+    def test_gui_reboot_does_not_pass_shutdown(self):
+        import inspect
+        from scope_wave_saver import gui as G
+        src = inspect.getsource(G)
+        self.assertNotIn("shutdown=lambda: HP.os_shutdown(L)", src)
