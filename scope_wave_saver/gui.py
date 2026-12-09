@@ -479,6 +479,14 @@ class WaveSaverUI(tk.Tk):
         warn.pack(fill="x")
         for m, _s, _r in items:
             self.bg_warn[m] = tk.Label(warn, text="", fg=FAIL_C[0], bg=FAIL_C[1], font=(self.fam, 9), padx=5)
+        # 12-09 使用者：「再多一個測試環境照片輸入」→「放在儀器連線區」：All in Test 儀器連線中心同一個面板
+        # （u2core.envphoto.panel：縮圖＋說明＋移除），跟待測物列那組共用同一份照片清單
+        try:
+            from u2core import envphoto as _EP
+            self.envphoto_panel = _EP.panel(body.conn)
+            self.envphoto_panel.pack(fill="x", pady=(6, 0))
+        except Exception:  # noqa: BLE001  （沒有 u2core.envphoto）
+            self.envphoto_panel = None
 
     def _conn_dialog(self):
         if getattr(self, "_conn_win", None) is not None:
