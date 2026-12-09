@@ -1487,7 +1487,7 @@ class Capture:
             return "⏬ 重開前 DUT VIN 先斷電：" + "；".join(out) + " → 只開主機，確認主機本身能開機"
         return run
 
-    HANG_WAIT_S = 7200.0       # 主機卡住等人按電源鍵最多 2 小時
+    HANG_WAIT_S = 300.0        # 主機卡住等人按電源鍵最多 5 分（12-09 使用者：「最長等五分鐘，不然測試拉太長」；原 2 小時）
     HANG_POLL_S = 5.0
     HANG_SETTLE_S = 20.0       # 主機連回後再等驅動載入
 
@@ -1495,7 +1495,7 @@ class Capture:
         """12-09 實機（Test ID 10 第 2 輪 92.5 %）：PS_ON 開機 180 s 沒連回 → 下一個 case PS_ON 再重開一樣卡住
         （主機板卡 Q-code 00，5VSB 一直在，PS_ON 救不回來；早上也是要長按電源鍵才好）→ 後面每個 case 都白跑 FAIL。
         → 記完這個 case 的 FAIL 後暫停：UI 跳出「請長按測試主機電源鍵 5 秒、再按一下開機」，
-        每 5 s 看測試主機連線，連回（再等 20 s 驅動）就自動繼續下一個 case；最多等 2 小時，按 ■ 停止也會結束。→ 連回 True"""
+        每 5 s 看測試主機連線，連回（再等 20 s 驅動）就自動繼續下一個 case；最多等 5 分（PWR_SW 自動救 2 次都失敗才會到這裡），按 ■ 停止也會結束。→ 連回 True"""
         alive = (self.cfg.get("nvme") or {}).get("alive")
         if self.stop_evt.is_set():
             return False
@@ -1521,7 +1521,7 @@ class Capture:
                 return True
             self.stop_evt.wait(self.HANG_POLL_S)
         if not self.stop_evt.is_set():
-            self.log(f"■ 等 {self.HANG_WAIT_S / 3600:g} 小時測試主機還沒連回 → 停止擷取")
+            self.log(f"■ 等 {self.HANG_WAIT_S / 60:g} 分測試主機還沒連回 → 停止擷取（已存的波形、結果照樣保留）")
             self.stop_evt.set()
         self.emit("host_back", {"seq": seq, "stopped": True})
         return False
