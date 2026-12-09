@@ -52,7 +52,7 @@ a = Analysis(
              for f in glob.glob(os.path.join(TOOL, "w2agent", "**", "*"), recursive=True)
              if os.path.isfile(f) and "__pycache__" not in f and os.sep + "tests" + os.sep not in f],
     hiddenimports=hidden,
-    excludes=["PySide6", "PyQt5", "PyQt6", "scipy", "openpyxl", "pycosmicsdk"],   # 12-02：paramiko 要打包（自動認碟 SSH）
+    excludes=["PySide6", "PyQt5", "PyQt6", "scipy", "pycosmicsdk"],   # 12-02：paramiko 要打包（自動認碟 SSH）；0.100：openpyxl 也要（ARB Excel）
     noarchive=False,
 )
 pyz = PYZ(a.pure)

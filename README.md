@@ -9,6 +9,15 @@
 
 ## 更新紀錄
 
+## 0.100 ② ARB 匯入／匯出改成一個 Excel（每個 case 一張工作表）（2026-12-10）
+
+- 使用者：「6705 ARB 匯入匯出可以用 Excel 在同一份表格嗎？比較好整理」→ ② case 表按鈕改「⇩ 匯出…」「⇧ 匯入…」：
+  - **匯出（預設 Excel）**：一個檔 `TestID11_ARB.xlsx`。「總表」列出所有 case（Case、條件、Point、長度 s、是否已編輯）；每個 case 一張工作表 `Case01`、`Case02`…，內容 = 那個 case 的 N6705 ARB CSV（`%arbtype`、`VALUE,TIME,TRIGGER`、點表），一個值一格、數字存數字，可直接在 Excel 改。
+  - 存檔類型選 **CSV** → 照舊每個 case 一個 N6705 CSV（可直接給 N6705 前面板讀）。
+  - **匯入**：選 Excel → 依工作表名稱的 Case 編號套回（總表不讀），解析跟匯入 CSV 同一套（`arbmodule.parse_csv`）、一樣檢查 N6705 限制；CSV 匯入照舊。點表跟 Test ID 定義一樣的 case 不標「✎ 已編輯」（改回定義的會清掉覆寫），log 寫匯入幾個／相同幾個。
+- `openpyxl` 加進 requirements、exe 打包不再排除（`ScopeWaveSaver.spec`）。新模組 `scope_wave_saver/arbxlsx.py`；操作手冊 ② 同步。
+- 測試：`tests/test_arb_xlsx.py`（匯出→匯入點表一樣、改格子讀到新值）、`gui_smoke_simple` 匯出 Excel→改 Case01→匯入（按鈕有顯示、只標改過的 case）；`test_custom_arb`、`test_report_power_seq` 在有 tkinter 的環境通過。
+
 ## 0.099 主／輔波形檔名帶 Test ID、Test case、Loop（2026-12-10）
 
 - 使用者：「主輔機每個 case 波形檔名可以有 test id、test case、loop 檔名嗎？」→「我說的是波形圖片檔名」→ 每次擷取的**波形圖片**（畫面_上下、兩台實圖、波形、波形_合併、ARB 波形、VIN ramp 放大、下電 fall time、設計對照）和波形資料（.trc／CSV／NPZ），檔名在序號後面加 `TID<n>_Case<nn>_Loop<n>_`：
