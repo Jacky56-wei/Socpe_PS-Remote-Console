@@ -551,6 +551,7 @@ class WaveSaverUI(tk.Tk):
     ARB_CH_LABEL = {1: "CH1", 2: "CH2", 3: "CH3", 4: "CH4"}
     ARB_TPL_BTNS = (
         ("SV3", "Test ID 3", "Voltage ramp", "▲", "#1a7f37"),
+        ("SV4", "Test ID 4", "Power sequence", "⇅", "#1f6feb"),      # 12-09 使用者：「Power sequence 也加入」
         ("SV5", "Test ID 5", "Reset IC 階梯", "▤", "#8250df"),
         ("SV10", "Test ID 10", "Voltage margin", "≡", "#0969da"),
         ("SV11", "Test ID 11", "Instant ON/OFF", "⚡", "#0550ae"),
@@ -708,7 +709,7 @@ class WaveSaverUI(tk.Tk):
         self._style_ch_btns()
 
     # ---- Test ID 排程（2026-12-08 使用者：「可以多一個功能加入 test id 排程嗎」「UI 給我一個可以加入 test id 的功能，晚上可以放下去跑」）
-    SCHED_TIDS = ("SV3", "SV5", "SV10", "SV11", "SV12", "SV13")
+    SCHED_TIDS = ("SV3", "SV4", "SV5", "SV10", "SV11", "SV12", "SV13")
     # 12-08 使用者：「每個 test id 要有預估完成時間」→ 每次擷取估多久（還沒實測時用；跑起來後改用這次實測的平均）
     SCHED_CAP_HOST_S = 80.0     # 主機關著上電：OS 關機＋斷電＋DUT 放電＋ARB／擷取／存檔＋開機約 50 s＋認碟（12-08 實機 1:18～1:20）
     SCHED_CAP_S = 15.0          # 不重開主機：ARB／擷取／存檔＋rescan
@@ -750,7 +751,7 @@ class WaveSaverUI(tk.Tk):
             m = re.fullmatch(r"(?:SV|TID|Test\s*ID)?\s*(\d+)\s*(?:[×xX*]\s*(\d+)\s*(?:次)?)?", tok, re.I)
             key = f"SV{int(m.group(1))}" if m else None
             if key not in self.SCHED_TIDS:
-                raise ValueError(f"看不懂「{tok}」（Test ID 只能是 3／5／10／11／12／13，例 10×3）")
+                raise ValueError(f"看不懂「{tok}」（Test ID 只能是 3／4／5／10／11／12／13，例 10×3）")
             n = int(m.group(2)) if m.group(2) else 1
             if n <= 0:
                 raise ValueError(f"「{tok}」循環次數要 ≥ 1")

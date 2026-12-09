@@ -23,8 +23,22 @@ class TemplateTest(unittest.TestCase):
     def test_eight_items_same_as_all_in_test(self):
         from pwrdis.excel_io import SAMPLE_ROWS
         cs = T.tid_cases("SV13", P)
-        self.assertEqual([c["case"] for c in cs], list(range(1, 9)))
-        self.assertEqual([c["point"].split("（")[0] for c in cs], [r[1] for r in SAMPLE_ROWS])
+        self.assertEqual([c["case"] for c in cs], list(range(1, 10)))
+        self.assertEqual([c["point"].split("（")[0] for c in cs[:8]], [r[1] for r in SAMPLE_ROWS])
+
+    def test_item9_io_level(self):
+        """12-09「PWRDIS 增加一個 M.2 IO level VIH／VIL test case」：H = VIH min、L = VIL max"""
+        c9 = T.tid_cases("SV13", P)[8]
+        self.assertEqual(c9["case"], 9)
+        self.assertIn("IO level", c9["label"])
+        self.assertIn("VIH min 2.1 V", c9["point"])
+        steps = T.build("SV13", P, idx=8).steps
+        self.assertEqual(sorted({v for v, *_r in steps}), [0.3, 2.1])
+        p = dict(P, vih="1.8", vil="0.6", item="9")
+        self.assertEqual(sorted({v for v, *_r in T.build("SV13", p, idx=0).steps}), [0.6, 1.8])
+        with self.assertRaises(ValueError):
+            T.tid_cases("SV13", dict(P, vih="0.5", vil="0.6"))
+        self.assertEqual(max(v for v, *_r in T.build("SV13", P, idx=1).steps), 3.3)   # 其他 item 照 PWRDIS High
         self.assertIn("SV13", T.TESTIDS)
         self.assertEqual(T.TPL_NAME["SV13"], "Test ID 13 · PWRDIS")
 
@@ -53,7 +67,7 @@ class TemplateTest(unittest.TestCase):
         self.assertEqual([c["case"] for c in cs], [2, 8])
         self.assertEqual(max(v for v, *_r in T.build("SV13", p, idx=0).steps), 1.8)
         with self.assertRaises(ValueError):
-            T.tid_cases("SV13", dict(P, item="9"))
+            T.tid_cases("SV13", dict(P, item="10"))
 
 
 class FakePsu:
@@ -129,6 +143,25 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(res["result"], NV.DROP)
         self.assertEqual(cap._rec(res)[0], "FAIL")
         self.assertFalse(cap._pw_booted)
+
+    def test_io_level_reboot_at_vil_and_note(self):
+        seen = []
+
+        def reboot(log, stop_evt, during_off=None, **kw):
+            seen.append(during_off())
+            return True, "主機已連回"
+        cap, logs = _cap(reboot, item="9")
+        cap._pw_booted = True
+        cap._pw_begin(1)                                          # L:Start 但 L = VIL max → 一定重開、在 VIL 開機
+        self.assertIn("0.3 V", seen[0])
+        cap._pw["t_end"] = None
+        res = cap._nvme_collect(1)
+        self.assertIn("0.3 V", seen[1])                           # 結束重開也停在 VIL max
+        rec, note = cap._rec(res)
+        self.assertEqual(rec, "PASS")
+        self.assertIn("VIL max 0.3 V", note)
+        self.assertIn("VIH min 2.1 V", note)
+        self.assertFalse(cap._pw_booted)                          # 停在 VIL（不是 0 V）→ 下一個 case 重開
 
     def test_no_nvme_no_judge(self):
         cap, logs = _cap(lambda *a, **k: (True, ""))

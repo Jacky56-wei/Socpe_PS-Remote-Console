@@ -929,7 +929,7 @@ class Capture:
                 pass
 
     ARB_PHASE = {"RAMP": "ARB Ramp 上電後", "BROWNOUT": "Brownout 恢復後", "ONOFFON": "ON-OFF-ON 的 ON 之後",
-                 "SV3": "Test ID 3 ARB 結束後", "SV5": "Test ID 5 ARB 結束後", "SV10": "Test ID 10 準位停留後",
+                 "SV3": "Test ID 3 ARB 結束後", "SV4": "Test ID 4 上電後", "SV5": "Test ID 5 ARB 結束後", "SV10": "Test ID 10 準位停留後",
                  "SV11": "Test ID 11 再 ON 之後", "SV12": "Test ID 12 恢復後"}
 
     # ---------------------------------------------------------------- 沒觸發 → 強制擷取 ＋ Auto scale
@@ -1054,8 +1054,12 @@ class Capture:
             end = (f"；pattern 結束（PWRDIS {pw.get('end')}）主機開著 rescan：{ae.get('result')}，{ae.get('found', 0)} 顆"
                    if ae else "")
             io = "；I/O Run／Verify 本工具沒跑（略過）" if pw.get("io_skip") else ""
+            if pw.get("vil") is not None:
+                lvl = f"（IO level：H = VIH min {pw.get('vih'):g} V、L = VIL max {pw.get('vil'):g} V）"
+                end += lvl
             if r == NV.OK:
-                return "PASS", f"PWRDIS pattern 跑完 → PS_ON 重開測試主機（PWRDIS L）後認到{end}{io}"
+                return "PASS", (f"PWRDIS pattern 跑完 → PS_ON 重開測試主機（PWRDIS "
+                                + (f"VIL max {pw['vil']:g} V" if pw.get("vil") is not None else "L") + f"）後認到{end}{io}")
             if r == NV.ERR:
                 return "N/A", f"{r}：{nv.get('detail', '')}{end}{io}".strip("：")
             return "FAIL", f"{r}" + (f"：{nv['detail']}" if nv.get("detail") else "") + f"（PWRDIS pattern 跑完重開主機後）{end}{io}"
@@ -1123,14 +1127,17 @@ class Capture:
         return [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
 
     def _pw_level(self, level):
-        """PWRDIS 通道設 DC：'L' → 0 V、'H' → PWRDIS High；輸出 ON（PWRDIS 不浮接）→ 說明文字"""
+        """PWRDIS 通道設 DC：'L' → 0 V（item 9 IO level = VIL max）、'H' → PWRDIS High（item 9 = VIH min）；
+        輸出 ON（PWRDIS 不浮接）→ 說明文字"""
         from . import n6705 as N
         x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
         try:
             hv = float(str((x.get("p") or {}).get("hv") or 3.3).lower().replace("v", "").strip())
         except ValueError:
             hv = 3.3
-        v = hv if level == "H" else 0.0
+        pw = self._pw or {}
+        hv = pw.get("hv", hv)
+        v = hv if level == "H" else float(pw.get("lv") or 0.0)
         out = []
         for ch in self._pw_chans():
             try:
@@ -1147,8 +1154,9 @@ class Capture:
         idx, _cfg = self._arb_build(seq, x)
         c = T.tid_cases(T.PWRDIS, x.get("p") or {})[(idx or 0) % max(1, len(T.tid_cases(T.PWRDIS, x.get("p") or {})))]
         steps = c["make"](1).steps
-        return {"start": "H" if steps and steps[0][0] > 0 else "L", "end": c.get("end", "L"),
-                "label": c.get("label", ""), "io_skip": c.get("io_skip", 0)}
+        lv = float(c.get("lv") or 0.0)
+        return {"start": "H" if steps and steps[0][0] > lv + 1e-6 else "L", "end": c.get("end", "L"),
+                "label": c.get("label", ""), "io_skip": c.get("io_skip", 0), "hv": c.get("hv"), "lv": lv}
 
     def _pw_reboot(self, seq, level, why, prog=None):
         """PS_ON 重開測試主機：斷電期間 PWRDIS 設 level → 開機（最多 fail_s）→ (ok, msg)"""
@@ -1178,7 +1186,7 @@ class Capture:
         """case 開始：主機要在這個 case 的 Start 準位開機。L 開始且主機已在 PWRDIS L 開好（上一個 case 結束重開過）→ 不再重開"""
         pc = self._pw_case(seq)
         self._pw = {"seq": seq, "t_end": None, **pc}
-        if pc["start"] == "L" and self._pw_booted:
+        if pc["start"] == "L" and self._pw_booted and not pc["lv"]:     # IO level（L = VIL max）一定重開，在 VIL 開機
             self.log(f"第 {seq} 次 {pc['label']}：主機已在 PWRDIS L 開機、認過碟 → 直接跑 pattern")
             return
         ok, msg = self._pw_reboot(seq, pc["start"], f"{pc['label']} Start {pc['start']}", prog)
@@ -1236,7 +1244,9 @@ class Capture:
                          "boot": pw.get("boot"), "io_skip": pw.get("io_skip", 0),
                          "at_end": None if at_end is None else {"result": at_end.get("result"), "found": at_end.get("found", 0),
                                                                 "link": at_end.get("link", "")}}
-        self._pw_booted = ok and res.get("result") == NV.OK
+        self._pw_booted = ok and res.get("result") == NV.OK and not pw.get("lv")   # 停在 VIL max（不是 0 V）→ 下一個 case 重開
+        if pw.get("lv"):
+            res["pwrdis"]["vih"], res["pwrdis"]["vil"] = pw.get("hv"), pw.get("lv")
         return res
 
     def _no_hotplug(self):
@@ -1257,15 +1267,15 @@ class Capture:
         return bool(self._nohot)
 
     def _ramp_t1(self, seq):
-        """Test ID 3 這次 case 的 t1（秒）；不是 Ramp → None"""
+        """Test ID 3（12-09 起含 Test ID 4 Power sequence）這次 case 的 t1（秒）；不是 Ramp → None"""
         import re
         from . import arbtpl as T
         x = (self.cfg.get("arb") or {}).get("chans", [{}])[0]
-        if x.get("tpl") != "SV3":
+        if x.get("tpl") not in T.RAMP_TIDS:
             return None
         try:
             idx, _c = self._arb_build(seq, x)
-            lab = T.tid_cases("SV3", x["p"])[idx or 0]["label"]
+            lab = T.tid_cases(x["tpl"], x["p"])[idx or 0]["label"]
             m = re.search(r"t1\s*([\d.]+)\s*ms", lab)
             return float(m.group(1)) / 1000.0 if m else None
         except Exception:  # noqa: BLE001
