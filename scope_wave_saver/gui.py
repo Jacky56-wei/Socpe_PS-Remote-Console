@@ -1707,9 +1707,10 @@ class WaveSaverUI(tk.Tk):
         sf.grid(row=1, column=1, columnspan=6, sticky="w", pady=(6, 0), padx=(6, 0))
         sv = self._sv("trig_slope", "EITHER")
         self._trig_slope_user = False
+        self._trig_slope_user_tpl = None
         for txt, val in (("↑ Rising", "POS"), ("↓ Falling", "NEG"), ("↕ Either", "EITHER")):
             ttk.Radiobutton(sf, text=txt, value=val, variable=sv,
-                            command=lambda: setattr(self, "_trig_slope_user", True)).pack(side="left", padx=(0, 14))
+                            command=self._on_slope_click).pack(side="left", padx=(0, 14))
         tdivs = ["0.0001", "0.0005", "0.001", "0.002", "0.005", "0.01", "0.02", "0.05", "0.1", "0.5", "1"]
         # 12-04 使用者：「master:2.0ms;slave:10ms」→ 主、輔各自的時基
         for tag, kt, kd, dt, dd in (("主", "tdiv", "delay", "0.002", "-0.003"), ("輔", "tdiv_s", "delay_s", "0.01", "0.03")):
@@ -1814,16 +1815,31 @@ class WaveSaverUI(tk.Tk):
             if hasattr(self, "log"):
                 self.log(f"主觸發 {nm} 準位 {lv:g} V 不在 ARB 0–{top:g} V 的 5–95 % → 改 {top * 0.5:g} V")
 
+    def _on_slope_click(self):
+        """使用者在 UI 點斜率 → 只對目前這個 Test ID 有效（換 Test ID／排程下一項 → 回到那個 Test ID 的斜率）"""
+        self._trig_slope_user = True
+        self._trig_slope_user_tpl = self.v["arb_tpl"].get() if "arb_tpl" in self.v else None
+
+    def _tid_slope(self):
+        """目前 Test ID 規定的觸發斜率（arbtpl.TID_SLOPE）；自訂 ARB／使用者在這個 Test ID 點過斜率 → None。
+        12-10 實機：Test ID 11 應該 ↓（抓 ARB OFF），但開始前讀回示波器的 EITHER（Test ID 3 留下的）被當成使用者設定，
+        Test ID 11 一直用 EITHER 觸發在上電 RSTn ↑ → 讀回不再算使用者設定，Test ID 斜率優先"""
+        tpl = self.v["arb_tpl"].get() if "arb_tpl" in self.v else ""
+        sl = self._T.TID_SLOPE.get(tpl)
+        if not sl or getattr(self, "_trig_slope_user_tpl", None) == tpl:
+            return None
+        return sl
+
     def _sync_trig_from_tpl(self):
-        """斜率跟 Test ID 走（3、5 = Either；10、11、12 = Falling）；自訂 ARB 不改；使用者改過斜率則不覆蓋。
-        觸發在 VIN 時，準位也跟 ARB 電壓檢查一次"""
+        """斜率跟 Test ID 走（3、4、5 = Either；10 = Rising；11、12、13 = Falling）；自訂 ARB 不改；
+        使用者在這個 Test ID 點過斜率則不覆蓋。觸發在 VIN 時，準位也跟 ARB 電壓檢查一次"""
         try:
             self._sync_trig_level()
         except Exception:  # noqa: BLE001
             pass
-        if getattr(self, "_trig_slope_user", False) or "trig_slope" not in self.v:
+        if "trig_slope" not in self.v:
             return
-        sl = self._T.TID_SLOPE.get(self.v["arb_tpl"].get())
+        sl = self._tid_slope()
         if sl:
             self.v["trig_slope"].set(sl)
 
@@ -1875,9 +1891,8 @@ class WaveSaverUI(tk.Tk):
                             self.v["trig_src"].set(src)
                         if lv is not None:
                             self.v["trig_level"].set(f"{lv:g}")
-                        if sl in ("POS", "NEG", "EITHER"):
-                            self.v["trig_slope"].set(sl)
-                            self._trig_slope_user = True
+                        if sl in ("POS", "NEG", "EITHER") and self._tid_slope() is None:
+                            self.v["trig_slope"].set(sl)          # 12-10：Test ID 有規定斜率 → 不拿示波器讀回蓋掉
                     post(put_t)
                     msg = f"觸發 C{c} {sl} {lv if lv is not None else '?'} V；" + msg
             except Exception:  # noqa: BLE001
