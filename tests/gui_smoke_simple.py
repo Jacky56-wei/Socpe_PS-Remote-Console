@@ -260,12 +260,12 @@ class SimpleGuiTest(unittest.TestCase):
             self.assertAlmostEqual(a.wave.fig.get_size_inches()[0] * a.wave.fig.dpi, cw.winfo_width(), delta=4)
             self.assertEqual(a.tv_rail.heading("電壓 平均", "text"), "V")          # 0.097：畫面只顯示平均，表頭縮成 V
             # HTML 報告 Rail 表有「電壓 V」欄
-            with open(os.path.join(a.cap.run_dir, "報告.html"), encoding="utf-8") as fh:
+            with open(__import__("scope_wave_saver.report", fromlist=["x"]).find_report(a.cap.run_dir), encoding="utf-8") as fh:
                 self.assertIn("電壓 V", fh.read())
             self.assertTrue(self._shown(a.tv_rail))
             self.assertTrue(os.path.isfile(os.path.join(a.cap.run_dir, "rail_時序整理.csv")))
             # 結束自動匯出 HTML；工具列「📄 匯出 HTML」可按、看得到
-            self.assertTrue(os.path.isfile(os.path.join(a.cap.run_dir, "報告.html")))
+            self.assertTrue(os.path.isfile(__import__("scope_wave_saver.report", fromlist=["x"]).find_report(a.cap.run_dir)))
             self.assertEqual(str(a.btn_html.cget("state")), "normal")
             self.assertTrue(self._shown(a.btn_html))
         finally:
@@ -308,7 +308,7 @@ class SimpleGuiTest(unittest.TestCase):
         self.assertEqual(ran, ["1", "3"])
         self.assertTrue(all(r[6] == "PASS" for r in rows if r[5] != "未執行"), rows)     # 每個 case 都有認碟結果
         self.assertTrue(os.path.isfile(os.path.join(a.cap.run_dir, "nvme_開始前.json")))
-        with open(os.path.join(a.cap.run_dir, "報告.html"), encoding="utf-8") as f:
+        with open(__import__("scope_wave_saver.report", fromlist=["x"]).find_report(a.cap.run_dir), encoding="utf-8") as f:
             html = f.read()
         self.assertIn("Windows 11 Pro 24H2", html)                                       # 報告的測試主機有作業系統
         a._case_all(False)

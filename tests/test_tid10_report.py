@@ -75,7 +75,7 @@ class Tid10Test(unittest.TestCase):
         self.assertIn("VIN", info["means"])
         self.assertAlmostEqual(info["means"]["VIN"], 3.3, delta=0.15)      # case 2 = 100 % = 3.3 V
         self.assertEqual(sum("ARB 前先下電" in x for x in logs), 4)          # 每個 case 都冷開機
-        html = open(os.path.join(cap.run_dir, "報告.html"), encoding="utf-8").read()
+        html = open(__import__("scope_wave_saver.report", fromlist=["x"]).find_report(cap.run_dir), encoding="utf-8").read()
         # 12-07「全部對齊 All in Test」：Test ID 10 = All in Test u2core.iotable 的表（結果摘要／VIN 對保護門檻／IO 明細）
         self.assertIn("Test ID 10 · 結果摘要（一個輸入變因一列；到正常輸出 = DesignSpec min／max）", html)
         self.assertIn("IO Measurement 結果", html)

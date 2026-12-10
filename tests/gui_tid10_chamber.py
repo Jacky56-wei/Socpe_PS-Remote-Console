@@ -93,7 +93,7 @@ class Tid10ChamberTest(unittest.TestCase):
         for d in dirs:
             info = json.load(open(os.path.join(d, "run_info.json"), encoding="utf-8"))
             self.assertIn(info["temp_c"], (0.0, 25.0, 50.0))
-            html = open(os.path.join(d, "報告.html"), encoding="utf-8").read()
+            html = open(__import__("scope_wave_saver.report", fromlist=["x"]).find_report(d), encoding="utf-8").read()
             self.assertIn(f"Test ID 10 · {info['temp_c']:g} °C", html)
         ch = CP.get(S)
         self.assertEqual(ch.tr.mode, "STANDBY")                    # 跑完溫箱轉待機

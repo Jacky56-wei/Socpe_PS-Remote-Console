@@ -126,7 +126,7 @@ class CustomCaptureTest(unittest.TestCase):
         # 各 rail Rise／Fall／Δt 整理表
         self.assertTrue(os.path.isfile(os.path.join(cap.run_dir, "rail_時序整理.csv")))
         # 結束自動匯出 HTML（All in Test 同版面：u2core.htmlreport.write_summary；不放每一次擷取）
-        rep = os.path.join(cap.run_dir, "報告.html")
+        rep = __import__("scope_wave_saver.report", fromlist=["x"]).find_report(cap.run_dir)
         self.assertTrue(os.path.isfile(rep), logs[-5:])
         doc = open(rep, encoding="utf-8").read()
         for want in ("data-allintest-layout", "報告表頭", "陪測儀器", "中控電腦", "Rail 時序整理", "認碟", "N6705"):   # 12-08：摘要改 Test case 結果表（認碟欄）

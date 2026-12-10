@@ -9,6 +9,17 @@
 
 ## 更新紀錄
 
+## 0.108 HTML 報告一目了然＋檔名「案子 容量 版本-TestIDn SV item_日期」（2026-12-10）
+
+- 擁有者：「評估測報 html 重點結論排版調整，pm/rd/dqa 等都會看，要一目了然」→ 看過排版場景「這種方式呈現」「全改」「這樣一目了然」。摘要頁（All in Test 0.321 同一套 `summary_cases` 欄位）：
+  - **一句結論框**：「認碟 N 次，x PASS；DUT FAIL y：Case 03 第 1 輪（掉碟）；環境異常 z：Case 02 第 2 輪（不計入 DUT）；只記錄 k 次（下電／不認碟）。」紅＝有 DUT FAIL、黃＝只有環境異常、綠＝全 PASS。
+  - **DUT 一行**：型號 容量 版本｜FW｜SN｜PCIe link｜N 輪｜開始時間｜測試人員｜ScopeWaveSaver 版本。
+  - **計數**：PASS／DUT FAIL／環境異常（測試主機沒連回、連線失敗、需人工處理——不是 DUT）／記錄（不認碟）／強制擷取。
+  - **需關注（只列不是 ✓ 的）**：✗ DUT FAIL、! 環境異常、! 輔示波器沒觸發，一行一個、帶原因。
+  - **Test case 結果表**：每個 case 一列（Case、條件、結果、N 輪認碟 ✓✗!—、關鍵實測 N 輪範圍），DUT FAIL 列淡紅、環境異常列淡黃；表下圖例＋判定依據。關鍵實測：Test ID 3 Ramp up「VIN 10–90 %」、Ramp down「PLP 撐住」；Test ID 11「VIN ON（P7 Width）｜OFF→RSTn↓」（info.json 多存 `off_hold_ms`）；Test ID 10「VIN 實測」；其他 VIN rise／fall。
+- 使用者：「HTML 檔名：案子 容量 版本-test id sv item_日期」→ `report.report_name()`：例 `PJ2 960G A1-TestID3 Voltage ramp_20261210.html`（案子／容量／版本取 ④ DUT 欄位 model／cap／pcba_rev，空的省略；溫箱多 `_25C`；日期＝測試開始日；`/` 等檔名不能用的字換 `-`）。舊的 `報告.html` 照樣找得到（`find_report`）。GUI 提示、操作手冊同步。
+- 量測、判定、附錄、明細、段落順序不變。測試：`tests/test_report_glance.py`（新）＋既有報告測試改用 `find_report`。
+
 ## 0.107 擷取完 DUT 先回 0 V、開機那一刻才上電；PS_ON／PWR_SW 斷電到再開機至少 3 s；暫停視窗可按 PWR_SW（2026-12-10）
 
 - 實機：今天約 95 次「OS 關機 → PWR_SW 開機」卡 3 次（11:03 Test ID 3 Case 17、11:46 Test ID 11 Case 14、13:01 Test ID 11 Case 19），主機板停 Q-code 31；PWR_SW 長按＋DUT 0 V 都救不回，只有拔 AC 才好。每次開機前 DUT 都是「主機 S5 時已由 N6705 供電」→ 懷疑 DUT pull-up 倒灌沒電的主機。
@@ -960,7 +971,7 @@
 | ④ 自動認碟 | 測試主機（開程式自動連線：Windows w2agent／Linux u2agent，同 All in Test）：PCIe rescan → `nvme list`／link／SMART → OK／掉盤／降速／降寬；ARB 每個 case 後自動跑 |
 | 右欄 | 兩台 SCREEN_DUMP 上下接合（輔上主下）、**Rail 時序整理**（各 rail Rise／Fall time、Δt 對 VIN，本次＋平均）、擷取結果、NVMe 認碟表 |
 
-| HTML 報告 | 結束自動產生 `報告.html`（All in Test 同版面：摘要頁＋完整附錄；表頭、Test ID 結果、Rail 時序整理、每個 ARB case 的實圖＋ARB 波形＋各通道波形） |
+| HTML 報告 | 結束自動產生 HTML 報告（檔名 `案子 容量 版本-TestIDn SV item_日期.html`；All in Test 同版面：摘要頁＋完整附錄；表頭、Test ID 結果、Rail 時序整理、每個 ARB case 的實圖＋ARB 波形＋各通道波形） |
 
 ![Rail 時序整理表](screenshots/ui_rail_table.png)
 
@@ -1067,7 +1078,7 @@ py -3 -m scope_wave_saver.gui --demo     REM 示範（模擬示波器＋N6705＋
 ├── summary.csv          序號、觸發時間、方向、觸發方式、輔觸發、檔案數、資料夾、備註、ARB 欄、NVMe 欄
 ├── TestID_結果.csv      Test ID：Case｜條件｜Point｜觸發｜PC recognition｜Notes
 ├── rail_時序整理.csv    各 rail Rise／Fall／Δt 上電／Δt 下電 的平均、最小、最大、次數（ms）
-├── 報告.html            HTML 報告（u2core.htmlreport 版面；結束自動產生）
+├── PJ2 960G A1-TestID3 Voltage ramp_20261210.html   HTML 報告（u2core.htmlreport 版面；結束自動產生）
 ├── run_info.json        報告用：儀器型號、中控電腦、ARB、觸發
 ├── nvme_check.log       啟用自動認碟才有
 └── 0001_<時分秒>\        畫面_上下.png、兩台實圖、每通道 .trc／CSV（／NPZ）、info.json

@@ -3,7 +3,7 @@
 不改它的格式、不另寫渲染器）。
 
 2026-12-02 使用者：「最後 export html」「Follow all in test report 排版方式」「波形和實圖要放進 HTML，且 ARB CASE 也要有單一張波形」
-→ 每次擷取結束自動在 run 資料夾產生 `報告.html`（單一檔），工具列「📄 匯出 HTML」可重產。內容：
+→ 每次擷取結束自動在 run 資料夾產生 HTML 報告（單一檔；0.108 起檔名 report_name()：案子 容量 版本-TestIDn SV item_日期.html），工具列「📄 匯出 HTML」可重產。內容：
   報告表頭（受測裝置 NVMe／陪測儀器 8208HD、6104B、N6705／Linux 測試主機／中控電腦主機板、CPU、記憶體、OS／
   Test ID、時間）→ 數字卡（存波形、主觸發、強制擷取、認盤）→ ARB 與擷取設定 → Test ID 結果表 → Rail 時序整理表
   → 每一次擷取（ARB case）：明細＋兩台實圖＋這個 case 的 ARB 波形＋各通道波形＋原始檔連結。
@@ -23,7 +23,7 @@ import re
 import subprocess
 import sys
 
-REPORT_NAME = "報告.html"
+REPORT_NAME = "報告.html"          # 0.108 前的檔名；之後用 report_name()（案子 容量 版本-TestIDn SV item_日期.html）
 
 
 # ------------------------------------------------------------------------------------------ 中控電腦資訊
@@ -772,9 +772,76 @@ def _nv_txt(r, col):
     return {"掉盤": "掉碟"}.get(j, j)
 
 
-def case_summary(t_head, t_rows, s_rows, col):
-    """12-08 使用者「HTML 一頁式總結 test case result 能否簡化」→「全部 case 一張表」：
-    每個 case 一列（循環多次 → 合成一列：結果取最差、認碟列出每次）。→ write_summary 的 summary_cases；沒有 case → None"""
+_ENV_RE = re.compile(r"測試主機.*沒連回|主機.*沒連回|需人工處理|連線失敗|沒有連線|救主機")
+
+
+def _cap_state(tr, s, tc, col):
+    """一次擷取 → (符號, 狀態, 原因)：✓ PASS、✗ DUT FAIL、! 環境異常（測試主機沒連回、連線失敗——不是 DUT）、— 記錄／沒認碟"""
+    pc = tc(tr, "PC recognition")
+    det = " ".join(x for x in (col(s, "NVMe 說明") if s is not None else "", tc(tr, "Notes")) if x)
+    if pc == "PASS":
+        return "✓", "PASS", ""
+    if pc == "FAIL" or (s is not None and col(s, "NVMe 判定") not in ("", "OK")):
+        nv = col(s, "NVMe 判定") if s is not None else ""
+        if nv == "連線失敗" or _ENV_RE.search(det):
+            return "!", "ENV", det
+        return "✗", "FAIL", (_nv_txt(s, col) if s is not None else "") or det
+    return "—", pc or "N/A", ""
+
+
+def _rng(vals, fmt="{:.3g}", unit=""):
+    v = [float(x) for x in vals if x is not None]
+    if not v:
+        return ""
+    a, b = min(v), max(v)
+    t = fmt.format(a) if abs(b - a) <= 1e-9 * max(abs(a), 1e-12) else f"{fmt.format(a)}–{fmt.format(b)}"
+    return t + (f" {unit}" if unit else "")
+
+
+def _pm(js, sig, prm):
+    for r in js.get("pmeas") or []:
+        if r.get("訊號") == sig and r.get("參數") == prm:
+            v = r.get("示波器值") if r.get("示波器值") is not None else r.get("PC 計算")
+            return v
+    return None
+
+
+def _key_of(tid, label, jss):
+    """12-10「一目了然」：每個 Test ID 一個最重要的實測（3 輪寫範圍）"""
+    down = "down" in str(label).lower() or any(js.get("direction") == "下電" for js in jss)
+    sl = [js.get("slew") or {} for js in jss]
+    if tid == 3:
+        if down:
+            r = _rng([x.get("hold_ms") for x in sl], "{:.0f}", "ms")
+            return f"PLP 撐住 {r}" if r else ""
+        r = _rng([x.get("t1090_ms") for x in sl], "{:.3g}", "ms")
+        return f"VIN 10–90 % {r}" if r else ""
+    if tid == 11:
+        on = _rng([(_pm(js, "VIN", "WID") or 0) * 1e3 or None for js in jss], "{:.2f}", "ms")
+        off = _rng([js.get("off_hold_ms") for js in jss], "{:.1f}", "ms")
+        return "｜".join(x for x in ((f"VIN ON {on}" if on else ""), (f"OFF→RSTn↓ {off}" if off else "")) if x)
+    if tid == 10:
+        r = _rng([_pm(js, "VIN", "MEAN") for js in jss], "{:.3f}", "V")
+        return f"VIN {r}" if r else ""
+    if down:
+        r = _rng([((x.get("falls") or {}).get("VIN") or {}).get("fall_ms") for x in sl], "{:.3g}", "ms")
+        return f"VIN fall {r}" if r else ""
+    r = _rng([(_pm(js, "VIN", "RISE") or 0) * 1e3 or None for js in jss], "{:.3g}", "ms")
+    return f"VIN rise {r}" if r else ""
+
+
+_CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝PASS；Ramp down 下電後 DUT 沒電不認碟，只記錄波形（PLP 撐住、fall time）。",
+         10: "每個 VIN 準位主機重開後認到碟、link 不低於開始前＝PASS；VIN 實測為輔示波器 P Mean（穩態段）。",
+         11: "每個 case ARB（OFF → ON t → OFF 2 s → ON）後主機重開認到碟、link 不低於開始前＝PASS；VIN ON 時間為輔示波器 P7 Width。",
+         12: "每個 brownout pattern 後主機重開認到碟、link 不低於開始前＝PASS。",
+         4: "Power On／Off 後主機重開認到碟、link 不低於開始前＝PASS；rail 順序與 Δt 見附錄 Power Sequence 總表。",
+         13: "PWRDIS 每個項目後認到碟、link 不低於開始前＝PASS。"}
+
+
+def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None):
+    """12-08「全部 case 一張表」→ 12-10 擁有者「html 重點結論排版調整，pm/rd/dqa 都會看，要一目了然」看排版場景後「這種方式呈現」「全改」：
+    一句結論、DUT 資訊一行、DUT FAIL／環境異常（測試主機沒連回等，不計入 DUT）分開計數、需關注清單、
+    每個 case 一列（3 輪符號 ✓✗!—、關鍵實測 3 輪範圍、列上色）、判定依據。→ write_summary 的 summary_cases；沒有 case → None"""
     if not t_rows:
         return None
     th = {h: i for i, h in enumerate(t_head)}
@@ -782,7 +849,14 @@ def case_summary(t_head, t_rows, s_rows, col):
     def tc(r, k):
         i = th.get(k)
         return r[i] if i is not None and i < len(r) else ""
+    info = info or {}
     by_seq = {col(r, "序號"): r for r in s_rows}
+    js_by = {str(j.get("seq")): j for j in caps or []}
+    tid = info.get("test_id")
+    try:
+        tid = int(tid) if tid is not None else None
+    except (TypeError, ValueError):
+        tid = None
     groups, order = {}, []
     for r in t_rows:
         key = (tc(r, "Case"), tc(r, "條件"))
@@ -790,35 +864,126 @@ def case_summary(t_head, t_rows, s_rows, col):
             groups[key] = []
             order.append(key)
         groups[key].append(r)
-    rows = []
+    rows, row_cls, att = [], [], []
+    n = {"PASS": 0, "FAIL": 0, "ENV": 0, "REC": 0}
+    fails, envs = [], []
+    loops = max(len(v) for v in groups.values())
     for key in order:
         its = groups[key]
-        vs = [tc(r, "PC recognition") or "N/A" for r in its]
-        v = max(vs, key=lambda x: _RANK.get(x, 3))
-        nv = []
-        for r in its:
+        sym, worst = [], "REC"
+        for k, r in enumerate(its, 1):
             s = by_seq.get(tc(r, "序號"))
-            if s is not None:
-                nv.append(_nv_txt(s, col) or "—")
+            if tc(r, "觸發") == "未執行":
+                sym.append("—")
+                continue
+            ch, st, why = _cap_state(r, s, tc, col)
+            sym.append(ch)
+            if st in ("PASS", "FAIL", "ENV"):
+                n[st] += 1
             else:
-                nv.append("未執行" if tc(r, "觸發") == "未執行" else (tc(r, "Notes")[:20] or "—"))
-        # 12-08 使用者「認碟結果也要都有」→ 循環多次每一次都列出來（第 1 次…第 N 次），不合併成 ×N
-        nvt = nv[0] if len(nv) == 1 else "、".join(f"第 {i} 次 {x}" for i, x in enumerate(nv, 1))
-        rows.append([key[0], key[1], v, nvt])
-    return {"head": ["Case", "條件", "結果", "認碟"], "rows": rows, "verdict_col": 2, "title": "Test case 結果"}
+                n["REC"] += 1
+            rnd = f"第 {k} 輪" if loops > 1 else ""
+            if st == "FAIL":
+                fails.append(f"Case {key[0]} {rnd}".strip() + (f"（{why}）" if why else ""))
+                att.append(("ng", f"✗ Case {key[0]} {rnd}".strip(), f"{key[1]}｜{why or 'FAIL'}"))
+            elif st == "ENV":
+                envs.append(f"Case {key[0]} {rnd}".strip())
+                att.append(("ev", f"! Case {key[0]} {rnd}".strip(), f"{key[1]}｜{_cut(why, 160) or '測試環境異常'}"))
+            if s is not None and col(s, "輔觸發") == "N":
+                att.append(("ev", f"! Case {key[0]} {rnd}".strip(), f"{key[1]}｜輔示波器沒觸發（輔波形沒存，非 DUT）"))
+            rank = {"FAIL": 3, "ENV": 2, "PASS": 1}
+            if rank.get(st, 0) > rank.get(worst, 0):
+                worst = st
+        res = {"FAIL": "FAIL", "ENV": "環境異常", "PASS": "PASS"}.get(worst) or (
+            "記錄" if any(tc(r, "PC recognition") == "記錄" for r in its) else (tc(its[0], "PC recognition") or "N/A"))
+        jss = [js_by.get(str(tc(r, "序號"))) for r in its]
+        kv = _key_of(tid, key[1], [j for j in jss if j]) if any(jss) else ""
+        rows.append([key[0], key[1], res, "".join(sym), kv or "—"])
+        row_cls.append({"FAIL": "fail", "ENV": "env"}.get(worst, ""))
+    n_force = sum(1 for r in s_rows if "強制" in col(r, "觸發方式"))
+    tot = n["PASS"] + n["FAIL"] + n["ENV"]
+    parts = [(False, f"認碟 {tot} 次，{n['PASS']} PASS")]
+    if n["FAIL"]:
+        parts += [(False, "；"), (True, f"DUT FAIL {n['FAIL']}"), (False, "：" + _cut("、".join(fails), 160))]
+    if n["ENV"]:
+        parts += [(False, "；"), (True, f"環境異常 {n['ENV']}"), (False, "：" + _cut("、".join(envs), 120) + "（不計入 DUT）")]
+    if n["REC"]:
+        parts.append((False, f"；只記錄 {n['REC']} 次（下電／不認碟）"))
+    parts.append((False, "。"))
+    if not tot:
+        parts = [(False, f"{len(order)} 個 case 只記錄波形，沒有認碟判定。")]
+    cls = "fail" if n["FAIL"] else "warn" if n["ENV"] else "pass" if tot and n["PASS"] == tot else "na"
+    counts = [("PASS", n["PASS"], "pass"), ("DUT FAIL", n["FAIL"], "fail"), ("環境異常", n["ENV"], "env")]
+    if n["REC"]:
+        counts.append(("記錄（不認碟）", n["REC"], ""))
+    counts.append(("強制擷取", n_force, ""))
+    man = info.get("dut_manual") or {}
+    drv = next((((js.get("nvme") or {}).get("drives") or [None])[0] for js in reversed(caps or [])
+                if ((js.get("nvme") or {}).get("drives"))), None) or {}
+    dl = [" ".join(x for x in (str(man.get("model") or "").strip(), str(man.get("cap") or "").strip(),
+                               str(man.get("pcba_rev") or "").strip()) if x)]
+    dl += [f"FW {drv['fw']}" if drv.get("fw") else "", f"SN {drv['serial']}" if drv.get("serial") else "",
+           f"PCIe {drv['link']}" if drv.get("link") else "", f"{loops} 輪" if loops > 1 else "",
+           str(info.get("start") or "")[:16], f"測試人員 {man['operator']}" if str(man.get("operator") or "").strip() else ""]
+    from . import __version__ as VER
+    dl.append(f"ScopeWaveSaver {VER}")
+    head = ["Case", "條件", "結果", f"{loops} 輪認碟" if loops > 1 else "認碟", f"關鍵實測（{loops} 輪範圍）" if loops > 1 else "關鍵實測"]
+    return {"head": head, "rows": rows, "verdict_col": 2, "loops_col": 3, "title": "Test case 結果",
+            "col_cls": ["c-no", "", "c-res", "c-lp", "c-key"], "row_cls": row_cls,
+            "verdict_map": {"環境異常": "env", "記錄": ""},
+            "conclusion": {"cls": cls, "parts": parts}, "counts": counts,
+            "attention": att, "attention_title": "需關注（只列不是 ✓ 的）",
+            "dutline": "｜".join(x for x in dl if x),
+            "legend": "✓ PASS　✗ DUT FAIL　! 環境異常（測試主機沒連回等，不計入 DUT）　— 下電／不認碟",
+            "criteria": _CRIT.get(tid, "每個 case 主機重開後認到碟、link 不低於開始前＝PASS；環境異常不計入 DUT。")}
+
+
+def _cut(t, n):
+    t = str(t or "")
+    return t if len(t) <= n else t[:n - 1] + "…"
+
+
+def find_report(run_dir):
+    """run 資料夾裡的報告 HTML（新檔名優先，沒有就舊的 報告.html）；沒有 → None"""
+    fs = [f for f in glob.glob(os.path.join(run_dir, "*.html"))]
+    if not fs:
+        return None
+    return max(fs, key=lambda f: (os.path.basename(f) != REPORT_NAME, os.path.getmtime(f)))
+
+
+def report_name(info, today=None):
+    """12-10 使用者：「HTML 檔名：案子 容量 版本-test id sv item_日期」
+    → 例 PJ2 960G A1-TestID3 Voltage ramp_20261210.html（案子／容量／版本取 UI DUT 欄位，空的省略；
+    溫箱溫度點多 _25C；日期 = 測試開始日；不是 Test ID → ARB 名稱或「擷取」）"""
+    man = (info or {}).get("dut_manual") or {}
+    dut = " ".join(str(man.get(k) or "").strip() for k in ("model", "cap", "pcba_rev") if str(man.get(k) or "").strip())
+    arb = (info or {}).get("arb") or {}
+    m = re.match(r"Test ID (\d+)\s*·\s*(.+)", str(arb.get("name") or ""))
+    item = f"TestID{m.group(1)} {m.group(2)}" if m else (str(arb.get("name") or "").strip() or "擷取")
+    parts = [item]
+    if (info or {}).get("temp_c") is not None:
+        try:
+            parts.append(f"{float(info['temp_c']):g}C")
+        except (TypeError, ValueError):
+            pass
+    st = str((info or {}).get("start") or "")
+    d = re.sub(r"\D", "", st[:10])
+    parts.append(d if len(d) == 8 else (today or _dt.date.today()).strftime("%Y%m%d"))
+    name = (f"{dut}-" if dut else "") + "_".join(parts) + ".html"
+    return re.sub(r'[\\/:*?"<>|\r\n\t]+', "-", name).strip()
 
 
 def build(run_dir, out=None, log=None):
-    """run 資料夾 → 報告.html（回傳路徑）。版面用 All in Test 共用的 u2core.htmlreport.write_summary（原樣呼叫，不改格式）。
+    """run 資料夾 → HTML 報告（檔名 report_name(info)；回傳路徑）。版面用 All in Test 共用的 u2core.htmlreport.write_summary（原樣呼叫，不改格式）。
     每一次擷取（ARB case）一段：實圖、ARB 波形、各通道波形（12-02 使用者後來要求放進來）。"""
     from u2core import htmlreport as HR
-    out = out or os.path.join(run_dir, REPORT_NAME)
     info = {}
     try:
         with open(os.path.join(run_dir, "run_info.json"), encoding="utf-8") as f:
             info = json.load(f)
     except (OSError, ValueError):
         pass
+    out = out or os.path.join(run_dir, report_name(info))      # 12-10：檔名 案子 容量 版本-TestIDn SV item_日期.html
     _n, s_head, s_rows = _table_csv(os.path.join(run_dir, "summary.csv"))
     _n, t_head, t_rows = _table_csv(os.path.join(run_dir, "TestID_結果.csv"))
     r_note, r_head, r_rows = _table_csv(os.path.join(run_dir, "rail_時序整理.csv"))
@@ -950,7 +1115,7 @@ def build(run_dir, out=None, log=None):
     kw = dict(page="Dual Scope ＋ N6705", subtitle=arb.get("name") or "只擷取", verdict=verdict,
               cards=cards, sections=sections, tables=tables, notes=[r_note] if r_note else [],
               header=_header(info, caps, end), embed=True, cases=cases, key_points=kp, extra_html=pseq)
-    sc = case_summary(t_head, t_rows, s_rows, col)
+    sc = case_summary(t_head, t_rows, s_rows, col, caps, info)
     try:                                              # 12-08：一頁式總結改成「全部 case 一張表」（All in Test 0.313 起支援）
         HR.write_summary(out, title, summary_cases=sc, **kw)
     except TypeError:                                 # 舊版 All in Test 沒有 summary_cases → 照舊關鍵量測
