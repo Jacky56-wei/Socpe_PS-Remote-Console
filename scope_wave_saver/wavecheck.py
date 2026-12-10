@@ -357,6 +357,160 @@ def last_cross_up(t, y, level, t_before):
     return float(t[i] + f * (t[i + 1] - t[i]))
 
 
+def last_cross_down(t, y, level, t_before):
+    """0.119：t_before（秒）之前 y 最後一次由上往下穿過 level 的時間（秒；平滑後找，線性內插）；沒有 → None
+    （EQ1 Test ID 5：VBUS 過 R3150 −VDET typ → RSTn ↓ 的 reset delay）"""
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    if t.size < 10 or t.size != y.size or t_before is None:
+        return None
+    g = _smooth(t, y)
+    k = int(np.searchsorted(t, t_before))
+    if k < 2:
+        return None
+    below = g[:k] < level
+    idx = np.flatnonzero(below[1:] & ~below[:-1])
+    if not idx.size:
+        return None
+    i = int(idx[-1])
+    y0, y1 = float(g[i]), float(g[i + 1])
+    f = (level - y0) / (y1 - y0) if y1 != y0 else 0.0
+    return float(t[i] + f * (t[i + 1] - t[i]))
+
+
+def edge_time(t, y, t0, kind, min_dv=0.3):
+    """0.119（12-11 使用者：「Reset rise/fall time 也要標記」）：RSTn 在 t0（秒）附近那一個邊的 rise（10→90 %）／fall（90→10 %）時間。
+    高／低準位 = 轉態前／後各 30 % 時間窗的中位數；在 t0 附近找 90 %／10 % 交越（線性內插）。時間窗從 200 個取樣（至少 100 µs）
+    開始，邊太慢（> 窗的 1/4）就放大再找。邊只跨不到 2 個取樣 → lt = True（取樣不夠細，只能說 ≤ 2 個取樣間隔）。
+    → {"us", "dt_us", "lt", "v_lo", "v_hi", "t_a", "t_b"}（t_a／t_b：秒，fall = 90 %→10 %、rise = 10 %→90 %）；量不到 → None"""
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    if t.size < 10 or t.size != y.size or t0 is None:
+        return None
+    k = int(np.searchsorted(t, t0))
+    d = np.diff(t[max(0, k - 50):min(t.size, k + 50)])
+    dt = float(np.median(d)) if d.size else 0.0
+    if not dt > 0:
+        return None
+    win = max(200 * dt, 100e-6)
+    for _ in range(8):
+        a, z = int(np.searchsorted(t, t0 - win)), int(np.searchsorted(t, t0 + win))
+        if z - a < 8:
+            return None
+        tt, yy = t[a:z], y[a:z]
+        n3 = max(2, int(0.3 * tt.size))
+        v_pre, v_post = float(np.median(yy[:n3])), float(np.median(yy[-n3:]))
+        v_hi, v_lo = (v_pre, v_post) if kind == "fall" else (v_post, v_pre)
+        if v_hi - v_lo < min_dv:
+            return None
+        l10, l90 = v_lo + 0.1 * (v_hi - v_lo), v_lo + 0.9 * (v_hi - v_lo)
+        i0 = int(np.searchsorted(tt, t0))
+
+        def cross(level, down, start, forward):
+            """從 start 往前／往後找第一個跨過 level 的取樣對 → 內插時間"""
+            rng = range(max(start, 1), tt.size) if forward else range(min(start, tt.size - 1), 0, -1)
+            for i in rng:
+                y0, y1 = yy[i - 1], yy[i]
+                if (down and y0 >= level > y1) or (not down and y0 <= level < y1):
+                    f = (level - y0) / (y1 - y0) if y1 != y0 else 0.0
+                    return float(tt[i - 1] + f * (tt[i] - tt[i - 1])), i
+            return None, None
+        down = kind == "fall"
+        first, second = (l90, l10) if down else (l10, l90)
+        ta, ia = cross(first, down, i0, False)                 # 從 t0 往回找邊的起點（fall 90 %／rise 10 %）
+        if ta is None:
+            ta, ia = cross(first, down, i0, True)
+        if ta is None:
+            return None
+        tb, _ib = cross(second, down, ia, True)                # 起點之後找終點
+        if tb is None or tb < ta:
+            return None
+        edge = tb - ta
+        if edge <= win / 4 or win >= 0.05:
+            return {"us": edge * 1e6, "dt_us": dt * 1e6, "lt": edge < 2 * dt, "v_lo": v_lo, "v_hi": v_hi,
+                    "t_a": ta, "t_b": tb}
+        win *= 4
+    return None
+
+
+def rst_delay(t, y, level, t_ref, kind):
+    """0.119：Reset IC delay（秒）= RSTn 轉態（t_ref：RSTn 邊 50 % 那一刻）− VBUS 最後一次過 level 的時間。
+    fall（reset delay）：VBUS 往下過 level；允許 VBUS 晚一點點才過（兩台示波器時間對齊誤差，至多 3 個取樣或 20 µs）→ 算 0；
+    rise（release delay）：VBUS 往上過 level，一定要在 RSTn ↑ 之前。找不到 → None"""
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    if t.size < 10 or t_ref is None or level is None:
+        return None
+    if kind == "fall":
+        k = int(np.searchsorted(t, t_ref))
+        d = np.diff(t[max(0, k - 20):min(t.size, k + 20)])
+        dt = float(np.median(d)) if d.size else 0.0
+        tc = last_cross_down(t, y, level, t_ref + max(3 * dt, 20e-6))
+        return None if tc is None else max(0.0, t_ref - tc)
+    tc = last_cross_up(t, y, level, t_ref)
+    return None if tc is None or tc > t_ref else t_ref - tc
+
+
+def last_step_up(t, y, t_ref, look_s=0.2, lag_s=0.2e-3):
+    """0.119（12-11「PJ2 reset 輸出不確定有無 release/reset delay」）：t_ref 之前 look_s 內，y 最後一次「往上跳一階」的時間。
+    VIN 階梯往上時，讓 RSTn 放開的是最後那一階 → 最後一階 → RSTn ↑ 的時間才是 release delay
+    （從門檻 typ 算會把等下一階的時間也算進去）。一階 = 50 µs 平滑後 lag_s 內上升超過雜訊 6 倍（至少 4 mV）、
+    而且只持續一下下（< 3 × lag_s；連續爬升的斜坡不算階梯）。→ (時間 秒, 跳多少 V)；不是階梯／找不到 → None"""
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    if t.size < 20 or t.size != y.size or t_ref is None:
+        return None
+    a, k = int(np.searchsorted(t, t_ref - look_s)), int(np.searchsorted(t, t_ref))
+    if k - a < 20:
+        return None
+    tt = t[a:k]
+    g = _smooth(tt, y[a:k])
+    dt = float(np.median(np.diff(tt)))
+    if not dt > 0:
+        return None
+    lag = max(2, int(round(lag_s / dt)))
+    if g.size <= 3 * lag:
+        return None
+    dy = g[lag:] - g[:-lag]
+    noise = 1.4826 * float(np.median(np.abs(dy - np.median(dy))))
+    thr = max(6.0 * noise, 0.004)
+    idx = np.flatnonzero(dy > thr)
+    if not idx.size:
+        return None
+    last = int(idx[-1])
+    j = last
+    while j - 1 >= 0 and dy[j - 1] > thr:
+        j -= 1
+    if (last - j + 1) > 3 * lag or j == 0:                # 太長（斜坡）或一路從頭在升 → 不是階梯
+        return None
+    ipk = j + int(np.argmax(dy[j:last + 1]))
+    return float(tt[min(ipk + lag // 2, tt.size - 1)]), float(dy[ipk])
+
+
+def delay_txt(ms):
+    """delay（ms）→ 「≈ 0 ms」（< 1 µs）／「20.3 µs」／「9.4 ms」"""
+    if ms is None:
+        return "—"
+    ms = float(ms)
+    if ms < 1e-3:
+        return "≈ 0 ms"
+    return f"{ms * 1e3:.3g} µs" if ms < 1.0 else f"{ms:.3g} ms"
+
+
+def edge_mid(e):
+    """edge_time 結果 → RSTn 邊 50 % 那一刻（秒）；沒有 → None"""
+    return None if not e else 0.5 * (float(e["t_a"]) + float(e["t_b"]))
+
+
+def edge_txt(e, kind):
+    """edge_time 的結果 → 「fall time（90→10 %）0.85 µs」／「≤ 1 µs（取樣 0.5 µs，量不出來）」"""
+    if not e:
+        return ""
+    lab = "fall time（90→10 %）" if kind == "fall" else "rise time（10→90 %）"
+
+    def fmt(us):
+        return f"{us / 1e3:.3g} ms" if us >= 1000 else f"{us:.3g} µs" if us >= 0.1 else f"{us * 1e3:.3g} ns"
+    if e.get("lt"):
+        return f"{lab} ≤ {fmt(2 * e['dt_us'])}（取樣 {fmt(e['dt_us'])}，量不出更細）"
+    return f"{lab} {fmt(e['us'])}"
+
+
 # ---------------------------------------------------------------- 0.116 MP5519 實測點（spec 對比表用）
 # 12-10 使用者：「這個可以跟 MP5519 design spec 弄一個表格實測／spec 對比」→ 輔 6104B 的 VIN／VBUS／BUSPG／IBUS 在同一台、
 # 同一條時間軸，MP5519 的 e-fuse（開啟延遲 t_TPOR、VBUS soft-start t_DVDT）、BUSPG（VDET／VFBB 門檻）、PLP 接手（VBUS_REG）

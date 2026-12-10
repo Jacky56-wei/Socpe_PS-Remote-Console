@@ -383,6 +383,12 @@ def _trace_off(st):
     st = str(st or "").strip().upper()
     return st.split()[-1:] == ["OFF"] or st.endswith(" OFF")
 
+def DR_EQ1_NOTE():
+    """0.119：EQ1 reset delay 說明（designref.EQ1_RST_DET_NOTE）"""
+    from . import designref as DR
+    return DR.EQ1_RST_DET_NOTE
+
+
 class Capture:
     """背景執行緒跑連續擷取；emit(kind, dict) 給 UI（UI 用 queue 收，Tk 只在主執行緒更新）"""
 
@@ -2792,6 +2798,19 @@ class Capture:
                 out[nm] = r
         if not out:
             return None
+        rw = waves.get(rst) if rst else None              # 0.119（12-11「Reset rise/fall time 也要標記」）：RSTn 邊的 10–90 % 時間
+        emid = {}                                         # RSTn 邊 50 % 那一刻（秒）→ delay 從這裡算（不受 50 µs 平滑影響）
+        if rw is not None and out.get("RSTn"):
+            for k in ("fall", "rise"):
+                if out["RSTn"].get(f"{k}_ms") is None:
+                    continue
+                try:
+                    e = WC.edge_time(rw[0], rw[1], out["RSTn"][f"{k}_ms"] / 1e3, k)
+                except Exception:  # noqa: BLE001
+                    e = None
+                if e:
+                    out["RSTn"][f"{k}_edge"] = {"us": round(e["us"], 4), "dt_us": round(e["dt_us"], 4), "lt": bool(e["lt"])}
+                    emid[k] = WC.edge_mid(e)
         ref, sp = {}, None
         try:
             vn = self._vin_nominal(int(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("ch", 1))) or 0
@@ -2814,10 +2833,20 @@ class Capture:
                         if x is not None:
                             r[f"{k}_vbus"] = x
             rs = out.get("RSTn") or {}
-            if sp and sp.get("rst_node") == "VBUS" and sp.get("rst_delay_ms") and rs.get("rise_ms") is not None:
-                tc = WC.last_cross_up(tb, vb, sp["rst_rise"][1], rs["rise_ms"] / 1e3)   # EQ1：VBUS 過 +VDET typ → RSTn ↑
-                if tc is not None:
-                    rs["rise_delay_ms"] = round(rs["rise_ms"] - tc * 1e3, 3)
+            # 0.119（12-11「EQ1 reset ic 有 release delay time／reset delay time，那段也要標記時間出來」
+            #   「PJ2 reset 輸出不確定有無 release/reset delay」）：兩個 DUT 都量
+            #   release delay（VBUS 過拉 high 門檻 typ → RSTn ↑）、reset delay（VBUS 過拉 low 門檻 typ → RSTn ↓）
+            for k in ("rise", "fall"):
+                if not (sp and sp.get("rst_node") == "VBUS" and rs.get(f"{k}_ms") is not None):
+                    continue
+                tref = emid.get(k) if emid.get(k) is not None else rs[f"{k}_ms"] / 1e3
+                dly = WC.rst_delay(tb, vb, sp[f"rst_{k}"][1], tref, k)
+                if dly is not None:
+                    rs[f"{k}_delay_ms"] = round(dly * 1e3, 4)
+                if k == "rise" and not sp.get("rst_delay_ms"):   # PJ2：VIN 階梯 → 最後一階 → RSTn ↑ 才是 release delay
+                    st = WC.last_step_up(tb, vb, tref)
+                    if st and tref > st[0]:
+                        rs["rise_step_ms"], rs["rise_step_v"] = round((tref - st[0]) * 1e3, 3), round(st[1], 4)
         f = lambda x: "—" if x is None else f"{x:.3f}"          # noqa: E731
         for nm, r in out.items():
             parts = []
@@ -2831,18 +2860,62 @@ class Capture:
                 parts.append(f"遲滯 {r['hyst_v'] * 1e3:.0f} mV")
             if nm == "RSTn" and sp and sp.get("rst_node") == "VBUS":            # 0.117 EQ1 R3150、0.119 PJ2 RT5147 AVIN 看 VBUS
                 if r.get("fall_vbus") is not None:
-                    parts.append(f"拉 low 時 VBUS {f(r['fall_vbus'])} V（{sp['names']['rst_fall']} {sp['rst_fall'][0]:g}–{sp['rst_fall'][2]:g} V）")
+                    parts.append(f"拉 low 時 VBUS {f(r['fall_vbus'])} V（{sp['names']['rst_fall']} {sp['rst_fall'][0]:g}–{sp['rst_fall'][2]:g} V）"
+                                 + (f"，VBUS 過 {sp['rst_fall'][1]:g} V 後 {WC.delay_txt(r['fall_delay_ms'])} 拉 low"
+                                    f"（reset delay；{sp.get('rst_det_note') or DR_EQ1_NOTE()}）"
+                                    if r.get("fall_delay_ms") is not None else ""))
                 if r.get("rise_vbus") is not None:
-                    parts.append(f"拉 high 時 VBUS {f(r['rise_vbus'])} V" + (
-                        f"（VBUS 過 {sp['rst_rise'][1]:g} V 後 {r['rise_delay_ms']:.1f} ms，設計 delay {sp['rst_delay_ms']:g} ms）"
-                        if r.get("rise_delay_ms") is not None and sp.get("rst_delay_ms") else ""))
+                    rel = (f"release delay 設計 {sp['rst_delay_ms']:g} ms" if sp.get("rst_delay_ms")
+                           else f"release delay：{sp.get('rst_rel_note') or '只記錄'}")
+                    if r.get("rise_step_ms") is not None:      # PJ2 階梯：最後一階 → RSTn ↑
+                        how_ = f"VBUS 最後一階（+{r['rise_step_v']:.3f} V）後 {r['rise_step_ms']:.1f} ms 拉 high，{rel}"
+                    elif r.get("rise_delay_ms") is not None:
+                        how_ = f"VBUS 過 {sp['rst_rise'][1]:g} V 後 {r['rise_delay_ms']:.1f} ms 拉 high，{rel}"
+                    else:
+                        how_ = ""
+                    parts.append(f"拉 high 時 VBUS {f(r['rise_vbus'])} V" + (f"（{how_}）" if how_ else ""))
+            for k in ("fall", "rise"):                       # 0.119：RSTn rise／fall time
+                if r.get(f"{k}_edge"):
+                    parts.append(WC.edge_txt(r[f"{k}_edge"], k))
             if not parts:
                 parts.append("畫面內沒有轉態" + ("（一直 H）" if r.get("was_high") else "（一直 L）"))
             pg = f"（{sp['names']['pg']}）" if sp else "（PLP IC PG）"
             self.log(f"第 {seq} 次 {nm}{pg if nm == 'BUSPG' else ''}：" + "、".join(parts))
         if ref:
             out["ref"] = {k: [round(a, 4), round(b, 4)] for k, (a, b) in ref.items()}
+        self._trip_sp = sp                 # 0.119：Reset 觸發放大圖用（sp 有函式，不放進 info.json）
         return out
+
+    def _reset_zoom(self, seq, waves, trips, folder, wpre, title=""):
+        """0.119（12-11 使用者：「會有 VBus reset 觸發電壓說明嗎」→「要」）：Test ID 5 每個 case 一張 Reset 觸發放大圖
+        （figs.reset_zoom_png：RSTn 轉態那一刻的 VBUS、門檻範圍、當時 VIN）→ <序號>_Reset觸發_VBUS.png；畫不出來 → None"""
+        rs = (trips or {}).get("RSTn") or {}
+        if not rs or (rs.get("fall_ms") is None and rs.get("rise_ms") is None):
+            return None
+        sp = getattr(self, "_trip_sp", None)
+        if not sp:
+            return None
+        named, where = {}, {}
+        for role in ("slave", "master"):
+            ln = self.links.get(role)
+            if ln is None:
+                continue
+            for ch, nm in (self.cfg.get("chans") or {}).get(ln.model, []):
+                if nm in ("VIN", "VBUS", "RSTn") and (ln.model, ch) in waves and nm not in named:
+                    named[nm] = waves[(ln.model, ch)]
+                    where.setdefault((role, ln.model), []).append(f"C{ch} {nm}")
+        if "VBUS" not in named:
+            return None
+        # 12-11 使用者：「所以可以說明使用示波器 csv 畫出來」→ 圖上寫資料來源（哪一台、哪個通道）
+        src = "示波器存下的波形 CSV（" + "、".join(f"{'主' if r == 'master' else '輔'} {m} {'／'.join(v)}"
+                                             for (r, m), v in where.items()) + "）"
+        try:
+            from . import figs as FG
+            return FG.reset_zoom_png(named, trips, sp, os.path.join(folder, f"{wpre}Reset觸發_VBUS.png"), title=title,
+                                     src=src)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 第 {seq} 次 Reset 觸發放大圖失敗：{type(e).__name__}: {e}")
+            return None
 
     def _plp_events(self, seq, waves, s_ok):
         """0.116（12-10 使用者：「這個可以跟 MP5519 design spec 弄一個表格實測／spec 對比」）→ 輔 VIN／VBUS／BUSPG／IBUS 的
@@ -3307,6 +3380,11 @@ class Capture:
         buspg = self._buspg_fall(seq, waves, s_ok)                  # 12-10 Test ID 10：UVLO PG 拉低
         brown = self._brownout(seq, waves, s_ok)                    # 0.116 Test ID 12：VBUS 最低／反彈／回升、BUSPG、有沒有 reset
         trips = self._trip_volts(seq, waves, s_ok)                  # 0.116 Test ID 5：BUSPG／RSTn 拉 low／拉 high 觸發電壓
+        if trips:                                                   # 0.119：Reset 觸發放大圖（RSTn 轉態那一刻的 VBUS）
+            de0 = ((arb_info or {}).get("channels") or [{}])[0]
+            rp = self._reset_zoom(seq, waves, trips, folder, wpre, title=f"#{seq}　{de0.get('case_label') or ''}")
+            if rp:
+                files.append(rp)
         plp = self._plp_events(seq, waves, s_ok)                    # 0.116 MP5519 實測點（spec 對比表）
         if self._ramp_t1(seq) is not None and s_ok:                # 12-08：Ramp VIN 放大圖（slew）＋ Ramp down VBUS 放電
             try:

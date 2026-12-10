@@ -232,6 +232,7 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
             ([("判定", "只記錄（Ramp down 下電，不判）")] if rec_only else [])
         img = _seq_png(folder, seq, "畫面_上下.png")
         extra = [(cap_, _seq_png(folder, seq, fn)) for cap_, fn in (("ARB 波形（這個 case）", "ARB波形.png"),
+                                                                           (RST_ZOOM_CAP, RST_ZOOM_PNG),     # 0.119 Test ID 5
                                                                            ("VIN ramp 放大（slew）／VBUS 放電（PC 繪圖）",
                                                                             "VIN_ramp放大.png"),
                                                                            ("Ramp down VIN／VBUS fall time 90→10 %（PC 繪圖）",
@@ -245,6 +246,9 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
 
 
 RAMP_RE = re.compile(r"t1\s*([\d.]+)\s*ms\s*Ramp\s*(up|down)", re.I)
+RST_ZOOM_PNG = "Reset觸發_VBUS.png"                 # 0.119：capture._reset_zoom 存的檔名
+RST_ZOOM_CAP = ("Reset 觸發放大（用示波器存下的波形 CSV 畫，PC 繪圖，不是示波器實圖）：上方結論；RSTn 轉態那一刻的 VBUS、"
+                "Reset IC 門檻範圍、當時 VIN、delay、RSTn rise／fall time")
 
 
 MARGIN_RE = re.compile(r"([\d.]+)\s*%\s*=\s*([\d.]+)\s*V")
@@ -419,6 +423,9 @@ def _wave_grid(groups, e, img_src, sfx=""):
         cap_ = f"#{it['seq']}　{e(it['how'] or '')}" + (f"　認碟 {e(it['nv'])}" if it["nv"] else "")
         body = (f"<figure class='tblimg'><img style='width:100%' src='{img_src(it['img'])}' alt='{e(g[1])}'>"
                 f"<figcaption>{cap_}</figcaption></figure>") if it["img"] else f"<div>{cap_}（沒有波形）</div>"
+        if it.get("rst"):                                   # 0.119 Test ID 5：RSTn 轉態那一刻的 VBUS 放大圖
+            body += (f"<figure class='tblimg'><img style='width:100%' src='{img_src(it['rst'])}' alt='{e(g[1])} Reset 觸發'>"
+                     f"<figcaption>{e(RST_ZOOM_CAP)}</figcaption></figure>")
         figs.append(f"<td><b>{e(g[1])}</b>{body}</td>")
     grid = "".join("<tr>" + "".join(figs[i:i + 3]) + "<td></td>" * (3 - len(figs[i:i + 3])) + "</tr>"
                    for i in range(0, len(figs), 3))
@@ -942,6 +949,7 @@ def reset_trip_table(caps, sp=None):
     RSTn 拉 low 前 BUSPG 先拉低（PLP 接手撐住 VBUS）→ 要等 PLP 放完才 reset，量到的 VIN 不是門檻 → 只看有沒有 ≤ UVLO max。
     → (table, key_point) 或 None"""
     from . import designref as DR
+    from . import wavecheck as WC
     jss = [js for js in caps if js.get("trips")]
     if not jss:
         return None
@@ -980,10 +988,16 @@ def reset_trip_table(caps, sp=None):
         if sp.get("rst_delay_ms"):
             how["rst_rise"] = (f"RSTn（主 C8）拉 high 那一刻的 VBUS；{ic} 過 {rs} 後要等 release delay（設計 "
                                f"{sp.get('rst_delay_ms') or 0:g} ms）才拉高 → 另量 VBUS 過 {rs} typ {sp['rst_rise'][1]:g} V 到 RSTn ↑ 的時間；"
-                               + src["rst_rise"])
-        else:
+                               + src.get("rst_rel", src["rst_rise"]))
+            how["rst_fall"] += (f"；另量 reset delay：VBUS 過 {nm.get('rst_fall_s') or '門檻'} typ {sp['rst_fall'][1]:g} V 到 RSTn ↓ 的時間"
+                                f"（{src.get('rst_det', '')}）")
+        else:                                              # PJ2；12-11「PJ2 reset 輸出不確定有無 release/reset delay」
             how["rst_rise"] = (f"RSTn（主 C8）拉 high 那一刻的 VBUS；{ic}：VBUS 過 {rs} 才開始上電，上電完（CORE POK）"
-                               "再等 nRESET delay 才拉高 → 那一刻 VBUS 會比門檻高，只看有沒有過 min；" + src["rst_rise"])
+                               "再等 nRESET delay 才拉高 → 那一刻 VBUS 會比門檻高，只看有沒有過 min；"
+                               f"另量 release delay：VBUS 過 {rs} typ {sp['rst_rise'][1]:g} V 到 RSTn ↑ 的時間"
+                               f"（{sp.get('rst_rel_note') or '只記錄'}；VIN 階梯時含等下一階的時間）；" + src["rst_rise"])
+            how["rst_fall"] += (f"；另量 reset delay：VBUS 過 {nm.get('rst_fall_s') or '門檻'} typ {sp['rst_fall'][1]:g} V 到 RSTn ↓ 的時間"
+                                f"（{sp.get('rst_det_note') or '只記錄'}）")
         for k in ("rst_fall", "rst_rise"):
             how_vin[k] = how_vin[k].replace("；", "；這幾輪沒有 VBUS 波形（0.116 以前的資料或 VBUS 沒接），退回用 VIN；", 1)
     by = {}
@@ -998,7 +1012,7 @@ def reset_trip_table(caps, sp=None):
         for name, sig, key, sk, kind, sname, alt in items:
             if alt and alt in done:
                 continue
-            vals, ivs, judges, plp_first, dly, vins = [], [], [], False, [], []
+            vals, ivs, judges, plp_first, dly, vins, fdly = [], [], [], False, [], [], []
             for js in its:
                 tr = js.get("trips") or {}
                 x = tr.get(sig) or {}
@@ -1013,6 +1027,8 @@ def reset_trip_table(caps, sp=None):
                 if kind == "vfall":
                     ivs.append((v, v))
                     judges.append(DR.in_spec(v, sp[sk]))
+                    if x.get("fall_delay_ms") is not None:               # 0.119 EQ1：reset（detect）delay
+                        fdly.append(float(x["fall_delay_ms"]))
                     continue
                 if kind == "vrise":
                     ivs.append((v, v))
@@ -1047,9 +1063,31 @@ def reset_trip_table(caps, sp=None):
                 else:
                     words = {"in": f"✓ VBUS 已過 {rs} min（上電完 nRESET delay 後才拉高）", "low": f"⚠ VBUS 還沒到 {rs} 就放開"}
             c = _cmp_txt(judges, words)
-            if dly and sp.get("rst_delay_ms"):
-                c += f"；VBUS 過 {sp[sk][1]:g} V → RSTn ↑ {'、'.join(f'{d:.1f}' for d in dly)} ms（" \
-                     + _dev_txt(dly, float(sp["rst_delay_ms"])).replace("DS 只給 typ", "C_D 設計值") + "）"
+            steps = [float(((js.get("trips") or {}).get("RSTn") or {}).get("rise_step_ms")) for js in its
+                     if ((js.get("trips") or {}).get("RSTn") or {}).get("rise_step_ms") is not None] if kind == "vrise" else []
+            if steps and not sp.get("rst_delay_ms"):                 # PJ2 階梯：最後一階 → RSTn ↑（只記錄）
+                c += f"；release delay：VBUS 最後一階 → RSTn ↑ {'、'.join(f'{d:.3g}' for d in steps)} ms" \
+                     f"（{sp.get('rst_rel_note') or '只記錄'}）"
+            elif dly and not sp.get("rst_delay_ms"):                 # PJ2：不確定有沒有 release delay → 只記錄
+                c += f"；release delay：VBUS 過 {sp[sk][1]:g} V → RSTn ↑ {'、'.join(f'{d:.3g}' for d in dly)} ms" \
+                     f"（{sp.get('rst_rel_note') or '只記錄'}；VIN 階梯時含等下一階的時間）"
+            if dly and sp.get("rst_delay_ms"):                       # EQ1 release delay（12-11：那段也要標記時間）
+                lim = sp.get("rst_delay_lim") or (None, None, None)
+                c += f"；release delay：VBUS 過 {sp[sk][1]:g} V → RSTn ↑ {'、'.join(f'{d:.1f}' for d in dly)} ms（設計 " \
+                     f"{float(sp['rst_delay_ms']):g} ms"
+                if lim[0] is not None and lim[2] is not None:
+                    c += f"，{lim[0]:g}–{lim[2]:g} ms " + ("內 ✓" if all(lim[0] <= d <= lim[2] for d in dly) else "外 ⚠")
+                c += "）"
+            if sig == "RSTn" and kind in ("vfall", "vrise", "fall", "rise"):   # 12-11「Reset rise/fall time 也要標記」
+                ek = "fall" if kind in ("vfall", "fall") else "rise"
+                eds = [((js.get("trips") or {}).get("RSTn") or {}).get(f"{ek}_edge") for js in its]
+                eds = [x for x in eds if x]
+                if eds:
+                    c += "；RSTn " + "、".join(WC.edge_txt(x, ek) for x in eds)
+            if fdly:                                                 # reset（detect）delay：EQ1 CR 沒上件；PJ2 不確定
+                note = sp.get("rst_det_note") or DR.EQ1_RST_DET_NOTE
+                c += f"；reset delay：VBUS 過 {sp[sk][1]:g} V → RSTn ↓ {'、'.join(WC.delay_txt(d) for d in fdly)}" \
+                     f"（{note}" + ("" if "只記錄" in note else "，只記錄") + "）"
             bad += "⚠" in c
             ok += c.startswith("✓")
             on_v = kind in ("vfall", "vrise")
@@ -1337,6 +1375,7 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
                       "vin_fall": (js.get("slew") or {}).get("vin_fall_ms"), "vbus_fall": (js.get("slew") or {}).get("vbus_fall_ms"),
                       "fall": _seq_png(folder, seq, "下電_fall_time.png"),
                       "zoom": _seq_png(folder, seq, "VIN_ramp放大.png"),
+                      "rst": _seq_png(folder, seq, RST_ZOOM_PNG),
                       "img": img if img and os.path.isfile(img) else None, "how": col(row, "觸發方式"),
                       "nv": nv.get("result", ""), "link": nv.get("link", "")})
     if not items or not any(it["img"] for it in items):

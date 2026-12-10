@@ -256,7 +256,8 @@ class ResetTableTest(unittest.TestCase):
         self.assertNotIn(("RSTn 拉 low", "1"), got)                                 # U.2 不用 VIN 比 RSTn
         x = got[("RSTn 拉 high（VBUS）", "2")]
         self.assertIn("release delay 設計 22 ms", x[2])
-        self.assertEqual(x[5], "✓ VBUS 已過 +VDET min（release delay 後才拉高）（1/1）；VBUS 過 7.2 V → RSTn ↑ 21.4 ms（Δ −3 %（C_D 設計值））")
+        self.assertEqual(x[5], "✓ VBUS 已過 +VDET min（release delay 後才拉高）（1/1）；"
+                               "release delay：VBUS 過 7.2 V → RSTn ↑ 21.4 ms（設計 22 ms，14.3–30.8 ms 內 ✓）")   # 0.119：範圍
         self.assertEqual(kp[2], "4 項在 spec 內")
 
     def test_pj2_rstn_on_vbus(self):

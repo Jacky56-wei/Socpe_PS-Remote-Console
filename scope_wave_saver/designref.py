@@ -191,8 +191,17 @@ PLP_SPEC_FALLBACK_EQ1 = {
     "det": (8.108119, 8.47, 8.828566), "reg": (8.909307, 9.353333, 9.748687), "rel": (9.195248, 9.736667, 10.232997),
     "tdly_ms": 25.0, "tss_ms": 16.470588, "uvlo_r": (None, 8.4, 9.0), "uvlo_f": (7.6, 8.0, None),
     "floor": (5.91, 6.0, 6.09), "rst_fall": (5.91, 6.0, 6.09), "rst_rise": (7.092, 7.2, 7.308), "rst_delay_ms": 22.0,
+    "rst_delay_lim": (14.3, 22.0, 30.8),      # release delay（min, typ, max）ms：C_D 2.2 nF × 10⁷，−35 %／+40 %
+    "rst_det_delay_ms": None,                 # reset（detect）delay：CR（C491）NC → 沒有外加延遲
     "hold_ref": (28.06, 25.6, 18.1),          # (負載 W, typ ms, worst ms)：3 A × VBUS_REG 9.35 V
 }
+# 0.119（12-11 使用者：「EQ1 reset ic 有 release delay time／reset delay time，那段也要標記時間出來」）：
+#   R3150 treset（detect output delay）= CR × 10⁷、tdelay（release delay）= CD × 10⁷（DesignSpec_MD/R3150N018A-TR-FE.md p.14／p.17）；
+#   EQ1 線路圖（DesignSpec_MD/EQ1_Circuit_20260717_1_PLP DCN_EVT.md）：CR = C491 NC（NC/100p）、CD = C492 2.2 nF。
+EQ1_RST_DET_NOTE = "CR（C491）沒上件 → 沒有外加 reset delay"
+# 12-11 使用者：「PJ2 reset 輸出不確定有無 release/reset delay」→ PJ2 也量兩段時間，只記錄、不比
+PJ2_RST_DET_NOTE = "PJ2 不確定有沒有 reset delay，只記錄"
+PJ2_RST_REL_NOTE = "PJ2 不確定有沒有 release delay，只記錄；RT5147 POR 預設 nRESET 在 CORE POK 後 8 ms"
 PLP_SPEC_SRC_EQ1 = {
     "det": SGM_DS + " p.5–6 V_FBD falling 0.590–0.619 V × FBD 39k/3k（±1 % R）",
     "reg": SGM_DS + " V_FBR × FBR 43k/3k（±1 % R）",
@@ -202,6 +211,8 @@ PLP_SPEC_SRC_EQ1 = {
     "dvdt": SGM_DS + " p.6／p.19：t_SS = C_SS × 1.4 V ／ 8.5 µA（100 nF → 16.5 ms，VBUS 0→100 %）；10→90 % = × 0.8",
     "pmic": "R3150N018A −VDET（看 VBUS ↓；DesignSpec_MD/ResetIC_Spec.md）",
     "rst_rise": "R3150N018A +VDET（看 VBUS ↑；Autotest_tool resetprofile U2 Reset L→H）＋ release delay C_D 2.2 nF × 10⁷",
+    "rst_det": "R3150N018A treset = CR × 10⁷（p.14）；EQ1 線路圖 C491（CR）NC/100p → 沒上件、沒有外加 reset delay",
+    "rst_rel": "R3150N018A tdelay = CD × 10⁷（p.17，−35 %／+40 %）；EQ1 C492（CD）2.2 nF → 22 ms（14.3–30.8 ms）",
     "rst_fall": "R3150N018A −VDET（看 VBUS ↓；Autotest_tool resetprofile U2 Reset H→L）",
     "hold": "Autotest_tool plpparams（SGM41664 設計組合）：t = ½·C_STR·(VSTR² − VBUS_REG²)·η ／ P；C_STR 1800 µF、"
             "VSTR 31.6 V、η 88 %；worst = 80 % C、VSTR min、VBUS_REG max",
@@ -336,7 +347,9 @@ def plp_spec(vin=None, dut=None):
     #   VIN 往下會先過 MP5519 VBUS_DET（2.74–2.91 V）→ PLP 接手撐住 VBUS，RSTn 要等 VBUS 掉到 AVIN UVLO 才拉 low，
     #   那一刻的 VIN 不是門檻（0.116 用 VIN 比，PLP 先接手時只能看 ≤ UVLO max，常常誤標 ⚠）→ 改用那一刻的 VBUS 比。
     #   拉 high 不比延遲：SYSMON 範圍寬（2.725–3.1 V），nRESET 是上電完（CORE POK）後再等 8 ms，不是固定從某個電壓算起。
+    #   12-11「PJ2 reset 輸出不確定有無 release/reset delay」→ 兩段時間照量（VBUS 過門檻 typ → RSTn），只記錄、不判。
     sp["rst_node"], sp["rst_delay_ms"] = "VBUS", None
+    sp["rst_det_note"], sp["rst_rel_note"] = PJ2_RST_DET_NOTE, PJ2_RST_REL_NOTE     # delay 照量、只記錄
     sp["hold"] = _hold_fn(calc, PLP_SPEC_FALLBACK["hold_ref"])
     sp["src"] = dict(PLP_SPEC_SRC)
     return _finish(sp, "PJ2")
@@ -358,6 +371,11 @@ def _plp_spec_eq1():
             sp["floor"] = _tri(rr["det"])
         if o.get("rst_delay"):
             sp["rst_delay_ms"] = round(float(o["rst_delay"]), 3)
+        try:                                       # release delay 範圍（Autotest_tool plpparams.delay_lim，同一條公式）
+            d0 = P.Design()
+            sp["rst_delay_lim"] = tuple(round(float(x), 3) for x in P.delay_lim(d0.reset_ic, d0.reset_c_nf))
+        except Exception:  # noqa: BLE001
+            pass
 
         def _hold_at(p_w):
             d = P.Design()
@@ -377,6 +395,7 @@ def _plp_spec_eq1():
     sp["tpor_ms"] = round(sp["tdly_ms"] + 0.1 * sp["tss_ms"], 2)
     sp["dvdt_ms"] = round(0.8 * sp["tss_ms"], 2)
     sp["rst_node"] = "VBUS"
+    sp["rst_det_note"], sp["rst_rel_note"] = EQ1_RST_DET_NOTE, None      # release delay 有設計值（rst_delay_ms／lim）
     sp["hold"] = _hold_fn(calc, PLP_SPEC_FALLBACK_EQ1["hold_ref"])
     sp["src"] = dict(PLP_SPEC_SRC_EQ1)
     return _finish(sp, "EQ1")
