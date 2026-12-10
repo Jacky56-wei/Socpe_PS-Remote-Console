@@ -152,6 +152,18 @@ def wait_trig(link, timeout_s, stop_evt=None):
     return False
 
 
+def slave_done(link):
+    """輔已經收完一筆（觸發旗標或 TRIG_MODE 變 STOP）？讀不到 → False"""
+    try:
+        if bool(int(_num(link.q("INR?")) or 0) & INR_NEW_SIGNAL):
+            return True
+        return "STOP" in str(link.q("TRIG_MODE?")).upper()
+    except Disconnected:
+        raise
+    except Exception:  # noqa: BLE001
+        return False
+
+
 def wait_idle(link, to=10.0):
     try:
         r = str(link.q(f"VBS? 'return=app.WaitUntilIdle({to:g})'")).strip()
@@ -2317,8 +2329,13 @@ class Capture:
         t_trig = _dt.datetime.now()
         s_wait = SLAVE_WAIT_S
         if not forced and self._ramp_t1(seq) is not None:          # 12-08：Ramp down 輔觸發後要收到 VBUS 放電到 0 V
-            s_wait = max(SLAVE_WAIT_S, posttrig_s(ss) + 1.0)
+            # 0.104（12-10 實機：Ramp down 輔 2 s/div、觸發後 18 s，等 19 s 每次都判「輔沒觸發」→ 輔 .trc／P 沒存，
+            # 但截圖其實整段都有）：HDO 慢擷取（Slow Acquisition）收完觸發後那段還要處理、旗標才出來 → 多留 30 %＋5 s
+            pt = posttrig_s(ss)
+            s_wait = max(SLAVE_WAIT_S, pt * 1.3 + 5.0) if pt > 0 else SLAVE_WAIT_S
         s_ok = wait_trig(ss, 0.5 if forced else s_wait, self.stop_evt)
+        if not s_ok and not forced and s_wait > SLAVE_WAIT_S and wait_idle(ss, 10.0):
+            s_ok = slave_done(ss)                               # 0.104：等完再確認一次（輔已停 = 有觸發收完）
         if not s_ok and forced:
             s_ok = self._force(ss, SLAVE_WAIT_S)
         if not s_ok:

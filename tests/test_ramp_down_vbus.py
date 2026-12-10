@@ -79,6 +79,26 @@ class Timebase(unittest.TestCase):
     def test_up_unchanged(self):
         self.assertEqual(C.ramp_timebase(0.00165, False, 0.01, 0.06, 0.138, 2.0), (0.01, 0.06))
 
+    def test_slave_done(self):
+        """0.104：慢擷取等逾時後再確認一次——觸發旗標或 TRIG_MODE STOP 都算收完"""
+        class S:
+            def __init__(self, inr, mode):
+                self.inr, self.mode = inr, mode
+
+            def q(self, c):
+                return {"INR?": str(self.inr), "TRIG_MODE?": self.mode}.get(c, "")
+        self.assertTrue(C.slave_done(S(C.INR_NEW_SIGNAL, "SINGLE")))
+        self.assertTrue(C.slave_done(S(0, "STOP")))
+        self.assertFalse(C.slave_done(S(0, "SINGLE")))
+
+    def test_slave_wait_ramp_down(self):
+        """0.104（12-10 實機）：輔 2 s/div、Delay −8 s → 觸發後 18 s；等待要明顯多於 18 s（以前 19 s 每次判沒觸發）"""
+        src = open(C.__file__, encoding="utf-8").read()
+        self.assertIn("pt * 1.3 + 5.0", src)
+        pt = C.posttrig_s(_L(2.0, -8.0))
+        self.assertAlmostEqual(pt, 18.0)
+        self.assertGreaterEqual(pt * 1.3 + 5.0, 28.0)
+
     def test_posttrig(self):
         self.assertAlmostEqual(C.posttrig_s(_L(0.5, -1.0)), 3.5)
         self.assertAlmostEqual(C.pretrig_s(_L(0.5, -1.0)), 1.5)
