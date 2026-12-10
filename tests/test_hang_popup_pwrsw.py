@@ -54,7 +54,7 @@ class PwrswPressTest(unittest.TestCase):
         self.assertEqual(slept, [HP.PWRSW_LONG_S])
         self.assertTrue(self.r.closed)
         self.assertIn("CH2", msg)
-        self.assertIn("6 s", msg)
+        self.assertIn(f"{HP.PWRSW_LONG_S:g} s", msg)                # 12-10 起長按 10 s（「要 5 秒以上主機才會 off」）
 
     def test_release_even_if_sleep_fails(self):
         def boom(_s):

@@ -66,9 +66,10 @@ class PwrSwCycleTest(unittest.TestCase):
         ok, msg = HP.pwrsw_cycle(r, state, log=lambda *_: None, sleep=clk.sleep, now=clk.now, settle_s=0,
                                  on_off=lambda: off.append(clk.t) or "DUT 0 V")
         self.assertTrue(ok, msg)
-        # 按下 0 s → 放開 6 s；短按 11 s → 11.5 s
-        self.assertEqual(r.ev[:4], [(0.0, True), (6.0, False), (11.0, True), (11.5, False)])
-        self.assertEqual(off, [6.0])                                 # 長按放開後才 DUT 斷電
+        # 按下 0 s → 放開 L s（PWRSW_LONG_S：12-10 起 10 s）；等 5 s 短按 → 0.5 s 放開
+        L = HP.PWRSW_LONG_S
+        self.assertEqual(r.ev[:4], [(0.0, True), (L, False), (L + 5.0, True), (L + 5.5, False)])
+        self.assertEqual(off, [L])                                   # 長按放開後才 DUT 斷電
 
     def test_never_alive(self):
         clk = Clock()
@@ -85,7 +86,7 @@ class PwrSwCycleTest(unittest.TestCase):
         e.set()
         ok, _ = HP.pwrsw_cycle(r, lambda: "ok", log=lambda *_: None, stop_evt=e, sleep=clk.sleep, now=clk.now)
         self.assertFalse(ok)
-        self.assertEqual(r.ev, [(0.0, True), (6.0, False)])          # 長按完就停，不再短按開機
+        self.assertEqual(r.ev, [(0.0, True), (HP.PWRSW_LONG_S, False)])   # 長按完就停，不再短按開機
 
 
 class RelaySettingsTest(unittest.TestCase):

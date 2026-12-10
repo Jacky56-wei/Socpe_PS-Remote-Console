@@ -13,6 +13,7 @@ DUT 的 VIN（N6705）不動：重開期間 DUT 照樣有電。
 """
 from __future__ import annotations
 
+import threading
 import time
 
 OFF_S = 5.0           # PS_ON# 放開多久就開機（12-04 使用者：「USB relay … 改為 5 秒開機」）
@@ -52,7 +53,8 @@ LINUX_DROP_DEAD_NVME = (
 POLL_S = 1.0
 # 12-09 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」→ 主機卡住（PS_ON 救不回來，Q-code 00）時
 # 用 PWR_SW 那顆繼電器模擬人手：長按 PWRSW_LONG_S 強制關機 → 等 PWRSW_GAP_S → 短按 PWRSW_SHORT_S 開機
-PWRSW_LONG_S = 6.0
+# 12-10 使用者實測：「pwr_sw 按了之後，要 5 秒以上主機才會 off」→ 6 s 太接近，長按（強制關機）改 10 s
+PWRSW_LONG_S = 10.0
 PWRSW_GAP_S = 5.0
 PWRSW_SHORT_S = 0.5
 PWRSW_BOOT_S = 180.0
@@ -60,6 +62,151 @@ PWRSW_BOOT_S = 180.0
 # 避免 PS_ON 硬切讓 PCH 電源狀態對不上卡 Q-code 00
 PWRSW_SHUTDOWN_S = 60.0     # 送 OS 關機後最多等多久看到連線斷（心跳偵測慢）；等不到 → 長按強制關機
 PWRSW_OFF_SETTLE_S = 15.0   # 連線斷了再等 OS 關完（停在 S5）才短按開機
+BLINK_S = 5.0               # 12-10 使用者：「💡 PS_ON、💡 PWR_SW 改到 5 秒」
+
+# 0.113（12-10 16:10 實機：Test ID 10 Case 9 第 2 輪開機卡 Q-code 31，PWR_SW 自動救 2 次＋手動按都「已按」但主機沒反應；
+# 重開程式後讀回 PS_ON（CH1）吸合——整輪沒有叫 CH1 吸合；拔插繼電器 USB 才恢復）：
+#  · 同一時間只跑一個繼電器動作（16:22 重開程式後兩次「重開測試主機」疊在 CH2、💡 又插進來把長按切斷）
+#  · PWR_SW 開機前先確認 PS_ON 在開機狀態（pson_check）
+#  · 💡 測完回到正常狀態（不是回到讀到的狀態：讀到的是亂掉的狀態就會又把 PSU 斷掉）
+_ACT = {"lock": threading.Lock(), "what": "", "t0": 0.0}
+# 12-10 使用者：「PS_ON；PWR_SW 要差 5 秒才能動其中一個」→ 一路動完，另一路至少隔 RELAY_GAP_S 才能動（同一路照原本的間隔）
+RELAY_GAP_S = 5.0
+_LAST = {}           # {通道: 這一路最後一次動作結束的時間（monotonic）}
+
+
+class RelayBusy(RuntimeError):
+    """手動按鈕：繼電器正在做別的動作"""
+
+
+def gap_left(ch, now=time.monotonic):
+    """ch 這一路還要等幾秒才能動（另一路動完未滿 RELAY_GAP_S）；不用等 → 0（比現在還晚的時間＝別的時鐘記的，不算）"""
+    t_now = now()
+    ago = [t_now - t for c, t in _LAST.items() if c != ch and 0.0 <= t_now - t < RELAY_GAP_S]
+    return max(0.0, RELAY_GAP_S - min(ago)) if ago else 0.0
+
+
+def mark(ch, now=time.monotonic):
+    """記下 ch 這一路剛動完（之後別路要隔 RELAY_GAP_S）"""
+    if ch is not None:
+        _LAST[ch] = now()
+
+
+def gap_wait(ch, sleep=time.sleep, now=time.monotonic, log=None):
+    """另一路動完未滿 RELAY_GAP_S → 等滿；→ 等了幾秒"""
+    left = gap_left(ch, now)
+    if left > 0.05:
+        if log is not None:
+            log(f"⏳ PS_ON／PWR_SW 至少隔 {RELAY_GAP_S:g} s：CH{ch} 再等 {left:.1f} s 才動")
+        sleep(left)
+        return left
+    return 0.0
+
+
+class acting:
+    """with acting("PWR_SW 長按", ch=2): …　同一時間只跑一個繼電器動作；ch 有給 → 進來先等另一路滿 RELAY_GAP_S、出去記時間。
+    wait=True（自動流程）→ 等前一個做完；wait=False（手動按鈕）→ 正在動作就丟 RelayBusy（不排隊，不會越按越多）"""
+
+    def __init__(self, what, wait=True, now=time.monotonic, ch=None, sleep=time.sleep, log=None):
+        self.what, self.wait, self.now, self.ch, self.sleep, self.log = what, wait, now, ch, sleep, log
+        self.waited = 0.0
+
+    def __enter__(self):
+        if self.wait:
+            _ACT["lock"].acquire()
+        elif not _ACT["lock"].acquire(blocking=False):
+            raise RelayBusy(f"繼電器正在動作：{_ACT['what'] or '…'}（{self.now() - _ACT['t0']:.0f} s）→ 等做完再按")
+        _ACT["what"], _ACT["t0"] = self.what, self.now()
+        try:
+            if self.ch is not None:
+                self.waited = gap_wait(self.ch, self.sleep, self.now, self.log)
+        except BaseException:
+            _ACT["what"] = ""
+            _ACT["lock"].release()
+            raise
+        return self
+
+    def __exit__(self, *_exc):
+        mark(self.ch, self.now)
+        _ACT["what"] = ""
+        _ACT["lock"].release()
+        return False
+
+
+def relay_name(r):
+    """Relay → 「USBRelay2 序號 959BI」（log 用：看得出是哪一塊板）"""
+    idn = str(getattr(r, "idn", "") or "").replace("（共用）", "")
+    parts = [p.strip() for p in idn.split("·") if p.strip()]
+    keep = [p for p in parts if (p.startswith("USBRelay") and "HID" not in p) or p.startswith("序號")]
+    return " ".join(keep) or (parts[0] if parts else "USB 繼電器")
+
+
+def _guard_notes(r):
+    """u2core.usbrelay 整板讀回檢查（Autotest_tool 0.325 起）這次發現的異常；舊版沒有 → 空"""
+    return str(getattr(r, "last_guard", "") or "")
+
+
+def relay_health(S, ps=None, sw=None):
+    """讀回繼電器板 → [說明]（正常 → []）。ps／sw = (通道, 接法)。
+    PS_ON 正常 = 開機狀態（PSU 有電）；PWR_SW 正常 = 沒按。Autotest_tool 0.325 起再加整塊板跟程式設定的比對（Relay.health）"""
+    from u2core import usbrelay as UR
+    out = []
+    for name, cfg, normal_host in (("PS_ON", ps, True), ("PWR_SW", sw, False)):
+        if not cfg:
+            continue
+        ch = ch_override(cfg[0])
+        if ch is None:
+            continue
+        r = open_relay(S, ch, (cfg[1] if len(cfg) > 1 else "") or ("NC" if name == "PS_ON" else "NO"))
+        try:
+            g = r.b.get(r.channel) if getattr(r, "b", None) is not None else None
+            want = UR.energize_for(normal_host, r.wiring)
+            if g is not None and bool(g) != bool(want):
+                out.append(f"{name}（CH{ch}）讀回{'吸合' if g else '釋放'}，正常應該{'吸合' if want else '釋放'}"
+                           + ("（= PSU 斷電狀態）" if name == "PS_ON" else "（= 電源鍵一直按著）"))
+            h = getattr(r, "health", None)
+            if callable(h) and name == "PS_ON":
+                ok, why = h()
+                if not ok and why:
+                    out.append(why)
+        finally:
+            try:
+                r.close()
+            except Exception:  # noqa: BLE001
+                pass
+    seen, uniq = set(), []
+    for m in out:
+        if m not in seen:
+            seen.add(m)
+            uniq.append(m)
+    return uniq
+
+
+def pson_check(S, ps, now=time.monotonic):
+    """PWR_SW 開機前確認 PS_ON 繼電器在「開機」狀態（PSU 有電）。ps = (通道, 接法)；沒設／讀不到 → 不做、回 ""。
+    不是開機狀態（例：讀回吸合，NC 接法 = PSU 被斷電；程式沒叫它）→ 改回開機、回一行說明（寫 log）"""
+    if not ps:
+        return ""
+    ch = ch_override(ps[0])
+    if ch is None:
+        return ""
+    from u2core import usbrelay as UR
+    r = open_relay(S, ch, (ps[1] if len(ps) > 1 else "") or "NC")
+    try:
+        g = r.b.get(r.channel) if getattr(r, "b", None) is not None else None
+        want = UR.energize_for(True, r.wiring)
+        if g is None or bool(g) == bool(want):
+            return ""
+        r.host(True)
+        mark(ch, now)                                     # 改了 PS_ON → PWR_SW 要隔 RELAY_GAP_S 才按
+        return (f"⚠ PS_ON（CH{ch}）讀回{'吸合' if g else '釋放'} = PSU 斷電狀態（程式沒叫它）→ 已改回開機"
+                f"（{'吸合' if want else '釋放'}）再按 PWR_SW［{relay_name(r)}］；繼電器板可能被干擾過，"
+                "按了沒動作請拔插繼電器 USB")
+    finally:
+        try:
+            r.close()
+        except Exception:  # noqa: BLE001
+            pass
 
 
 def os_shutdown(link):
@@ -130,20 +277,34 @@ def open_relay(S, ch=None, wiring=None):
 
 
 def pwrsw_cycle(relay, state, log=print, stop_evt=None, long_s=PWRSW_LONG_S, gap_s=PWRSW_GAP_S, short_s=PWRSW_SHORT_S,
-                boot_s=PWRSW_BOOT_S, settle_s=SETTLE_S, sleep=time.sleep, now=time.monotonic, on_off=None):
+                boot_s=PWRSW_BOOT_S, settle_s=SETTLE_S, sleep=time.sleep, now=time.monotonic, on_off=None, pson=None):
     """PWR_SW 繼電器模擬按電源鍵：長按 long_s（強制關機）→ 放開等 gap_s（on_off：這時候做的事，例如 DUT 斷電）
-    → 短按 short_s（開機）→ 等測試主機連回（state()=="ok"，最多 boot_s）→ settle_s。relay.host(True) = 按下。
-    → (成功, 說明)"""
+    → 短按 short_s（開機；pson：按之前確認 PS_ON 在開機狀態）→ 等測試主機連回（state()=="ok"，最多 boot_s）→ settle_s。
+    relay.host(True) = 按下。→ (成功, 說明)"""
     def stopped():
         return stop_evt is not None and stop_evt.is_set()
 
-    def press(sec, what):
-        log(f"⏻ PWR_SW {what}（{sec:g} s）")
-        relay.host(True)
-        try:
-            sleep(sec)
-        finally:
-            relay.host(False)
+    ch = getattr(relay, "channel", None)
+
+    def press(sec, what, pre=None):
+        with acting(f"PWR_SW {what}", ch=ch, sleep=sleep, now=now, log=log):
+            if pre is not None:
+                try:
+                    m = pre()
+                    if m:
+                        log(m)
+                except Exception as e:  # noqa: BLE001
+                    log(f"⚠ 開機前確認 PS_ON 失敗：{type(e).__name__}: {e}")
+                gap_wait(ch, sleep, now, log)               # 剛改過 PS_ON → 隔 RELAY_GAP_S 才按 PWR_SW
+            log(f"⏻ PWR_SW {what}（{sec:g} s）")
+            relay.host(True)
+            try:
+                sleep(sec)
+            finally:
+                relay.host(False)
+    if hasattr(relay, "on_note"):
+        relay.on_note = log
+    log(f"⏻ PWR_SW 繼電器：{relay_name(relay)} CH{getattr(relay, 'channel', '?')}")
     press(long_s, "長按：強制關機")
     if on_off is not None:
         try:
@@ -158,7 +319,7 @@ def pwrsw_cycle(relay, state, log=print, stop_evt=None, long_s=PWRSW_LONG_S, gap
         sleep(min(POLL_S, gap))
     if stopped():
         return False, "已停止"
-    press(short_s, "短按：開機")
+    press(short_s, "短按：開機", pson)
     t_on = now()
     while not stopped():
         if state() == "ok":
@@ -172,10 +333,12 @@ def pwrsw_cycle(relay, state, log=print, stop_evt=None, long_s=PWRSW_LONG_S, gap
     return True, f"PWR_SW 長按關機再開機後 {now() - t_on:.0f} s 連回"
 
 
-def pwrsw_recover(S, state, ch, wiring="NO", log=print, stop_evt=None, **kw):
-    """開 PWR_SW 那顆繼電器 → pwrsw_cycle → 關。ch 沒設 → (False, …)"""
+def pwrsw_recover(S, state, ch, wiring="NO", log=print, stop_evt=None, ps=None, **kw):
+    """開 PWR_SW 那顆繼電器 → pwrsw_cycle → 關。ch 沒設 → (False, …)。ps = PS_ON (通道, 接法)：短按開機前確認 PS_ON"""
     if ch_override(ch) is None:
         return False, "沒設 PWR_SW 繼電器通道"
+    if ps and "pson" not in kw:
+        kw["pson"] = lambda: pson_check(S, ps)
     try:
         r = open_relay(S, ch, wiring or "NO")
     except Exception as e:  # noqa: BLE001
@@ -190,7 +353,7 @@ def pwrsw_recover(S, state, ch, wiring="NO", log=print, stop_evt=None, **kw):
 
 
 def pwrsw_reboot_cycle(relay, state, log=print, stop_evt=None, shutdown=None, during_off=None, retry_off=None,
-                       on_boot=None, note=None, off_s=OFF_S, boot_s=BOOT_S, settle_s=SETTLE_S, poll_s=POLL_S,
+                       on_boot=None, note=None, pson=None, off_s=OFF_S, boot_s=BOOT_S, settle_s=SETTLE_S, poll_s=POLL_S,
                        retry_after_s=RETRY_AFTER_S, retries=RETRIES, shutdown_s=PWRSW_SHUTDOWN_S,
                        off_settle_s=PWRSW_OFF_SETTLE_S, long_s=PWRSW_LONG_S, short_s=PWRSW_SHORT_S,
                        sleep=time.sleep, now=time.monotonic):
@@ -198,17 +361,24 @@ def pwrsw_reboot_cycle(relay, state, log=print, stop_evt=None, shutdown=None, du
     → PWR_SW 短按開機（on_boot() 緊接著做）→ 等斷線後連回 → settle_s。PS_ON 繼電器完全不動。
     - 主機沒連著／關機指令送不出去／shutdown_s 內連線沒斷 → PWR_SW 長按 long_s 強制關機
     - 開機 retry_after_s 還沒連回 → 長按強制關機 → retry_off()（DUT 斷電）→ 短按再開一次（最多 retries 次）
+    - pson：每次短按開機前先確認 PS_ON 在開機狀態（0.113）；每次按都鎖住繼電器（acting），不會跟別的動作疊在一起
     relay.host(True) = 按下電源鍵。→ (成功, 說明)；結束前一定放開電源鍵"""
     def stopped():
         return stop_evt is not None and stop_evt.is_set()
 
-    def press(sec, what):
-        log(f"⏻ PWR_SW {what}（{sec:g} s）")
-        relay.host(True)
-        try:
-            sleep(sec)
-        finally:
-            relay.host(False)
+    ch = getattr(relay, "channel", None)
+
+    def press(sec, what, pre=None):
+        with acting(f"PWR_SW {what}", ch=ch, sleep=sleep, now=now, log=log):
+            if pre is not None:
+                run_hook(pre, "開機前確認 PS_ON ")
+                gap_wait(ch, sleep, now, log)               # 剛改過 PS_ON → 隔 RELAY_GAP_S 才按 PWR_SW
+            log(f"⏻ PWR_SW {what}（{sec:g} s）")
+            relay.host(True)
+            try:
+                sleep(sec)
+            finally:
+                relay.host(False)
 
     def run_hook(fn, what):
         if fn is None:
@@ -261,7 +431,7 @@ def pwrsw_reboot_cycle(relay, state, log=print, stop_evt=None, shutdown=None, du
         if stopped():
             return False, "使用者停止"
         seen_lost = state() != "ok"
-        press(short_s, "短按：開機")
+        press(short_s, "短按：開機", pson)
         t_on = t_note = now()
         run_hook(on_boot, "開機瞬間的動作")
         log(f"⏻ 等測試主機開機連回（最多 {boot_s:g} s）")
@@ -282,7 +452,7 @@ def pwrsw_reboot_cycle(relay, state, log=print, stop_evt=None, shutdown=None, du
                     if stopped():
                         return False, "使用者停止"
                     sleep(poll_s)
-                press(short_s, "短按：開機")
+                press(short_s, "短按：開機", pson)
                 t_on = t_note = now()
                 seen_lost = True
                 continue
@@ -311,10 +481,13 @@ def pwrsw_reboot_cycle(relay, state, log=print, stop_evt=None, shutdown=None, du
             pass
 
 
-def pwrsw_reboot(S, state, ch, wiring="NO", link=None, log=print, stop_evt=None, **kw):
-    """開 PWR_SW 繼電器 → pwrsw_reboot_cycle（link 有給 → OS 關機用 os_shutdown(link)）→ 關。→ (成功, 說明)"""
+def pwrsw_reboot(S, state, ch, wiring="NO", link=None, log=print, stop_evt=None, ps=None, **kw):
+    """開 PWR_SW 繼電器 → pwrsw_reboot_cycle（link 有給 → OS 關機用 os_shutdown(link)）→ 關。→ (成功, 說明)
+    ps = PS_ON (通道, 接法)：每次短按開機前確認 PS_ON 在開機狀態（0.113）"""
     if ch_override(ch) is None:
         return False, "沒設 PWR_SW 繼電器通道"
+    if ps and "pson" not in kw:
+        kw["pson"] = lambda: pson_check(S, ps)
     try:
         r = open_relay(S, ch, wiring or "NO")
     except Exception as e:  # noqa: BLE001
@@ -330,61 +503,83 @@ def pwrsw_reboot(S, state, ch, wiring="NO", link=None, log=print, stop_evt=None,
             pass
 
 
-def pwrsw_press(S, ch, wiring="NO", secs=PWRSW_SHORT_S, sleep=time.sleep, now=time.monotonic):
+def pwrsw_press(S, ch, wiring="NO", secs=PWRSW_SHORT_S, sleep=time.sleep, now=time.monotonic, ps=None):
     """12-10 使用者：「下了 pwr_sw 也沒反應」「按了沒跳出」→ 暫停等主機的提示視窗可以手動按 PWR_SW：
     PWR_SW 那顆繼電器按住 secs 秒再放開（長按 PWRSW_LONG_S = 強制關機；短按 PWRSW_SHORT_S = 開機）。→ 說明
-    「PWR_SW 也要有」interval：長按放開未滿 PWRSW_MIN_OFF_S 就按短按 → 先等滿"""
+    「PWR_SW 也要有」interval：長按放開未滿 PWRSW_MIN_OFF_S 就按短按 → 先等滿。
+    0.113：繼電器正在做別的動作 → RelayBusy（不排隊）；短按前確認 PS_ON（ps）在開機狀態；說明寫出是哪塊板"""
     if ch_override(ch) is None:
         raise ValueError("沒設 PWR_SW 繼電器通道")
     long_ = secs >= 2.0
-    waited = 0.0
-    t_l = _PWRSW_LAST_OFF.get("t")
-    if not long_ and t_l is not None:
-        waited = PWRSW_MIN_OFF_S - (now() - t_l)
-        if waited > 0:
-            sleep(waited)
-    r = open_relay(S, ch, wiring or "NO")
-    try:
-        r.host(True)
+    n = ch_override(ch)
+    with acting(f"手動 PWR_SW {'長按' if long_ else '短按'} {secs:g} s", wait=False, now=now, ch=n, sleep=sleep) as act:
+        waited = 0.0
+        t_l = _PWRSW_LAST_OFF.get("t")
+        if not long_ and t_l is not None:
+            waited = PWRSW_MIN_OFF_S - (now() - t_l)
+            if waited > 0:
+                sleep(waited)
+        pre = pson_check(S, ps, now=now) if (ps and not long_) else ""
+        gap = act.waited + (gap_wait(n, sleep, now) if pre else 0.0)
+        r = open_relay(S, ch, wiring or "NO")
         try:
-            sleep(secs)
-        finally:
-            r.host(False)
-            if long_:
-                _PWRSW_LAST_OFF["t"] = now()
-            else:
-                _PWRSW_LAST_OFF["t"] = None
-        return (f"PWR_SW CH{r.channel} 按住 {secs:g} s 已放開"
+            r.host(True)
+            try:
+                sleep(secs)
+            finally:
+                r.host(False)
+                if long_:
+                    _PWRSW_LAST_OFF["t"] = now()
+                else:
+                    _PWRSW_LAST_OFF["t"] = None
+            g = _guard_notes(r)
+            return ((pre + "；") if pre else "") + (
+                f"PWR_SW CH{r.channel} 按住 {secs:g} s 已放開［{relay_name(r)}］"
                 + (f"（長按關機才 {PWRSW_MIN_OFF_S - waited:.1f} s → 先等 {waited:.1f} s 才按，至少間隔 {PWRSW_MIN_OFF_S:g} s）"
-                   if waited > 0 else ""))
-    finally:
-        try:
-            r.close()
-        except Exception:  # noqa: BLE001
-            pass
+                   if waited > 0 else "")
+                + (f"（跟 PS_ON 至少隔 {RELAY_GAP_S:g} s：先等 {gap:.1f} s 才按）" if gap > 0.05 else "")
+                + (f"；{g}" if g else ""))
+        finally:
+            try:
+                r.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
-def relay_blink(S, ch, secs=0.6, sleep=time.sleep):
-    """找哪顆繼電器接哪裡：CHn 反轉 secs 秒再回原狀（看繼電器板的燈／聽喀聲）→ 說明。
-    注意：PS_ON 那顆反轉 = 主機斷電；PWR_SW 那顆 = 按一下電源鍵。
-    12-10「PS_ON 不能馬上 on-off-on」→ gui 點 PS_ON 用 secs = PSON_MIN_OFF_S"""
+def relay_blink(S, ch, secs=BLINK_S, sleep=time.sleep, normal=None, now=time.monotonic):
+    """找哪顆繼電器接哪裡：CHn 反轉 secs 秒再回來（看繼電器板的燈／聽喀聲）→ 說明。
+    注意：PS_ON 那顆反轉 = 主機斷電；PWR_SW 那顆 = 按住電源鍵（5 s = 長按，開著的主機會被強制關機）。
+    12-10「PS_ON 不能馬上 on-off-on」→ 至少 PSON_MIN_OFF_S；12-10 使用者「💡 PS_ON、💡 PWR_SW 改到 5 秒」→ BLINK_S。
+    0.113：normal（正常狀態：吸合 True／釋放 False）有給 → 從正常狀態反轉、測完回到正常狀態；
+    讀到的不是正常狀態（板子狀態亂掉，例：PS_ON 讀回吸合 = PSU 被斷電）→ 說明裡寫出來、測完一樣回到正常狀態。
+    沒給 → 照舊回到讀到的狀態。繼電器正在做別的動作 → RelayBusy"""
     if ch_override(ch) is None:
         raise ValueError(f"通道要 1–8：{ch}")
-    r = open_relay(S, ch, "NO")
-    try:
-        g = r.b.get(r.channel) if r.b is not None else None
-        before = bool(g) if g is not None else False
-        r.set_relay(not before)
+    n = ch_override(ch)
+    with acting(f"💡 CH{n} 測試 {secs:g} s", wait=False, ch=n, sleep=sleep, now=now) as act:
+        r = open_relay(S, ch, "NO")
         try:
-            sleep(secs)
+            g = r.b.get(r.channel) if r.b is not None else None
+            before = bool(g) if g is not None else False
+            base = before if normal is None else bool(normal)
+            r.set_relay(not base)
+            try:
+                sleep(secs)
+            finally:
+                r.set_relay(base)
+            st = lambda v: "吸合" if v else "釋放"          # noqa: E731
+            txt = (f"CH{r.channel}：{st(base)} → {st(not base)} {secs:g} s 再回到{st(base)}［{relay_name(r)}］"
+                   + (f"（跟另一路至少隔 {RELAY_GAP_S:g} s：先等 {act.waited:.1f} s）" if act.waited > 0.05 else ""))
+            if normal is not None and g is not None and before != base:
+                txt += (f"（⚠ 原本讀回{st(before)}，不是正常狀態 → 已回到{st(base)}；"
+                        "繼電器板可能被干擾過，按了沒動作請拔插繼電器 USB）")
+            gn = _guard_notes(r)
+            return txt + (f"；{gn}" if gn else "")
         finally:
-            r.set_relay(before)
-        return f"CH{r.channel}：{'釋放 → 吸合' if not before else '吸合 → 釋放'} {secs:g} s 再回到{'吸合' if before else '釋放'}"
-    finally:
-        try:
-            r.close()
-        except Exception:  # noqa: BLE001
-            pass
+            try:
+                r.close()
+            except Exception:  # noqa: BLE001
+                pass
 
 
 def pson_on(relay, t_off, log=print, sleep=time.sleep, now=time.monotonic, min_off=PSON_MIN_OFF_S):
@@ -393,7 +588,10 @@ def pson_on(relay, t_off, log=print, sleep=time.sleep, now=time.monotonic, min_o
     if left > 0.05:
         log(f"⏻ PS_ON# 放開才 {now() - t_off:.1f} s → 再等 {left:.1f} s 才拉低開機（斷電太短主機會卡 Q-code 00）")
         sleep(left)
+    ch = getattr(relay, "channel", None)
+    gap_wait(ch, sleep, now, log)                         # 12-10：PWR_SW 剛動過 → PS_ON 至少隔 RELAY_GAP_S
     relay.host(True)
+    mark(ch, now)
     return now() - t_off
 
 
@@ -434,7 +632,9 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
                 log(f"⚠ 測試主機關機指令送不出去（{type(e).__name__}: {e}）→ 直接放開 PS_ON")
             t0 = now()
         log(f"⏻ 測試主機重開：PS_ON# 放開（{relay.desc() if hasattr(relay, 'desc') else 'USB 繼電器'}）")
+        gap_wait(getattr(relay, "channel", None), sleep, now, log)   # 12-10：PS_ON／PWR_SW 至少隔 RELAY_GAP_S
         relay.host(False)
+        mark(getattr(relay, "channel", None), now)
         t_rel = now()
         if during_off is not None:
             try:
@@ -482,7 +682,9 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
                 w = why()
                 log(f"⏻ 開機 {now() - t_on:.0f} s 還沒連回（平常約 50 s）" + (f"（自動連線：{w}）" if w else "")
                     + f" → PS_ON 再重開一次（第 {n_retry} 次" + ("，DUT 先斷電" if retry_off is not None else "") + "）")
+                gap_wait(getattr(relay, "channel", None), sleep, now, log)
                 relay.host(False)
+                mark(getattr(relay, "channel", None), now)
                 t_off = t_rel = now()
                 if retry_off is not None:
                     try:
