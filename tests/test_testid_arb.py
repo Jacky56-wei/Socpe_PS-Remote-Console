@@ -156,6 +156,16 @@ class ForcedCaptureTest(unittest.TestCase):
         with open(os.path.join(cap.run_dir, name), encoding="utf-8-sig") as f:
             return list(csv.DictReader(f))
 
+    def test_sv11_vin_on_width(self):
+        """12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ 每次擷取 P 量測多一列 VIN WID（ON 時間）"""
+        p = _defaults("SV11", t="150")
+        cap, logs = self._run("SV11", p)
+        rows = self._rows(cap, "P量測整理.csv")
+        wid = [r for r in rows if r["參數"] == "WID"]
+        self.assertTrue(wid, [r["參數"] for r in rows][:12])
+        self.assertTrue(all(r["示波器"] == "6104B" and r["訊號"] == "VIN" and r["P"] == "P7" for r in wid), wid[:1])
+        self.assertTrue(any("VIN ON 時間" in x for x in logs), logs[-8:])
+
     def test_sv10_no_trigger_forced_and_saved(self):
         p = _defaults("SV10", pct="90/110", dwell="0.05s")
         cap, logs = self._run("SV10", p, slope="NEG")      # 12-04 起 Test ID 10 冷開機 RSTn ↑；用 ↓ 造「沒觸發」
