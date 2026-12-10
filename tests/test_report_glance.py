@@ -2,7 +2,7 @@
 """0.108（2026-12-10 擁有者：「評估測報 html 重點結論排版調整，pm/rd/dqa 等都會看，要一目了然」→「這種方式呈現」「全改」；
 「HTML 檔名：案子 容量 版本-test id sv item_日期」）：
 - case_summary：一句結論、DUT FAIL／環境異常分開計數、需關注、N 輪符號、關鍵實測（N 輪範圍）、DUT 一行、判定依據
-- report_name：PJ2 960G A1-TestID3 Voltage ramp_20261210.html；find_report 找新檔名（沒有才舊的 報告.html）"""
+- report_name：TestID3_Voltage ramp_PJ2_960G_A1_20261210.html（0.112 同資料夾規則）；find_report 找新檔名（沒有才舊的 報告.html）"""
 from __future__ import annotations
 
 import datetime
@@ -115,18 +115,19 @@ class CaseSummaryGlanceTest(unittest.TestCase):
 
 
 class ReportNameTest(unittest.TestCase):
+    """0.112（12-10「HTML 也是如此 rule」）：HTML 檔名 = 整輪資料夾同一條規則 TestID_SV Item_案子_容量_版本_日期"""
     def test_full(self):
         info = {"dut_manual": {"model": "PJ2", "cap": "960G", "pcba_rev": "A1"}, "arb": {"name": "Test ID 3 · Voltage ramp"},
                 "start": "2026-12-10 09:00:00"}
-        self.assertEqual(RP.report_name(info), "PJ2 960G A1-TestID3 Voltage ramp_20261210.html")
+        self.assertEqual(RP.report_name(info), "TestID3_Voltage ramp_PJ2_960G_A1_20261210.html")
 
     def test_chamber_and_slash(self):
         info = dict(INFO, temp_c=25)
-        self.assertEqual(RP.report_name(info), "PJ2 960G A1-TestID11 Instant ON-OFF_25C_20261210.html")
+        self.assertEqual(RP.report_name(info), "TestID11_Instant ON-OFF_PJ2_960G_A1_25C_20261210.html")
 
     def test_empty_dut_and_no_start(self):
         n = RP.report_name({"arb": {"name": "Test ID 10 · VIN margin"}}, today=datetime.date(2026, 12, 11))
-        self.assertEqual(n, "TestID10 VIN margin_20261211.html")
+        self.assertEqual(n, "TestID10_VIN margin_20261211.html")
         self.assertEqual(RP.report_name({}, today=datetime.date(2026, 12, 11)), "擷取_20261211.html")
 
     def test_find_report_prefers_new_name(self):
@@ -136,7 +137,7 @@ class ReportNameTest(unittest.TestCase):
         open(old, "w").close()
         self.assertEqual(RP.find_report(d), old)
         time.sleep(0.01)
-        new = os.path.join(d, "PJ2 960G A1-TestID3 Voltage ramp_20261210.html")
+        new = os.path.join(d, "TestID3_Voltage ramp_PJ2_960G_A1_20261210.html")
         open(new, "w").close()
         os.utime(old, None)                                       # 舊檔比較新也要選新檔名
         self.assertEqual(RP.find_report(d), new)

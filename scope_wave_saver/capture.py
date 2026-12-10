@@ -23,8 +23,8 @@
   7a. 各 rail Rise／Fall time、Δt（對 VIN）＋ 跨次數平均 → rail_時序整理.csv（railstat.py；12-02 使用者要的整理表）
   7b. 上電後自動 NVMe rescan（選用，nvmecheck.py 背景執行）→ 判定寫入 summary.csv、info.json、nvme_check.log
   8. summary.csv 加一列（序號、時間、上電 / 下電、觸發方式、輔有沒有觸發、ARB、NVMe 認碟判定）
-  9. 全部結束 → HTML 報告（report.py；檔名 案子 容量 版本-TestIDn SV item_日期.html：測試資訊、儀器型號、中控電腦、結果總覽、Test ID 結果、Rail 時序整理、每次上下實圖）
-資料夾：<存到>\\TestID10_Voltage margin_20261209\\0001_Case01\\0001_TID10_Case01_Loop1_畫面_上下.png …、summary.csv 在整輪資料夾。
+  9. 全部結束 → HTML 報告（report.py；檔名同資料夾 TestIDn_SV item_案子_容量_版本_日期.html：測試資訊、儀器型號、中控電腦、結果總覽、Test ID 結果、Rail 時序整理、每次上下實圖）
+資料夾：<存到>\\TestID10_Voltage margin_PJ2_960G_A1_20261210\\0001_Case01_第1輪\\0001_TID10_Case01_Loop1_畫面_上下.png …、summary.csv 在整輪資料夾。
 """
 from __future__ import annotations
 
@@ -328,26 +328,18 @@ _BAD_CH = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 def run_name(cfg, today=None):
     """整輪資料夾名稱。12-09 使用者：「主資料夾名稱：Test ID sv item_日期」
-    → TestID10_Voltage margin_20261209；溫箱溫度點 → TestID10_Voltage margin_25C_20261209；
-    非 Test ID 的 ARB → 範本名稱（自訂 ARB…）；沒有 ARB（只擷取）→ 擷取_20261209"""
+    → 12-10 使用者：「資料夾名改為這樣 TestID_SV Item_案子_容量_版本_日期」（naming.build，HTML 檔名同一條規則）
+    → TestID10_Voltage margin_PJ2_960G_A1_20261210；④ DUT 欄位空的省略；溫箱溫度點 → …_A1_25C_20261210；
+    非 Test ID 的 ARB → 範本名稱（自訂 ARB…）；沒有 ARB（只擷取）→ 擷取_…"""
     from . import arbtpl as T
+    from . import naming as NM
     tpl = ""
     try:
         tpl = ((cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl", "")
     except (AttributeError, IndexError, TypeError):
         tpl = ""
     name = T.TPL_NAME.get(tpl, "") if tpl and tpl != "NONE" else ""
-    m = re.match(r"Test ID (\d+)\s*·\s*(.+)", name)
-    head = f"TestID{m.group(1)}_{m.group(2)}" if m else (name or "擷取")
-    head = _BAD_CH.sub("-", head).strip(" .")
-    parts = [head]
-    if cfg.get("temp_c") is not None:
-        try:
-            parts.append(f"{float(cfg['temp_c']):g}C")
-        except (TypeError, ValueError):
-            pass
-    parts.append((today or _dt.date.today()).strftime("%Y%m%d"))
-    return "_".join(parts)
+    return NM.build(name, cfg.get("dut"), cfg.get("temp_c"), (today or _dt.date.today()).strftime("%Y%m%d"))
 
 
 def unique_dir(base, name):

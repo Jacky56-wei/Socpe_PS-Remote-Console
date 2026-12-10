@@ -9,6 +9,15 @@
 
 ## 更新紀錄
 
+## 0.112 整輪資料夾、HTML 報告檔名：TestID_SV Item_案子_容量_版本_日期（2026-12-10）
+
+- 使用者：「資料夾名改為這樣 TestID_SV Item_案子_容量_版本_日期」「HTML 也是如此 rule」→ 兩個用同一條規則（新模組 `naming.py`）：
+  - 資料夾：`TestID10_Voltage margin_PJ2_960G_A1_20261210`（原 `TestID10_Voltage margin_20261210`）
+  - HTML：`TestID10_Voltage margin_PJ2_960G_A1_20261210.html`（取代 0.108 的「PJ2 960G A1-TestID…」）
+  - 案子／容量／版本取 ④ DUT 欄位（型號、容量、PCBA 版本），空的省略；溫箱溫度點多 `_25C`（日期前）；日期 = 測試開始日；`/` 等檔名不能用的字換 `-`；同一天再跑資料夾照舊加 `_2`。
+  - 舊的 `報告.html`、舊資料夾照樣找得到、重產。GUI 提示、操作手冊同步。
+- 測試：`tests/test_run_folder_name.py`（DUT 欄位、溫度點、HTML 跟資料夾同規則）、`tests/test_report_glance.py`。
+
 ## 0.111 報告摘要多 WARN 狀態（AER／SMART）＋ PCIe link 欄（2026-12-10）
 
 - 使用者（附圖 Test case 結果表）：「是否多一個 nvme 狀態值比如說 AEN (WARN)」「沒說明到 GEN5/4LANE result」：
@@ -999,7 +1008,7 @@
 | ④ 自動認碟 | 測試主機（開程式自動連線：Windows w2agent／Linux u2agent，同 All in Test）：PCIe rescan → `nvme list`／link／SMART → OK／掉盤／降速／降寬；ARB 每個 case 後自動跑 |
 | 右欄 | 兩台 SCREEN_DUMP 上下接合（輔上主下）、**Rail 時序整理**（各 rail Rise／Fall time、Δt 對 VIN，本次＋平均）、擷取結果、NVMe 認碟表 |
 
-| HTML 報告 | 結束自動產生 HTML 報告（檔名 `案子 容量 版本-TestIDn SV item_日期.html`；All in Test 同版面：摘要頁＋完整附錄；表頭、Test ID 結果、Rail 時序整理、每個 ARB case 的實圖＋ARB 波形＋各通道波形） |
+| HTML 報告 | 結束自動產生 HTML 報告（檔名同資料夾 `TestIDn_SV item_案子_容量_版本_日期.html`；All in Test 同版面：摘要頁＋完整附錄；表頭、Test ID 結果、Rail 時序整理、每個 ARB case 的實圖＋ARB 波形＋各通道波形） |
 
 ![Rail 時序整理表](screenshots/ui_rail_table.png)
 
@@ -1106,7 +1115,7 @@ py -3 -m scope_wave_saver.gui --demo     REM 示範（模擬示波器＋N6705＋
 ├── summary.csv          序號、觸發時間、方向、觸發方式、輔觸發、檔案數、資料夾、備註、ARB 欄、NVMe 欄
 ├── TestID_結果.csv      Test ID：Case｜條件｜Point｜觸發｜PC recognition｜Notes
 ├── rail_時序整理.csv    各 rail Rise／Fall／Δt 上電／Δt 下電 的平均、最小、最大、次數（ms）
-├── PJ2 960G A1-TestID3 Voltage ramp_20261210.html   HTML 報告（u2core.htmlreport 版面；結束自動產生）
+├── TestID10_Voltage margin_PJ2_960G_A1_20261210.html   HTML 報告（同資料夾名；u2core.htmlreport 版面；結束自動產生）
 ├── run_info.json        報告用：儀器型號、中控電腦、ARB、觸發
 ├── nvme_check.log       啟用自動認碟才有
 └── 0001_<時分秒>\        畫面_上下.png、兩台實圖、每通道 .trc／CSV（／NPZ）、info.json

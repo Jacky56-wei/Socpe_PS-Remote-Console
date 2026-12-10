@@ -3,7 +3,7 @@
 不改它的格式、不另寫渲染器）。
 
 2026-12-02 使用者：「最後 export html」「Follow all in test report 排版方式」「波形和實圖要放進 HTML，且 ARB CASE 也要有單一張波形」
-→ 每次擷取結束自動在 run 資料夾產生 HTML 報告（單一檔；0.108 起檔名 report_name()：案子 容量 版本-TestIDn SV item_日期.html），工具列「📄 匯出 HTML」可重產。內容：
+→ 每次擷取結束自動在 run 資料夾產生 HTML 報告（單一檔；0.112 起檔名 report_name() = 資料夾同規則 TestIDn_SV item_案子_容量_版本_日期.html），工具列「📄 匯出 HTML」可重產。內容：
   報告表頭（受測裝置 NVMe／陪測儀器 8208HD、6104B、N6705／Linux 測試主機／中控電腦主機板、CPU、記憶體、OS／
   Test ID、時間）→ 數字卡（存波形、主觸發、強制擷取、認盤）→ ARB 與擷取設定 → Test ID 結果表 → Rail 時序整理表
   → 每一次擷取（ARB case）：明細＋兩台實圖＋這個 case 的 ARB 波形＋各通道波形＋原始檔連結。
@@ -23,7 +23,7 @@ import re
 import subprocess
 import sys
 
-REPORT_NAME = "報告.html"          # 0.108 前的檔名；之後用 report_name()（案子 容量 版本-TestIDn SV item_日期.html）
+REPORT_NAME = "報告.html"          # 0.108 前的檔名；之後用 report_name()（0.112：TestIDn_SV item_案子_容量_版本_日期.html）
 
 
 # ------------------------------------------------------------------------------------------ 中控電腦資訊
@@ -1022,25 +1022,15 @@ def find_report(run_dir):
 
 
 def report_name(info, today=None):
-    """12-10 使用者：「HTML 檔名：案子 容量 版本-test id sv item_日期」
-    → 例 PJ2 960G A1-TestID3 Voltage ramp_20261210.html（案子／容量／版本取 UI DUT 欄位，空的省略；
-    溫箱溫度點多 _25C；日期 = 測試開始日；不是 Test ID → ARB 名稱或「擷取」）"""
-    man = (info or {}).get("dut_manual") or {}
-    dut = " ".join(str(man.get(k) or "").strip() for k in ("model", "cap", "pcba_rev") if str(man.get(k) or "").strip())
-    arb = (info or {}).get("arb") or {}
-    m = re.match(r"Test ID (\d+)\s*·\s*(.+)", str(arb.get("name") or ""))
-    item = f"TestID{m.group(1)} {m.group(2)}" if m else (str(arb.get("name") or "").strip() or "擷取")
-    parts = [item]
-    if (info or {}).get("temp_c") is not None:
-        try:
-            parts.append(f"{float(info['temp_c']):g}C")
-        except (TypeError, ValueError):
-            pass
-    st = str((info or {}).get("start") or "")
+    """12-10 使用者：「HTML 檔名：案子 容量 版本-test id sv item_日期」→ 同天再改：「資料夾名改為這樣
+    TestID_SV Item_案子_容量_版本_日期」「HTML 也是如此 rule」→ 跟整輪資料夾同一條規則（naming.build）：
+    例 TestID3_Voltage ramp_PJ2_960G_A1_20261210.html（④ DUT 欄位空的省略；溫箱多 _25C；日期 = 測試開始日）"""
+    from . import naming as NM
+    info = info or {}
+    st = str(info.get("start") or "")
     d = re.sub(r"\D", "", st[:10])
-    parts.append(d if len(d) == 8 else (today or _dt.date.today()).strftime("%Y%m%d"))
-    name = (f"{dut}-" if dut else "") + "_".join(parts) + ".html"
-    return re.sub(r'[\\/:*?"<>|\r\n\t]+', "-", name).strip()
+    date = d if len(d) == 8 else (today or _dt.date.today()).strftime("%Y%m%d")
+    return NM.build((info.get("arb") or {}).get("name"), info.get("dut_manual"), info.get("temp_c"), date) + ".html"
 
 
 def build(run_dir, out=None, log=None):
@@ -1053,7 +1043,7 @@ def build(run_dir, out=None, log=None):
             info = json.load(f)
     except (OSError, ValueError):
         pass
-    out = out or os.path.join(run_dir, report_name(info))      # 12-10：檔名 案子 容量 版本-TestIDn SV item_日期.html
+    out = out or os.path.join(run_dir, report_name(info))      # 12-10：檔名同資料夾規則 TestIDn_SV item_案子_容量_版本_日期.html
     _n, s_head, s_rows = _table_csv(os.path.join(run_dir, "summary.csv"))
     _n, t_head, t_rows = _table_csv(os.path.join(run_dir, "TestID_結果.csv"))
     r_note, r_head, r_rows = _table_csv(os.path.join(run_dir, "rail_時序整理.csv"))
