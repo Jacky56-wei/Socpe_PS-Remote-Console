@@ -53,6 +53,7 @@ def settings_path():
 
 # 自動儲存的欄位（密碼不存）
 GATE_FAIL = ("記 FAIL、繼續下一個", "停止（留現場）")     # 認碟關卡逾時（12-04 使用者：ramp 超出一定值就會認不到 NVMe）
+CASE_ROWS = 12          # 12-10：② case 表列數（ARB 預覽圖拿掉後 6 → 12）
 DUT_ON = ("主機關著時上電", "主機開機瞬間上電")     # 12-09：M.2 每個 case DUT 什麼時候上這個 case 的電壓
 # 12-09 右欄 Rail 時序表只顯示平均（railstat.COLS 照填）
 RAIL_SHOW = ("rail", "示波器", "電壓 平均", "Rise 平均", "Fall 平均", "Δt 上電 平均", "Δt 下電 平均", "次數 上／下")
@@ -571,8 +572,6 @@ class WaveSaverUI(tk.Tk):
     def _arb_card(self, f):
         """② 輸出通道（CH1／CH3，進階 CH2／CH4）＋ Test ID 3／5／10／11／12 或自訂 ARB（ArbPanel）。"""
         from . import arbtpl as T
-        from matplotlib.backends.backend_tkagg import FigureCanvasTkAgg
-        from matplotlib.figure import Figure
         self._T = T
         self._sv("arb_ch", "3")
         self._sv("arb_tpl", "SV3")
@@ -629,7 +628,7 @@ class WaveSaverUI(tk.Tk):
         self.Tip(self.arb_tpl_btns["CUSTOM"], "不限 Test ID：Step／Ramp／Staircase／Pulse／Trapezoid／Sine／Exponential／"
                                               "User Defined（點表）／Constant Dwell／Sequence，參數同 N6705 前面板；"
                                               "可匯入／匯出 N6705 CSV、存預設集")
-        # -- 依範本切換：Test ID 參數＋預覽 ／ 自訂 ArbPanel
+        # -- 依範本切換：Test ID 參數＋case 表 ／ 自訂 ArbPanel
         self.arb_body = ttk.Frame(f)
         self.arb_body.pack(fill="x")
         self.arb_tid = ttk.Frame(self.arb_body)
@@ -659,10 +658,9 @@ class WaveSaverUI(tk.Tk):
                                     "改好後按「⇧ 匯入…」選回來；\n存檔類型選 CSV → 照舊每個 case 各存一個 N6705 CSV（可直接給 N6705 面板讀）。"
                                     "雙擊一列 → 直接在對話框編輯那個 case")
         cols = ("run", "case", "cond", "point", "dur", "src", "stat")
-        # 12-09 使用者：「所有子視窗都可以手動縮放」→ case 表／ARB 預覽圖中間是可拖曳分隔條（u2core.panesplit）
-        from u2core import panesplit as PS
-        self.arb_split, (p_tab, p_fig) = PS.panes(self.arb_tid, weights=(1, 1), orient="vertical", pady=(2, 0))
-        tbox, tv = TF.scrolled(p_tab, columns=cols, show="headings", height=6, selectmode="browse",
+        # 12-10 使用者：「UI 這裡都可刪了」→ case 表下面的 ARB 預覽圖拿掉（12-09 起兩者中間的分隔條也不用了，只剩一個顯示窗）；
+        # 空出來的高度給 case 表：6 → CASE_ROWS 列（② 總高度不變，Test ID 10 的 case 不用捲）
+        tbox, tv = TF.scrolled(self.arb_tid, columns=cols, show="headings", height=CASE_ROWS, selectmode="browse",
                               fit_min={"stat": 150})
         for c, h, w, anc in (("run", "跑", 40, "center"), ("case", "Case", 50, "center"), ("cond", "條件", 200, "w"),
                              ("point", "Point", 170, "w"), ("dur", "ARB 長度 ms", 90, "e"), ("src", "ARB", 100, "center"),
@@ -675,7 +673,7 @@ class WaveSaverUI(tk.Tk):
         tv.tag_configure("st_run", foreground=ERR_C[0], background=ERR_C[1])
         tv.tag_configure("st_pass", foreground=PASS_C[0])
         tv.tag_configure("st_fail", foreground=FAIL_C[0])
-        tbox.pack(fill="both", expand=True)
+        tbox.pack(fill="both", expand=True, pady=(2, 0))
         tv.bind("<Button-1>", self._case_click, add="+")
         tv.bind("<<TreeviewSelect>>", lambda _e: self._arb_changed())
         tv.bind("<Double-1>", self._case_dbl, add="+")
@@ -685,9 +683,6 @@ class WaveSaverUI(tk.Tk):
         self._case_ovr = {}                               # tpl → {str(idx): ArbConfig.to_dict()}（匯入／編輯過的 case）
         self._case_stat = {}
         self._temp_active, self._temp_done, self._temp_stop = False, None, None   # 12-07 Test ID 10 溫度點（SU-221）                              # tpl → {idx: (進度文字, tag)}（擷取中更新）
-        self.fig_arb = Figure(figsize=(8.2, 1.7), dpi=96, facecolor="#FFFFFF")
-        self.cv_arb = FigureCanvasTkAgg(self.fig_arb, p_fig)
-        self.cv_arb.get_tk_widget().pack(fill="both", expand=True, pady=(4, 0))
         self.arb_custom = ttk.Frame(self.arb_body)
         self.arb_panel = None
         self._custom_pending = None
@@ -1268,7 +1263,7 @@ class WaveSaverUI(tk.Tk):
         n = len(rows)
         ne = sum(1 for r in rows if r[5])
         self.v_case_sum.set(f"共 {n} 個，勾 {n - len(off & set(range(n)))} 個要跑" + (f"，{ne} 個 ARB 已編輯" if ne else "") +
-                            "　（點「跑」欄切換；點一列看預覽；雙擊編輯 ARB）" if n else "")
+                            "　（點「跑」欄切換；雙擊編輯 ARB）" if n else "")
 
     def _case_click(self, e):
         tv = self.tv_case
@@ -1278,7 +1273,7 @@ class WaveSaverUI(tk.Tk):
         if not iid:
             return
         if tv.identify_column(e.x) != "#1":
-            if iid in tv.selection():                     # 再點一次已選的那列 → 取消，預覽回到全部 case
+            if iid in tv.selection():                     # 再點一次已選的那列 → 取消選取
                 tv.selection_remove(iid)
                 self._arb_changed()
                 return "break"
@@ -1567,7 +1562,8 @@ class WaveSaverUI(tk.Tk):
         self._arb_job = self.after(250, self._arb_preview)
 
     def _arb_preview(self):
-        """Test ID：畫 case（多的只畫前 3＋後 3）；自訂：ArbPanel 自己有預覽，這裡只更新摘要"""
+        """參數改了：存設定、刷新 case 表、更新摘要／錯誤訊息（自訂：ArbPanel 自己有預覽）。
+        12-10 使用者：「UI 這裡都可刪了」→ Test ID 的 ARB 預覽圖拿掉（名稱沿用，很多地方呼叫）"""
         self._arb_job = None
         try:
             self.autosave()                       # 12-04：參數改了就存（當掉／強制關也不會回到預設）
@@ -1584,38 +1580,13 @@ class WaveSaverUI(tk.Tk):
             a = None
             msgs.append(str(e))
         if tpl != "CUSTOM":
-            fig = self.fig_arb
-            fig.clear()
-            ax = fig.add_subplot(111)
-            from .mplfont import families
-            fam = families(prefer=self.fam)
-            col = {1: "#F2C744", 2: "#3BB273", 3: "#0E9BD8", 4: "#E0457B"}[ch]
             try:
                 _t, p = self._arb_params()
-                ns = T.n_sweep(tpl, p)
+                for idx in range(T.n_sweep(tpl, p)):                       # 每個 case 的 ARB 建得出來（錯誤 → 下面訊息列）
+                    T.build(tpl, p, ch=ch, idx=idx)
                 self._case_fill()
-                idxs = self._case_selected(ns) or list(range(ns))
-                sel = self.tv_case.selection()
-                focus = int(sel[0]) if sel else None
-                if focus is not None and focus < ns:
-                    idxs = [focus]                                         # 點了某一列 → 只畫那一個 case
-                elif len(idxs) > 6:
-                    idxs = idxs[:3] + idxs[-3:]
-                for j, idx in enumerate(idxs):
-                    tt, vv = T.preview(T.build(tpl, p, ch=ch, idx=idx))
-                    ax.plot([x * 1e3 for x in tt], vv, lw=1.6 if j == 0 else 1.0, alpha=1.0 if j == 0 else 0.55,
-                            ls="-" if j == 0 else "--", color=col,
-                            label=T.sweep_label(tpl, p, idx) if j in (0, len(idxs) - 1) else None)
             except Exception as e:  # noqa: BLE001
                 msgs.append(str(e))
-            ax.set_xlabel("時間 (ms)　t = 0 → *TRG", family=fam, fontsize=8)
-            ax.set_ylabel("V", fontsize=8)
-            ax.grid(alpha=0.3)
-            ax.tick_params(labelsize=7)
-            if ax.lines:
-                ax.legend(fontsize=7, loc="best", prop={"family": fam, "size": 7})
-            TF.fig_margins(fig, bottom_px=36, top_px=8, left=0.07, right=0.99, top=0.95, bottom=0.2)
-            self.cv_arb.draw_idle()
         if a is not None:
             try:
                 c0 = T.build(a["chans"][0]["tpl"], a["chans"][0]["p"], ch=ch, idx=0)

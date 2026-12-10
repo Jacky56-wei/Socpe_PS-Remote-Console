@@ -285,18 +285,22 @@ class SplitPaneGuiTest(Tid13GuiTest):
         self._drag(pw, -240)
         self.assertGreater(info.winfo_width(), w0)
 
-    def test_arb_split(self):
+    def test_arb_case_table_no_preview(self):
+        """0.110（12-10 使用者：「UI 這裡都可刪了」）：② case 表下面的 ARB 預覽圖拿掉（分隔條也拿掉），case 表 12 列、真的顯示"""
+        from scope_wave_saver import gui as G
         a = self.app
         a.geometry("1920x1080+0+0")
         a._apply_fold(unfold="arb")
-        for _ in range(5):
+        a._pick_tpl("SV10")
+        for _ in range(8):
             a.update()
-        pw = a.arb_split
-        self.assertTrue(self._shown(pw))
-        cv = a.cv_arb.get_tk_widget()
+        self.assertFalse(hasattr(a, "cv_arb"))
+        self.assertFalse(hasattr(a, "arb_split"))
         self.assertTrue(self._shown(a.tv_case))
-        self.assertTrue(self._shown(cv))
-        h0 = cv.winfo_height()
-        p0, p1 = self._drag(pw, -60)
-        self.assertLess(p1, p0)
-        self.assertGreater(cv.winfo_height(), h0)                   # 往上拖 → 預覽圖變大
+        self.assertEqual(int(a.tv_case.cget("height")), G.CASE_ROWS)
+        self.assertGreaterEqual(a.tv_case.winfo_height(), 12 * 18)              # 12 列真的有高度
+        self.assertLessEqual(a.arb_tid.winfo_height(), 515)                     # ② 不比以前（表 6 列＋預覽圖）高
+        self.assertTrue(len(a.tv_case.get_children()) >= 7)
+        a._arb_preview()                                                        # 刷新照常：case 表、摘要
+        self.assertTrue(a.v_arb_sum.get())
+        self.assertNotIn("預覽", a.v_case_sum.get())                            # 提示文字不再寫「點一列看預覽」

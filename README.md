@@ -28,6 +28,13 @@
   - 需關注、一句結論：同一個 case 每輪同樣原因合成一行（「✗ Case 1 第 1、2、3 輪｜85 % = 2.805 V｜掉碟」，原本 3 行）。
 - 測試：`tests/test_report_glance.py`（PCIe link 欄、降速寫實際 link、WARN：AER／Error log 增加、乾淨照舊 PASS、輪次合併）；用今天早上 Test ID 10 實機 3 輪資料重產報告確認（Case 1／2／10 掉碟各一行、其他 Gen5 x4、WARN 0）。
 
+## 0.110 ② case 表下面的 ARB 預覽圖拿掉（2026-12-10）
+
+- 使用者（附圖 ② 的 ARB 預覽「Case 1 85 % = 2.805 V／Case 14 120 % = 3.96 V」）：「UI 這裡都可刪了」→ Test ID 的 ARB 預覽圖拿掉；case 表跟預覽圖中間的分隔條也拿掉（只剩一個顯示窗）。
+- 空出來的高度給 case 表：6 → 12 列（Test ID 10 的 case 不用捲），② 總高度沒有變高（1920×1080 實測 515 → 486 px）。
+- 參數改了照常：存設定、刷新 case 表、檢查每個 case 的 ARB 建不建得出來（錯誤寫在下面訊息列）、更新摘要。自訂 ARB（ArbPanel）自己的預覽不變。
+- 測試：`gui_smoke_tid4_13`（預覽圖、分隔條拿掉；case 表 12 列真的顯示、② 不比以前高）、`gui_smoke_simple`（改看 case 表）。
+
 ## 0.109 Test ID 10 輔時基往左移 300 ms（看得到 BUSPG 拉低）＋每次擷取檢查波形有沒有抓完整（2026-12-10）
 
 - 使用者：「Margin case2 bus pg 會拉 low 這個波形沒抓到，要往左再移 300ms 才能看到 uvlo pg 拉 low 波形」→ 實機 14:17 Case 2（90 % = 2.97 V）輔畫面 −450～+50 ms：BUSPG 在 RSTn ↑ 前 5 ms 拉高，之後的拉低在畫面外。
