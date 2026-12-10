@@ -2942,13 +2942,20 @@ class Capture:
                 out.update(self._falls(seq, waves))
                 return out
             return {}
-        self.log(f"第 {seq} 次 VIN slew rate：{r['VIN']:+.3g} V/ms（10–90 % {r['t1090_ms']:.3g} ms，"
-                 f"{r['v_from']:.3g} → {r['v_to']:.3g} V）")
         t1 = self._ramp_t1(seq) if ramp else None
+        t100 = r.get("t0100_ms") or r["t1090_ms"] / 0.8
+        cmp_ = ""
+        if t1:                                                     # 0.118：換算 0–100 % 跟設定 t1 直接比
+            dev = (t100 - t1 * 1e3) / (t1 * 1e3) * 100.0
+            cmp_ = f"，設定 t1 {t1 * 1e3:g} ms，差 {dev:+.0f} %".replace("-", "−")
+            r["t1_ms"] = round(t1 * 1e3, 4)
+            r["t1_dev_pct"] = round(dev, 1)
+        self.log(f"第 {seq} 次 VIN slew rate：{r['VIN']:+.3g} V/ms（10–90 % {r['t1090_ms']:.3g} ms → 換算 0–100 % {t100:.3g} ms{cmp_}；"
+                 f"{r['v_from']:.3g} → {r['v_to']:.3g} V）")
         if t1 and r["t1090_ms"] > 2.0 * 0.8 * t1 * 1e3 + 1.0:        # 12-07 實機：N6773A t1 1.65／3.3 ms 都量到 13 ms
             r["slow"] = True
-            self.log(f"⚠ 第 {seq} 次：VIN 10–90 % 量到 {r['t1090_ms']:.3g} ms，設定 t1 {t1 * 1e3:g} ms（應約 {0.8 * t1 * 1e3:.3g} ms）"
-                     f"→ N6705 這個通道的模組跟不上這個斜坡（改用高效能模組，例 N6754A）")
+            self.log(f"⚠ 第 {seq} 次：VIN 換算 0–100 % 量到 {t100:.3g} ms，設定 t1 {t1 * 1e3:g} ms（10–90 % {r['t1090_ms']:.3g} ms）"
+                     f"→ N6705 這個通道的模組跟不上這個斜坡（② 輸出通道改選高效能模組那一個，例 N6754A；限流也不要設太低）")
         if down:
             r["hold_ms"] = self._plp_learn(seq, w, r)
             r.update(self._vbus_learn(seq, waves) or {})

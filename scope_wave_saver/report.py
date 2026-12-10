@@ -296,6 +296,12 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case", 
                 vals = [it["slew"] for it in g[3] if it.get("slew") is not None]
                 cells += f"<td>{'—' if not vals else f'{sum(vals) / len(vals):+.3g}'}</td>"
             rows.append(f"<tr><td>VIN slew rate (V/ms)</td>{cells}</tr>")
+        if any(it.get("t0100") is not None for g in gs for it in g[3]):  # 0.118：10–90 % ÷ 0.8，跟設定 t1（0→100 %）直接比
+            cells = ""
+            for g in gs:
+                vals = [it["t0100"] for it in g[3] if it.get("t0100") is not None]
+                cells += f"<td>{'—' if not vals else f'{sum(vals) / len(vals):.3g}'}</td>"
+            rows.append(f"<tr><td>VIN 0–100 % 換算 (ms)</td>{cells}</tr>")
         if any(it.get("hold") is not None for g in gs for it in g[3]):   # 12-07：Ramp down 時 DUT PLP 撐住 RSTn 的時間
             cells = ""
             for g in gs:
@@ -1293,6 +1299,7 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
         label = _uniq_join((f"Case {ch['case']}" if ch.get("case") else "", ch.get("case_label", ""), ch.get("sweep", "")))
         items.append({"seq": seq, "case": ch.get("case"), "label": str(ch.get("case_label", "")), "full": label or f"#{seq}",
                       "means": js.get("means") or {}, "slew": (js.get("slew") or {}).get("VIN"), "hold": (js.get("slew") or {}).get("hold_ms"),
+                      "t0100": _t0100(js.get("slew") or {}),
                       "vbus_dis": (js.get("slew") or {}).get("vbus_dis_ms"), "vbus_end": (js.get("slew") or {}).get("vbus_end_v"),
                       "vbus_stuck": (js.get("slew") or {}).get("vbus_stuck"),
                       "vin_fall": (js.get("slew") or {}).get("vin_fall_ms"), "vbus_fall": (js.get("slew") or {}).get("vbus_fall_ms"),
@@ -1456,6 +1463,13 @@ def _pm(js, sig, prm):
     return None
 
 
+def _t0100(slew):
+    """slew（capture info）→ 換算 0–100 % ms（0.118 以前沒存 t0100_ms → 10–90 % ÷ 0.8）；沒有 → None"""
+    if slew.get("t0100_ms") is not None:
+        return float(slew["t0100_ms"])
+    return float(slew["t1090_ms"]) / 0.8 if slew.get("t1090_ms") is not None else None
+
+
 def _key_of(tid, label, jss):
     """12-10「一目了然」：每個 Test ID 一個最重要的實測（3 輪寫範圍）"""
     down = "down" in str(label).lower() or any(js.get("direction") == "下電" for js in jss)
@@ -1465,7 +1479,8 @@ def _key_of(tid, label, jss):
             r = _rng([x.get("hold_ms") for x in sl], "{:.0f}", "ms")
             return f"PLP 撐住 {r}" if r else ""
         r = _rng([x.get("t1090_ms") for x in sl], "{:.3g}", "ms")
-        return f"VIN 10–90 % {r}" if r else ""
+        r100 = _rng([_t0100(x) for x in sl], "{:.3g}", "ms")
+        return f"VIN 0–100 % 換算 {r100}（10–90 % {r}）" if r else ""       # 0.118：換算值跟設定 t1 直接比
     if tid == 11:
         on = _rng([(_pm(js, "VIN", "WID") or 0) * 1e3 or None for js in jss], "{:.2f}", "ms")
         off = _rng([js.get("off_hold_ms") for js in jss], "{:.1f}", "ms")

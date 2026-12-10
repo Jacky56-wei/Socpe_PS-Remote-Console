@@ -33,6 +33,7 @@ class SlewRate(unittest.TestCase):
         r = slew_rate(t, y)
         self.assertAlmostEqual(r["VIN"], 0.33, delta=0.01)
         self.assertAlmostEqual(r["t1090_ms"], 8.0, delta=0.1)
+        self.assertAlmostEqual(r["t0100_ms"], 10.0, delta=0.15)       # 0.118：換算 0–100 %，跟設定 t1 10 ms 直接比
 
     def test_down_negative(self):
         t, y = _ramp(1.0, up=False)
@@ -278,6 +279,14 @@ class DownRecordOnly(unittest.TestCase):
         up = next(j for j in infos if j["rail_spec"]["dir"] == "up")
         self.assertIn("v", up["rail_spec"]["rails"]["CORE"])
         self.assertIn("PJ2 rail 穩態電壓 實測／spec", html)
+        # 0.118（12-11「Ramp 打出來跟量測有差異 正常嗎」「所以要取 0-100？」）：上電那次存換算 0–100 % 與設定 t1 的差
+        sl = up.get("slew") or {}
+        if sl.get("t1090_ms") is not None:
+            self.assertAlmostEqual(sl["t0100_ms"], sl["t1090_ms"] / 0.8, places=3)
+            self.assertEqual(sl["t1_ms"], 1.65)
+            self.assertIn("t1_dev_pct", sl)
+            self.assertIn("VIN 0–100 % 換算 (ms)", html)
+            self.assertIn("VIN 0–100 % 換算", html)
         # 0.117（12-10「每個 Test ID 也在測報上多一個環境儀器連線圖」「然後人工附上實拍圖這樣」）
         rd = os.path.dirname(run)
         self.assertTrue(os.path.isfile(os.path.join(rd, "接線圖.svg")))
