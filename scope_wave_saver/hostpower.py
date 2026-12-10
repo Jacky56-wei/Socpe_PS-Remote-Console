@@ -40,7 +40,9 @@ LINUX_DROP_DEAD_NVME = (
     "b=$(basename \"$(readlink -f \"$c/device\")\"); [ -e /sys/bus/pci/devices/$b ] || continue; "
     "s=$(cat \"$c/state\" 2>/dev/null); v=$(sudo -n setpci -s \"$b\" 0.w 2>/dev/null); "
     "if [ \"$s\" != live ] || [ \"$v\" = ffff ]; then "
-    "echo 1 | timeout 15 sudo -n tee /sys/bus/pci/devices/$b/remove >/dev/null 2>&1 && echo \"$b $s $v\"; fi; done; true")
+    "if echo 1 | timeout 15 sudo -n tee /sys/bus/pci/devices/$b/remove >/dev/null 2>&1; then a=removed; else a=remove_fail; fi; "
+    "else a=keep; fi; echo \"$b ${s:-?} ${v:-?} $a\"; done; true")
+# 12-10 實機：修好後 Case 3／7 都正常，但 log 沒出現「移除」→ 每顆都印「BDF state vendor 動作」，log 看得出 DUT 當下狀態
 POLL_S = 1.0
 # 12-09 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」→ 主機卡住（PS_ON 救不回來，Q-code 00）時
 # 用 PWR_SW 那顆繼電器模擬人手：長按 PWRSW_LONG_S 強制關機 → 等 PWRSW_GAP_S → 短按 PWRSW_SHORT_S 開機
@@ -66,15 +68,19 @@ def os_shutdown(link):
     if win:
         h.run("@poweroff", timeout=15)
         return "Windows shutdown /s"
-    gone = []
+    seen = []
     try:                                          # 0.102：先移除沒電的 DUT（OS 關機才不會卡在死掉的 NVMe）
         r = h.run(LINUX_DROP_DEAD_NVME, timeout=40)
         out = r[1] if isinstance(r, tuple) and len(r) > 1 else ""
-        gone = [ln.split()[0] for ln in str(out or "").splitlines() if ln.strip()]
-    except Exception:  # noqa: BLE001
-        pass
+        for ln in str(out or "").splitlines():
+            f = ln.split()
+            if len(f) >= 4:
+                act = {"removed": "已移除", "remove_fail": "移除失敗", "keep": "保留"}.get(f[3], f[3])
+                seen.append(f"{f[0]} {f[1]}／{'沒電' if f[2] == 'ffff' else ('讀不到' if f[2] == '?' else f[2])} → {act}")
+    except Exception as e:  # noqa: BLE001
+        seen.append(f"檢查失敗 {type(e).__name__}")
     h.run(LINUX_POWEROFF, timeout=15)
-    return "Linux systemctl poweroff" + (f"；先移除沒電的 NVMe {', '.join(gone)}" if gone else "")
+    return "Linux systemctl poweroff" + (f"；關機前 NVMe：{'；'.join(seen)}" if seen else "")
 
 
 def relay_settings(S, ch=None, wiring=None):
