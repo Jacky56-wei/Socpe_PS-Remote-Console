@@ -125,7 +125,7 @@ VIN_LIMITS_FALLBACK = {
     "PJ2": [("MP5519 VIN UVLO ↓（MODE LOW）", "uv", 2.1, 2.2, 2.3, "MP5519 Rev.1.0 p.7"),
             ("RT5147 AVIN UVLO ↓", "uv", 2.4, 2.5, 2.6, "RT5147 DS-P00 p.9"),
             ("MP5519 VBUS_DET（BUSPG ↓，PLP 接手）", "uv", 2.7365, 2.8222, 2.9101, "MP5519 p.8 × FBD 100k/27k"),
-            ("MP5519 BUSPG release ↑", "uv", 2.9622, 3.0531, 3.1463, "MP5519 p.7 × FBD 100k/27k"),
+            ("MP5519 BUSPG release ↑", "uv", 2.9622, 3.0531, 3.1463, "MP5519 p.7 VPGB_RISING × FBR(FBB) 150k/39k"),
             ("RT5147 AVIN POK OV ↑（旗標，REG0x10 b7=0）", "ov", 3.38, 3.5, 3.62, "RT5147 DS-P00 p.9"),
             ("MP5519 VCLAMP（Input OVP，MODE LOW）", "ov", 3.7, 3.7, 3.95, "MP5519 Rev.1.0 p.7"),
             ("RT5147 AVIN OV ↑", "ov", 3.8, 3.9, 4.0, "RT5147 DS-P00 p.9")],
