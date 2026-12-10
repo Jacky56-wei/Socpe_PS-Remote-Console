@@ -63,6 +63,9 @@ PWRSW_BOOT_S = 180.0
 PWRSW_SHUTDOWN_S = 60.0     # 送 OS 關機後最多等多久看到連線斷（心跳偵測慢）；等不到 → 長按強制關機
 PWRSW_OFF_SETTLE_S = 15.0   # 連線斷了再等 OS 關完（停在 S5）才短按開機
 BLINK_S = 5.0               # 12-10 使用者：「💡 PS_ON、💡 PWR_SW 改到 5 秒」
+# 0.114（12-10 17:10 實機：「是 ui 當了?」）：PWR_SW 自動救等主機 180 s 期間 log 整段空白、手動又不能按 → 看起來像當掉
+# → 等主機時每 PWRSW_PROGRESS_S 寫一行
+PWRSW_PROGRESS_S = 30.0
 
 # 0.113（12-10 16:10 實機：Test ID 10 Case 9 第 2 輪開機卡 Q-code 31，PWR_SW 自動救 2 次＋手動按都「已按」但主機沒反應；
 # 重開程式後讀回 PS_ON（CH1）吸合——整輪沒有叫 CH1 吸合；拔插繼電器 USB 才恢復）：
@@ -321,11 +324,16 @@ def pwrsw_cycle(relay, state, log=print, stop_evt=None, long_s=PWRSW_LONG_S, gap
         return False, "已停止"
     press(short_s, "短按：開機", pson)
     t_on = now()
+    nxt = PWRSW_PROGRESS_S
     while not stopped():
         if state() == "ok":
             break
-        if now() - t_on >= boot_s:
+        el = now() - t_on
+        if el >= boot_s:
             return False, f"PWR_SW 開機 {boot_s:g} s 還沒連回"
+        if el >= nxt:                                     # 0.114：等主機的 3 分鐘不再整段空白（看 log 就知道程式還活著）
+            log(f"… PWR_SW 短按開機後 {nxt:g} s 還沒連回（最多等 {boot_s:g} s）")
+            nxt += PWRSW_PROGRESS_S
         sleep(POLL_S)
     if stopped():
         return False, "已停止"

@@ -352,6 +352,25 @@ def unique_dir(base, name):
     return p
 
 
+class _AnyEvt:
+    """PWR_SW 自動救用的 stop_evt：■ 停止或「停止自動救」任一個 set 就停（hostpower 只用 is_set）"""
+
+    def __init__(self, *evts):
+        self.evts = evts
+
+    def is_set(self):
+        return any(e.is_set() for e in self.evts)
+
+    def wait(self, timeout=None):
+        t_end = None if timeout is None else time.monotonic() + timeout
+        while not self.is_set():
+            left = None if t_end is None else t_end - time.monotonic()
+            if left is not None and left <= 0:
+                return False
+            time.sleep(0.05 if left is None else min(0.05, left))
+        return True
+
+
 class Capture:
     """背景執行緒跑連續擷取；emit(kind, dict) 給 UI（UI 用 queue 收，Tk 只在主執行緒更新）"""
 
@@ -362,6 +381,9 @@ class Capture:
         self.log = log
         self.emit = emit or (lambda *_: None)
         self.stop_evt = threading.Event()
+        self.rescue_skip = threading.Event()   # 0.114：暫停視窗「停止自動救」／手動按 PWR_SW → PWR_SW 自動救停下來等人
+        self._rescue_tries = 0
+        self._rescuing = False
         self.th = None
         self.run_dir = None
         self.done = 0
@@ -1716,6 +1738,7 @@ class Capture:
     HANG_WAIT_S = 300.0        # 主機卡住等人按電源鍵最多 5 分（12-09 使用者：「最長等五分鐘，不然測試拉太長」；原 2 小時）
     HANG_POLL_S = 5.0
     HANG_SETTLE_S = 20.0       # 主機連回後再等驅動載入
+    HANG_LOG_S = 60.0          # 0.114：暫停等人時每幾秒寫一行 log
 
     def _host_hang_wait(self, seq, why):
         """12-09 實機（Test ID 10 第 2 輪 92.5 %）：PS_ON 開機 180 s 沒連回 → 下一個 case PS_ON 再重開一樣卡住
@@ -1730,9 +1753,13 @@ class Capture:
         if not callable(alive):
             return False
         t0 = time.monotonic()
-        tried = self.PWRSW_TRIES if callable((self.cfg.get("nvme") or {}).get("pwrsw")) else 0
+        tried = self._rescue_tries if callable((self.cfg.get("nvme") or {}).get("pwrsw")) else 0
+        took_over = self.rescue_skip.is_set()
         mins = f"{self.HANG_WAIT_S / 60:g}"
-        if tried:
+        if took_over:
+            self.log(f"⏸ 第 {seq} 次後暫停：{why}，已停止 PWR_SW 自動救（手動處理）→ 主機連回後自動繼續下一個 case"
+                     f"（最多等 {mins} 分；按 PWR_SW 時看繼電器有沒有喀一聲、燈有沒有亮，沒動作 → 拔插繼電器 USB，不用關程式）")
+        elif tried:
             # 0.113（12-10 16:10 實機）：救不回的那幾次繼電器板其實卡住了（程式「已按」、板子也回報已切換，但接點沒動作），
             # 拔插繼電器 USB 就恢復；09:08、09:15 繼電器正常時 PWR_SW 長按 1 分鐘內就救回 → 先確認繼電器，再拔 AC
             hf = (self.cfg.get("nvme") or {}).get("relay_health")
@@ -1750,12 +1777,18 @@ class Capture:
             self.log(f"⏸ 第 {seq} 次後暫停：{why} → 測試主機可能卡在 BIOS（Q-code 31／00），PS_ON 救不回來。"
                      f"請長按測試主機電源鍵 5 秒關機、再按一下開機（還是不行 → 拔 AC 10 秒）；"
                      f"連回後自動繼續下一個 case（最多等 {mins} 分）")
-        self.emit("host_hang", {"seq": seq, "why": why, "pwrsw_tries": tried, "wait_s": self.HANG_WAIT_S})
+        self.emit("host_hang", {"seq": seq, "why": why, "pwrsw_tries": tried, "wait_s": self.HANG_WAIT_S,
+                                "manual": took_over})
+        nxt = self.HANG_LOG_S
         while not self.stop_evt.is_set() and time.monotonic() - t0 < self.HANG_WAIT_S:
             try:
                 ok = bool(alive())
             except Exception:  # noqa: BLE001
                 ok = False
+            el = time.monotonic() - t0
+            if not ok and el >= nxt:                      # 0.114：暫停等人也每分鐘寫一行（log 不再整段空白）
+                self.log(f"… 暫停等測試主機 {el / 60:.0f} 分還沒連回（最多 {mins} 分）")
+                nxt += self.HANG_LOG_S
             if ok:
                 if self.stop_evt.wait(self.HANG_SETTLE_S):
                     break
@@ -1793,28 +1826,58 @@ class Capture:
         先用 PWR_SW 繼電器自動救（DUT 先斷電 → 長按電源鍵 PWRSW_LONG_S（12-10 起 10 s）強制關機 → 等 5 s → 短按開機 → 等連回），最多 2 次；
         救回 → True（不用人）；沒設 PWR_SW／救不回 → False（再跳提示等人）"""
         fn = (self.cfg.get("nvme") or {}).get("pwrsw")
+        self._rescue_tries = 0
+        self.rescue_skip.clear()
         if not callable(fn):
             return False
+        self._rescuing = True
+        try:
+            return self._pwrsw_tries(fn, seq, why)
+        finally:
+            self._rescuing = False
+
+    def _pwrsw_tries(self, fn, seq, why):
         t0 = time.monotonic()
+        stop = _AnyEvt(self.stop_evt, self.rescue_skip)
         for k in range(1, self.PWRSW_TRIES + 1):
             if self.stop_evt.is_set():
                 return False
+            if self.rescue_skip.is_set():
+                break
             self.log(f"🔧 第 {seq} 次後：{why} → PWR_SW 自動救主機（第 {k}/{self.PWRSW_TRIES} 次）："
                      "DUT 斷電、長按電源鍵關機 → 短按開機")
             self.emit("progress", {"seq": seq, "state": "reboot", "msg": f"PWR_SW 自動救主機（第 {k} 次）"})
+            # 0.114（12-10 17:10：「都沒反應」「是 ui 當了?」）：以前 2 次都救不回才跳視窗，自動救的 6 分多鐘手動什麼都不能按
+            # → 一開始救就跳暫停視窗（可以手動按 PWR_SW、停止自動救）
+            self.emit("host_hang", {"seq": seq, "why": why, "auto": k, "auto_n": self.PWRSW_TRIES,
+                                    "pwrsw_tries": k - 1, "wait_s": self.HANG_WAIT_S})
+            self._rescue_tries = k
             try:
-                ok, msg = fn(self.log, self.stop_evt, on_off=self._dut_zero_now)
+                ok, msg = fn(self.log, stop, on_off=self._dut_zero_now)
             except TypeError:
-                ok, msg = fn(self.log, self.stop_evt)
+                ok, msg = fn(self.log, stop)
             except Exception as e:  # noqa: BLE001
                 ok, msg = False, f"PWR_SW 失敗：{type(e).__name__}: {e}"
+            if not ok and self.rescue_skip.is_set() and not self.stop_evt.is_set():
+                break
             self.log(("✓ " if ok else "✗ ") + str(msg))
             if ok:
                 self.log(f"▶ PWR_SW 救回測試主機（{(time.monotonic() - t0) / 60:.1f} 分）→ 繼續下一個 case")
                 self.emit("host_back", {"seq": seq, "wait_s": round(time.monotonic() - t0, 1), "pwrsw": True})
                 return True
+        if self.rescue_skip.is_set() and not self.stop_evt.is_set():
+            self.log(f"✋ 手動接手：停止 PWR_SW 自動救（做了 {self._rescue_tries} 次）→ 等人處理，主機連回自動繼續")
+            return False
         self.log(f"✗ PWR_SW 自動救 {self.PWRSW_TRIES} 次主機都沒連回 → 等人處理")
         return False
+
+    def take_over(self, why="手動"):
+        """0.114：暫停視窗「停止自動救」／手動按 PWR_SW → PWR_SW 自動救停下來（不會跟手動按的疊在一起）。→ 有在自動救 True"""
+        busy = self._rescuing and not self.rescue_skip.is_set()
+        if busy:
+            self.rescue_skip.set()
+            self.log(f"✋ {why} → 停止 PWR_SW 自動救（現在這一步做完就停，不會跟手動按的疊在一起）")
+        return busy
 
     def _fail_s(self):
         try:
