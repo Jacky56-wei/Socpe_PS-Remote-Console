@@ -121,9 +121,46 @@ class TestIdTemplateTest(unittest.TestCase):
             self.assertAlmostEqual(h[0][1], hold)
             self.assertAlmostEqual(c.steps[-1][0], 3.3)                   # 回到標稱
             self.assertEqual(AM.validate(c)[0], [])
-        c12 = T.build("SV12", _defaults("SV12", pat="7"))                # 12 V 板：2.5／3.3 × 12
-        self.assertAlmostEqual(min(s[0] for s in c12.steps), round(2.5 * 12 / 3.3, 4))
+        # 0.117（12-10「Brown out 也要針對 SGM PLP spec 做調整」「記得要調整給 EQ1 U.2 用」）：U.2 照 SGM41664／R3150 門檻另一組
+        p12 = _defaults("SV12", pat="5/6/7/8/9/10")
+        want12 = [(5, 10.8, 0.1, "Shallow dip 10.8V 100ms"), (6, 8.5, 0.1, "Critical dip 8.5V 100ms"),
+                  (7, 7.5, 0.003, "Dip 7.5V 3ms"), (8, 7.5, 0.01, "Dip 7.5V 10ms"), (9, 7.5, 0.3, "Dip 7.5V 300ms"),
+                  (10, 1.8, 0.01, "Deep dip 1.8V 10ms")]
+        rows = T.tid_cases("SV12", p12)
+        self.assertEqual([r["label"] for r in rows], [w[3] for w in want12])
+        for i, (no, lo, hold, _lab) in enumerate(want12):
+            c = T.build("SV12", p12, idx=i)
+            self.assertAlmostEqual(min(s[0] for s in c.steps), lo)
+            self.assertAlmostEqual(next(s[1] for s in c.steps if str(s[3]).startswith("hold")), hold)
+            self.assertAlmostEqual(c.steps[-1][0], 12.0)
+            self.assertEqual(AM.validate(c)[0], [])
+        self.assertIn("SGM41664", rows[0]["point"])
+        self.assertEqual([r["label"] for r in T.tid_cases("SV12", p)][:2], ["Shallow dip 3.0V 100ms", "Critical dip 2.8V 100ms"])
+        c5 = T.build("SV12", _defaults("SV12", vin="5", pat="7"))         # 非標稱（M.2 板 5 V）→ 照 M.2 表比例
+        self.assertAlmostEqual(min(s[0] for s in c5.steps), round(2.5 * 5 / 3.3, 4))
         self.assertEqual(T.FIELDS["SV12"][1][2], "1/2/3/4/5/6/7/8/9/10")   # 預設跑 10 個
+
+    def test_ff_params(self):
+        """0.117（12-10「增加 U2／M2 選單…VIN 電壓要對應不同 form factor」「U2 reset 電壓要改？margin 也是」）"""
+        m2, u2 = T.ff_params("M2"), T.ff_params("U2")
+        self.assertEqual({k: v["vin"] for k, v in m2.items()}, {k: "3.3" for k in T.TESTIDS})
+        self.assertEqual({k: v["vin"] for k, v in u2.items()}, {k: "12" for k in T.TESTIDS})
+        self.assertEqual({k: u2["SV5"][k] for k in ("v1", "rv1", "step", "hlo", "hstep")},
+                         {"v1": "4", "rv1": "9", "step": "0.5", "hlo": "7.5", "hstep": "0.1"})      # All in Test resetprofile U2
+        self.assertEqual({k: m2["SV5"][k] for k in ("v1", "rv1", "step", "hlo", "hstep")},
+                         {"v1": "2.3", "rv1": "3.3", "step": "0.1", "hlo": "2.6", "hstep": "0.02"})
+        self.assertEqual(u2["SV10"]["pct"], "80/85/90/95/100/105/110/115/120")
+        self.assertEqual(m2["SV10"]["pct"], "90/92.5/95/100/105/107.5/110")
+        lv = [x["label"] for x in T.tid_cases("SV10", dict(_defaults("SV10"), **u2["SV10"]))]
+        self.assertEqual(lv[0], "80 % = 9.6 V")
+        self.assertEqual(lv[-1], "120 % = 14.4 V")
+        c3 = T.build("SV5", dict(_defaults("SV5"), **u2["SV5"]), idx=2)     # U.2 半掉電 12 → 7.5 → 12 V、0.1 V／階
+        self.assertAlmostEqual(min(s[0] for s in c3.steps), 7.5)
+        self.assertEqual(sum(1 for s in c3.steps if s[3] == "down"), 45)
+        self.assertEqual(T.ff_of_vin("3.3"), "M2")
+        self.assertEqual(T.ff_of_vin("12"), "U2")
+        with self.assertRaises(ValueError):
+            T.ff_params("U3")
 
     def test_sv5_half_power_down(self):
         """0.116（12-10「Reset（來自 MP5519）也用半掉電方式去試 release 和 reset 觸發電壓」）：Case 3 = 3.3 → 2.6 V 每階 20 mV、

@@ -251,7 +251,11 @@ class DownRecordOnly(unittest.TestCase):
                          "retries": "0", "wait_s": 0.1, "gate": False, "sim_seq": "ok"},
                    force_on_miss=True, autoscale_on_miss=False, autoscale={}, html=True,
                    arb={"chans": [{"ch": 1, "label": "CH1", "tpl": "SV3", "p": {"vin": "3.3", "t1": "1.65", "dir": "上+下"}}],
-                        "sweep_mode": "each", "nsweep": 2, "cases": [], "end": "off", "off_s": 0.2})
+                        "sweep_mode": "each", "nsweep": 2, "cases": [], "end": "off", "off_s": 0.2},
+                   # 0.117：GUI 主執行緒畫好的接線圖（這裡用小 SVG 代替）→ 存進資料夾、報告「測試環境照片」第一張
+                   wiring_svg="<svg xmlns='http://www.w3.org/2000/svg' width='10' height='10'><text>TID3 wiring</text></svg>",
+                   wiring={"page": "Dual Scope ＋ N6705 · Test ID 3 Voltage ramp（依本輪設定自動產生）",
+                           "when": "2026-12-10 21:00:00", "sim": True})
         cap = C.Capture(links, cfg, log=lambda *_: None, psu=psu)
         cap.start()
         cap.th.join(timeout=300)
@@ -266,6 +270,22 @@ class DownRecordOnly(unittest.TestCase):
         self.assertTrue("只記錄 1" in html or "<td>t1 1.65 ms Ramp down</td><td>記錄</td>" in html)
         self.assertIn("只記錄（Ramp down 下電，不判）", html)
         self.assertNotIn(">FAIL<", html)
+        # 0.117：每次擷取存 PJ2 rail 實測點（VIN 3.3 V = PJ2），報告多 PJ2 rail 穩態電壓 實測／spec 表
+        # （模擬器的主畫面只有 RSTn ↑ 前後一小段、CORE 一開始就高 → 沒有開始時間，上電時序表在 test_pj2_rail_compare 驗）
+        import json as _json
+        infos = [_json.load(open(p, encoding="utf-8")) for p in glob.glob(os.path.join(os.path.dirname(run), "*", "*_info.json"))]
+        self.assertEqual(sorted((j.get("rail_spec") or {}).get("dir") for j in infos), ["down", "up"])
+        up = next(j for j in infos if j["rail_spec"]["dir"] == "up")
+        self.assertIn("v", up["rail_spec"]["rails"]["CORE"])
+        self.assertIn("PJ2 rail 穩態電壓 實測／spec", html)
+        # 0.117（12-10「每個 Test ID 也在測報上多一個環境儀器連線圖」「然後人工附上實拍圖這樣」）
+        rd = os.path.dirname(run)
+        self.assertTrue(os.path.isfile(os.path.join(rd, "接線圖.svg")))
+        ri = _json.load(open(os.path.join(rd, "run_info.json"), encoding="utf-8"))
+        self.assertEqual(ri["wiring"]["when"], "2026-12-10 21:00:00")
+        self.assertIn("接線確認圖（Dual Scope ＋ N6705 · Test ID 3 Voltage ramp（依本輪設定自動產生）", html)
+        self.assertIn("data:image/svg+xml;base64,", html)
+        self.assertIn("未提供測試環境照片", html)                            # 沒加實拍照片 → 照舊占位框
 
 
 class PlpHold(unittest.TestCase):

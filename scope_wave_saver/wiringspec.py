@@ -1,0 +1,319 @@
+# -*- coding: utf-8 -*-
+"""每個 Test ID 的環境儀器連線圖（0.117）
+
+2026-12-10 使用者：「每個 test id 也在測報上多一個環境儀器連線圖」「然後人工附上實拍圖這樣」
+→ 依這一輪的設定（N6705 通道／ARB、兩台示波器各通道訊號、USB 繼電器 PWR_SW、測試主機）畫接線圖。
+   畫法用 All in Test 共用的 u2core.wiring（方塊／線／MASTER → SLAVE BNC 對接同一套），開始擷取時在主執行緒畫成 SVG：
+     · 存進整輪資料夾（接線圖.svg ＋ run_info.json 的 wiring）→ 報告重產（📄 匯出 HTML）也找得到
+     · 登記到 u2core.envphoto → 報告「測試環境照片」第一張就是它，人工加的實拍照片（「加入實測環境圖…」）接在後面
+   報告版面不動（write_summary 原本就有「測試環境照片」段落）。
+
+所有 Test ID 共用同一套接線（12-10 使用者：「這樣量測環境統一了，差異在 6705 ARB 行為」），
+圖上差在：N6705 哪個通道打什麼（Test ID 13：CH1 DUT VIN DC、CH3 PWRDIS ARB）、輔 6104B C4（平常 IBUS 關閉；Test ID 13 = PWRDIS）。
+"""
+from __future__ import annotations
+
+import os
+import time
+
+PAGE = "Dual Scope ＋ N6705"        # 跟 report.build 的 page 一樣（envphoto 用頁名配對）
+SVG_NAME = "接線圖.svg"
+CAP_SUFFIX = "（依本輪設定自動產生）"
+
+
+def _num(x, dflt=0.0):
+    try:
+        return float(str(x).lower().replace("v", "").split("/")[0].strip())
+    except (TypeError, ValueError):
+        return dflt
+
+
+def _pwrdis_chans(p):
+    """Test ID 13 參數 → (PWRDIS 通道, DUT 供電通道 或 0)；同 gui.pwrdis_chans 的預設（CH3、CH1），讀不懂用預設"""
+    def one(k, dflt):
+        try:
+            return int(float(str(p.get(k) if p.get(k) not in (None, "") else dflt)))
+        except ValueError:
+            return dflt
+    return one("pch", 3), one("vch", 1)
+
+
+def page_name(cfg):
+    """envphoto 頁名：「Dual Scope ＋ N6705 · Test ID 13 PWRDIS（依本輪設定自動產生）」（圖說會顯示這個名字）"""
+    from . import arbtpl as T
+    a0 = (((cfg or {}).get("arb") or {}).get("chans") or [{}])[0] or {}
+    tpl = a0.get("tpl")
+    if not tpl:
+        return f"{PAGE} · 只擷取{CAP_SUFFIX}"
+    nm = T.TPL_NAME.get(tpl, tpl).replace(" · ", " ")
+    return f"{PAGE} · {nm}{CAP_SUFFIX}"
+
+
+def build_spec(cfg, addr=None, relay=None, sim=False):
+    """Capture cfg（chans／arb）＋ 儀器位址 ＋ PWR_SW 繼電器 → u2core.wiring 的 spec dict。
+    addr = {"8208HD": …, "6104B": …, "N6705": …}；relay = {"ch": "2", "wr": "NO", "backend": "…"}（ch 空白／「無」= 沒接）"""
+    from u2core import wiring as W
+    from . import arbtpl as T
+    from .rails import NAMES, PWRDIS_SIG
+    cfg, addr, relay = cfg or {}, addr or {}, relay or {}
+    a0 = ((cfg.get("arb") or {}).get("chans") or [{}])[0] or {}
+    tpl, p = a0.get("tpl"), a0.get("p") or {}
+    vin = _num(p.get("vin"), 0.0)
+    ff = T.ff_of_vin(vin) if vin else None
+    ffname = T.FF_NAMES.get(ff, "") if ff else ""
+    tid = tpl[2:] if tpl and tpl.startswith("SV") else None
+    groups, notes = [], []
+    # ---- N6705：誰打什麼（M.2／U.2 都是 N6705 直接供 DUT VIN，不經主機板）
+    lines = []
+    if tpl == T.PWRDIS:
+        pch, vch = _pwrdis_chans(p)
+        hv = _num(p.get("hv"), 3.3)
+        if vch:
+            lines += W.psu_lines(vin, None, vch, note=f"DUT VIN DC {vin:g} V（整個 Test ID 13 一直供電）")
+        lines += [(f"CH{pch} +", "PWRDIS" + ("（P3）" if ff == "U2" else ""), f"PWRDIS ARB（L = 0 V、H = {hv:g} V）"),
+                  (f"CH{pch} −", "GND", "")]
+        if not vch:
+            notes.append("Test ID 13 DUT 供電通道填 0：DUT VIN 由主機板供電（N6705 只打 PWRDIS）")
+    elif tpl:
+        ch = a0.get("ch") or 1
+        lines += W.psu_lines(vin, None, ch, note=f"VIN ARB（{T.TPL_NAME.get(tpl, tpl)}，標稱 {vin:g} V）")
+    else:
+        lines = [("—", "—", "只擷取：N6705 不動（DUT 由主機板或其他電源供電）")]
+    groups.append({"name": "N6705C", "sub": addr.get("N6705", ""), "color": W.COLORS["psu"], "lines": lines})
+    # ---- 兩台示波器：主 8208HD（MASTER，rail＋RSTn）、輔 6104B（SLAVE，VIN／VBUS／BUSPG／C4）
+    chans = cfg.get("chans") or {}
+    probe = {"IBUS": "電流探棒", PWRDIS_SIG: "電壓探棒"}
+    for model, title in (("8208HD", "8208HD"), ("6104B", "HDO6104B")):
+        rows = [(int(c), str(n), probe.get(str(n), "")) for c, n in (chans.get(model) or [(i + 1, x) for i, x in
+                                                                                    enumerate(NAMES.get(model, []))])]
+        g = W.scope_group(title, addr.get(model, ""), rows)
+        if model == "6104B":
+            names = {c: n for c, n, _p in rows}
+            if names.get(4) == "IBUS":
+                g["lines"] = [(port, sig, "平常關閉，留給其他 Test ID 量 IBUS" if sig == "IBUS" else note)
+                              for port, sig, note in g["lines"]]
+            elif names.get(4) == PWRDIS_SIG:
+                g["lines"] = [(port, sig, "Test ID 13：C4 探棒改勾 PWRDIS IO（N6705 CH3）" if sig == PWRDIS_SIG else note)
+                              for port, sig, note in g["lines"]]
+        groups.append(g)
+    # ---- USB 繼電器：測試主機 PWR_SW（0.115 起每個 case「OS 關機 → PWR_SW 開機」，PS_ON 不控制）
+    rch = str(relay.get("ch") or "").strip()
+    if rch and rch not in ("無", "0"):
+        wr = str(relay.get("wr") or "NO").upper()
+        groups.append({"name": "USB 繼電器", "sub": f"{relay.get('backend') or 'USB 繼電器'} · CH{rch}", "color": W.COLORS["other"],
+                       "lines": [(f"CH{rch} COM", "測試主機 PWR_SW（前面板電源鍵針腳）", "並接在電源鍵上"),
+                                 (f"CH{rch} {wr}", "PWR_SW 另一腳（GND）", "吸合 = 按下電源鍵" if wr == "NO" else "放開 = 按下電源鍵"),
+                                 ("USB", "中控 PC", "DLL / HID")]})
+        notes.append("每個 case：OS 關機 → USB 繼電器短接 PWR_SW 開機（PS_ON 不控制）；繼電器只接乾接點，不接電壓源")
+    # ---- 中控 PC ⇄ 測試主機（pclink ETH）、測試主機 PCIe → DUT
+    eth = W.eth_caption(addr.get("host", ""))
+    groups.append({"kind": "pc", "name": "中控 PC（自動化程式）", "uart": None, "linux": eth, "eth": eth,
+                   "eth_hint": W.looks_like_host(addr.get("host", ""))})
+    # ---- 注意事項
+    if ff:
+        notes.insert(0, f"DUT 規格：{ffname}；N6705 直接供 DUT VIN（不經主機板），VIN 標稱 {vin:g} V"
+                        + ("；M.2 > 6 V 一律拒絕" if ff == "M2" else ""))
+    if tpl == T.PWRDIS:
+        notes.append("輔 6104B C4 平常是 IBUS（關閉）→ Test ID 13 探棒改勾 PWRDIS IO；程式自動打開 C4、名稱＋Label 改 PWRDIS，跑完改回 IBUS（關閉）")
+    rows_all = [(int(c), str(n), "") for m in chans for c, n in chans[m]]
+    notes += [W.label_note(rows_all), W.GND_NOTE]
+    n = (cfg.get("arb") or {}).get("nsweep") or 1
+    summary = (f"Test ID {tid} · {T.TPL_NAME.get(tpl, tpl).split(' · ')[-1]}：{n} 個 case" if tid else
+               ("自訂 ARB" if tpl == "CUSTOM" else "只擷取（不跑 ARB）")) + (f"；{ffname}" if ffname else "")
+    return {"page": page_name(cfg), "dut": "NVMe SSD", "groups": groups, "notes": notes, "summary": summary, "sim": bool(sim)}
+
+
+def _purge_art_cache(master):
+    """u2core.wiringart 的儀器照片快取用「Canvas 路徑」當鍵：同一個程式裡重開過視窗（新的 Tk）時，舊 Tk 的圖片會被拿來用
+    → create_image 失敗、整張接線圖畫不出來。畫之前把不屬於目前 Tk 的快取清掉（All in Test 那邊之後再修）"""
+    try:
+        from u2core import wiringart as A
+        for k, im in list(A._CACHE.items()):
+            if im is not None and getattr(im, "tk", None) is not master.tk:
+                A._CACHE.pop(k, None)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def render(master, spec):
+    """主執行緒：spec → SVG（u2core.wiring.snapshot：畫 Canvas → canvassvg，同時登記到 envphoto）；失敗 → None"""
+    from u2core import scopebnc as B
+    from u2core import wiring as W
+    _purge_art_cache(master)
+    try:
+        sp = B.augment(spec, on=True, ref10m=False, slave_model="HDO6104B",
+                       slave_addr=next((g.get("sub", "") for g in spec.get("groups", []) if "6104B" in str(g.get("name"))), ""))
+        return W.snapshot(master, sp, False)
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def save(run_dir, svg):
+    """SVG 存進整輪資料夾 → 路徑；沒有 SVG → None"""
+    if not svg or not run_dir:
+        return None
+    p = os.path.join(run_dir, SVG_NAME)
+    with open(p, "w", encoding="utf-8") as f:
+        f.write(svg)
+    return p
+
+
+def register(run_dir, meta=None):
+    """報告產生前：把這一輪資料夾的接線圖登記到 envphoto（重產舊資料夾也對得上那一輪）；
+    資料夾沒有接線圖（0.117 以前的 run）→ 清掉登記，不放別輪的圖。→ True／False"""
+    try:
+        from u2core import envphoto as EP
+    except Exception:  # noqa: BLE001
+        return False
+    p = os.path.join(run_dir or "", SVG_NAME)
+    if not os.path.isfile(p):
+        try:
+            EP.clear_wiring()
+        except Exception:  # noqa: BLE001
+            pass
+        return False
+    try:
+        with open(p, encoding="utf-8") as f:
+            svg = f.read()
+    except OSError:
+        return False
+    meta = meta or {}
+    EP.set_wiring(meta.get("page") or f"{PAGE}{CAP_SUFFIX}", svg, confirmed=False,
+                  when=meta.get("when") or time.strftime("%Y-%m-%d %H:%M:%S", time.localtime(os.path.getmtime(p))),
+                  sim=bool(meta.get("sim")))
+    return True
+
+
+# ---------------------------------------------------------------- 連線接線圖操作說明（視窗）
+# 12-10 21:34 使用者：「實測環境圖旁多一個連線接線圖操作說明，點開後彈開視窗說明」→ 接線圖＋一步一步接線說明
+def guide_sections(cfg, relay=None):
+    """這一輪設定 → [(標題, [說明行…])]（照接線順序；數值、通道都取目前設定，不另造）"""
+    from . import arbtpl as T
+    from .rails import NAMES, PWRDIS_SIG
+    cfg, relay = cfg or {}, relay or {}
+    a0 = ((cfg.get("arb") or {}).get("chans") or [{}])[0] or {}
+    tpl, p = a0.get("tpl"), a0.get("p") or {}
+    vin = _num(p.get("vin"), 0.0)
+    ff = T.ff_of_vin(vin) if vin else None
+    ffn = {"M2": "M.2", "U2": "U.2"}.get(ff, "DUT")
+    chans = cfg.get("chans") or {}
+    out = []
+    if tpl == T.PWRDIS:
+        pch, vch = _pwrdis_chans(p)
+        hv = _num(p.get("hv"), 3.3)
+        psu = [f"CH{vch} ＋ → {ffn} 轉接板電源輸入（P_VIN），CH{vch} − → GND：整個 Test ID 13 固定供 DUT VIN {vin:g} V"
+               if vch else "DUT 供電通道填 0：DUT VIN 由主機板供電（N6705 只打 PWRDIS）",
+               f"CH{pch} ＋ → PWRDIS 腳" + ("（U.2 P3）" if ff == "U2" else "") + f"，CH{pch} − → GND：PWRDIS ARB（L = 0 V、H = {hv:g} V）"]
+    elif tpl:
+        ch = a0.get("ch") or 1
+        psu = [f"CH{ch} ＋ → {ffn} 轉接板電源輸入（P_VIN），CH{ch} − → GND：DUT VIN 直接由 N6705 供（不經主機板），"
+               f"標稱 {vin:g} V，波形照 {T.TPL_NAME.get(tpl, tpl)}"]
+    else:
+        psu = ["只擷取（不跑 ARB）：N6705 不動，DUT 由主機板或其他電源供電"]
+    psu.append("N6705 只在按 ⚡ ARB＋擷取 時輸出；② 電源手動每次開程式從 0 V 開始")
+    if ff == "M2":
+        psu.append(f"DUT 規格選 M.2 時，N6705 任何 > {T.M2_MAX_V:g} V 的設定都會被拒絕（插 U.2 請先在 ② 選 U.2）")
+    out.append(("1. N6705C 供電（USB 接中控 PC）", psu))
+    m = [f"C{c} {n}" for c, n in (chans.get("8208HD") or [(i + 1, x) for i, x in enumerate(NAMES.get("8208HD", []))])]
+    out.append(("2. 主示波器 8208HD（MASTER，USB 接中控 PC）",
+                [f"探棒依序夾：{'、'.join(m)}", "RSTn = 主觸發；探棒地線用短地線接 DUT GND",
+                 "示波器畫面上的通道名稱（英文）要跟實際探棒位置一致；連線後程式會自動寫入通道名稱"]))
+    s_ = dict((int(c), n) for c, n in (chans.get("6104B") or [(i + 1, x) for i, x in enumerate(NAMES.get("6104B", []))]))
+    sl = [f"C1 {s_.get(1, 'VIN')}（DUT 輸入）、C2 {s_.get(2, 'VBUS')}、C3 {s_.get(3, 'BUSPG')}"]
+    if s_.get(4) == PWRDIS_SIG:
+        sl.append("C4 改勾 PWRDIS IO（電壓探棒，N6705 PWRDIS 通道的輸出）；程式自動打開 C4、通道名稱＋Label 改 PWRDIS，"
+                  "跑完自動改回 IBUS（關閉）")
+    else:
+        sl.append("C4 = IBUS（電流探棒）：平常關閉，留給其他 Test ID 量 IBUS；示波器上關著的通道程式不讀")
+    out.append(("3. 輔示波器 HDO6104B（SLAVE，USB 接中控 PC）", sl))
+    out.append(("4. 主 → 輔觸發同步（BNC）",
+                ["8208HD 背板 AUX OUT（Trigger Out）──BNC── 6104B EXT（外部觸發輸入）",
+                 "程式連線後自動設定：主 TriggerOut、輔 EX10 0.5 V ↑；兩台時間軸才對得上"]))
+    rch = str(relay.get("ch") or "").strip()
+    if rch and rch not in ("無", "0"):
+        wr = str(relay.get("wr") or "NO").upper()
+        out.append(("5. USB 繼電器 → 測試主機 PWR_SW（USB 接中控 PC）",
+                    [f"CH{rch} COM、CH{rch} {wr} 並接在測試主機前面板電源鍵針腳（PWR_SW）上；只接乾接點，不接電壓源",
+                     "每個 case：OS 關機 → 繼電器短接 PWR_SW 開機（PS_ON 不控制）"]))
+    else:
+        out.append(("5. USB 繼電器 → 測試主機 PWR_SW",
+                    ["④ PWR_SW 通道選「無」：沒有接繼電器，每個 case 重開主機要人工按電源鍵"]))
+    try:
+        from u2core import hostos as HO
+        host = HO.pick("Linux 主機（u2agent.py）", "Win11 主機（w2agent）")
+    except Exception:  # noqa: BLE001
+        host = "測試主機（u2agent／w2agent）"
+    out.append(("6. 測試主機",
+                [f"DUT 插在{host}的 PCIe 插槽（{ffn} 轉接板）；VIN 由 N6705 供，不吃主機板的電",
+                 "測試主機用網路線連中控 PC（pclink）；④ 自動認碟：每個 case 後 rescan，結果顯示在頂列大字"]))
+    out.append(("7. 實拍照片與報告",
+                ["按「加入實測環境圖…」加實拍照片（可多張）；點「已選 N 張」看縮圖、改說明、移除單張",
+                 "每次 ⚡ ARB＋擷取 會依當時設定畫這張接線圖存進整輪資料夾（接線圖.svg）；"
+                 "HTML 報告「測試環境照片」第一張是接線圖，實拍照片接在後面",
+                 "照片只在這次程式執行期間保留；要補照片 → 加入後按「📄 匯出 HTML」重產報告"]))
+    return out
+
+
+def guide_window(master, spec, sections):
+    """連線接線圖操作說明視窗：上 = 接線圖（u2core.wiring.draw，跟著視窗寬度重畫，可捲動）、下 = 接線步驟；
+    中間可拖曳分隔（u2core.panesplit）。→ Toplevel"""
+    import tkinter as tk
+    from tkinter import ttk
+    from u2core import panesplit as PS
+    from u2core import scopebnc as B
+    from u2core import wiring as W
+    sp = B.augment(spec, on=True, ref10m=False, slave_model="HDO6104B",
+                   slave_addr=next((g.get("sub", "") for g in spec.get("groups", []) if "6104B" in str(g.get("name"))), ""))
+    _purge_art_cache(master)
+    top = tk.Toplevel(master)
+    top.title("連線接線圖操作說明 — " + str(spec.get("page", "")).replace(CAP_SUFFIX, ""))
+    try:
+        top.configure(bg="#FFFFFF")
+        top.transient(master.winfo_toplevel())
+    except tk.TclError:
+        pass
+    mw, mh = master.winfo_toplevel().winfo_width(), master.winfo_toplevel().winfo_height()
+    w, h = max(min(int(mw * 0.75), 1400), 960), max(min(int(mh * 0.9), 980), 640)
+    x = master.winfo_toplevel().winfo_rootx() + max((mw - w) // 2, 0)
+    y = master.winfo_toplevel().winfo_rooty() + max((mh - h) // 2, 0)
+    top.geometry(f"{w}x{h}+{max(x, 0)}+{max(y, 0)}")
+    top.minsize(820, 520)
+    head = ttk.Frame(top, padding=(12, 10, 12, 4))
+    head.pack(fill="x")
+    ttk.Label(head, text="連線接線圖操作說明", font=W._font(13, True), foreground="#0077B3").pack(anchor="w")
+    if spec.get("summary"):
+        ttk.Label(head, text=spec["summary"], foreground="#9A6700", font=W._font(11, True)).pack(anchor="w", pady=(2, 0))
+    ttk.Label(head, text="依目前 ② Test ID／DUT 規格、③ 通道、④ PWR_SW 設定自動產生；設定改了請關掉重開這個視窗。",
+              foreground=W.MUTED).pack(anchor="w")
+    bar = ttk.Frame(top, padding=(12, 6))
+    bar.pack(side="bottom", fill="x")
+    ttk.Button(bar, text="關閉", command=top.destroy).pack(side="right")
+    pw = PS.split(top, padx=12, pady=(4, 0))
+    up = PS.pane(pw, weight=3)
+    dn = PS.pane(pw, weight=2)
+    cv = tk.Canvas(up, bg="#FFFFFF", highlightthickness=1, highlightbackground=W.LINE, height=max(260, int(h * 0.48)))
+    sb = ttk.Scrollbar(up, command=cv.yview)
+    cv.configure(yscrollcommand=sb.set)
+    sb.pack(side="right", fill="y")
+    cv.pack(side="left", fill="both", expand=True)
+    cv.bind("<Configure>", lambda e: W.draw(cv, sp, e.width))
+    cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(int(-e.delta / 120), "units"))
+    txt = tk.Text(dn, wrap="word", font=W._font(11), relief="flat", bg="#F6F8FA", padx=12, pady=8, height=12)
+    tsb = ttk.Scrollbar(dn, command=txt.yview)
+    txt.configure(yscrollcommand=tsb.set)
+    tsb.pack(side="right", fill="y")
+    txt.pack(side="left", fill="both", expand=True)
+    txt.tag_configure("h", font=W._font(12, True), foreground="#0077B3", spacing1=6, spacing3=2)
+    txt.tag_configure("b", lmargin1=18, lmargin2=30, spacing1=1)
+    for title, lines in sections:
+        txt.insert("end", title + "\n", "h")
+        for ln in lines:
+            txt.insert("end", "• " + ln + "\n", "b")
+    notes = [n for n in spec.get("notes") or [] if n]
+    if notes:
+        txt.insert("end", "注意事項\n", "h")
+        for n in notes:
+            txt.insert("end", "• " + str(n) + "\n", "b")
+    txt.configure(state="disabled")
+    top.cv, top.txt, top.pw = cv, txt, pw
+    return top

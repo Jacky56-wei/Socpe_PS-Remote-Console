@@ -29,13 +29,15 @@ from .rails import LOGIC, MASTER_DEF, NAMES, SLAVE_DEF, UNIT_A, VNOM, kind, sort
 ROLE = {MASTER_DEF: "主", SLAVE_DEF: "輔"}
 
 
-def default_rails(vnom=None):
+def default_rails(vnom=None, names=None):
     """→ [{model, ch, name, kind, on, nom, lo_pct, hi_pct, logic_v, min_ms, max_ms}]（輔在前：VIN 是預設參考）
-    vnom = 各 rail 標稱（12-08：rails.vnom_for 依 DUT 給；None = VNOM）"""
+    vnom = 各 rail 標稱（12-08：rails.vnom_for 依 DUT 給；None = VNOM）；names = 這輪通道名稱 {model: [C1…]}
+    （0.117：Test ID 13 輔 C4 = PWRDIS，邏輯訊號；None = NAMES）"""
     vnom = vnom or VNOM
+    names = names or NAMES
     out = []
     for m in (SLAVE_DEF, MASTER_DEF):
-        for i, nm in enumerate(NAMES[m]):
+        for i, nm in enumerate(names.get(m) or NAMES[m]):
             nom = vnom.get(nm, 0.0)
             out.append({"model": m, "ch": i + 1, "name": nm, "kind": kind(nm), "on": True, "nom": nom,
                         "lo_pct": 10.0, "hi_pct": 90.0, "logic_v": round(0.7 * nom, 3) if nm in LOGIC else None,

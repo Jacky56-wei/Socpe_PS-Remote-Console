@@ -59,25 +59,40 @@ class EnvPhotoGuiTest(unittest.TestCase):
         self.assertEqual(ctl.nlab.cget("text"), "已選 1 張")
         self.assertEqual(str(a.btn_html.cget("state")), "normal")      # 一開程式就能按（選舊資料夾重產）
 
-    def test_panel_in_conn_section(self):
-        """「放在儀器連線區」：① 儀器連線裡有照片面板（縮圖＋說明），跟待測物列共用同一份清單"""
+    def test_no_big_panel_manager_on_click(self):
+        """0.117（12-10「加入實測環境圖 有兩處重複」「留上面那個」「加入圖片不用顯示太大區域，不然底下會變很擠」）：
+        ① 不再放照片面板；加照片主畫面只改「已選 N 張」，下面的區塊不會被擠；點「已選 N 張」才開縮圖／說明／移除視窗（同一份清單）"""
+        import tkinter as tk
         a = self.app
-        pn = a.envphoto_panel
-        self.assertIsNotNone(pn)
+        self.assertIsNone(a.envphoto_panel)
         a._apply_fold(unfold="conn")
         a.update()
-        self.assertTrue(self._shown(pn), "照片面板沒顯示")
-        btn = next(w for w in pn.winfo_children()[0].winfo_children() if "加入實測環境圖" in str(w.cget("text")))
-        self.assertTrue(self._shown(btn))
+        y_arb = a.folds["arb"].winfo_rooty()
         p = os.path.join(self.tmp, "env2.png")
         with open(p, "wb") as f:
             f.write(PNG)
         self.EP.add_paths([p])
         a.update()
-        self.assertEqual(a.envphoto_ctl.nlab.cget("text"), "已選 1 張")      # 兩個入口同一份清單
-        rows = pn.winfo_children()[1].winfo_children()
-        self.assertEqual(len(rows), 1)
-        self.assertTrue(self._shown(rows[0]))
+        self.assertEqual(a.envphoto_ctl.nlab.cget("text"), "已選 1 張")
+        self.assertEqual(a.folds["arb"].winfo_rooty(), y_arb)                    # ② 沒有被往下擠
+        before = set(a.winfo_children())
+        a.photo_manager()
+        a.update()
+        win = next(w for w in a.winfo_children() if w not in before and isinstance(w, tk.Toplevel))
+        self.assertTrue(win.winfo_ismapped())
+        btn = [w for w in self._walk(win) if w.winfo_class() == "TButton" and "移除" in str(w.cget("text"))]
+        self.assertEqual(len(btn), 1)                                            # 一張照片一列，可以單張移除
+        self.assertTrue(self._shown(btn[0]))
+        win.destroy()
+
+    @staticmethod
+    def _walk(w):
+        out, st = [], [w]
+        while st:
+            x = st.pop()
+            out.append(x)
+            st += x.winfo_children()
+        return out
 
     def test_pick_run_dir(self):
         a = self.app

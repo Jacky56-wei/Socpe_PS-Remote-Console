@@ -95,18 +95,93 @@ SV10_OFF_S = 0.1     # Test ID 10 每個 case 開頭的 0 V（之後直接上到
 FIELDS["CUSTOM"] = []
 # 主觸發斜率（12-04 起主 C8 VIN）：Ramp／Reset 階梯上下都有 → Either；其他 → Falling
 # 0.116 Test ID 12 case 5–10（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」）：
-# 規範 1–4 都是 50 %（3.3 V 板 1.65 V）；另外 6 個看 PJ2 MP5519 門檻（VBUS_DET 2.74–2.91 V = PLP 接手、BUSPG ↓；
-# BUSPG release 2.96–3.15 V）與 PLP 撐住時間（約 180 ms）。電壓寫 3.3 V 板的值，其他標稱照比例
-#   (case, 名稱, 3.3 V 板的 dip 電壓, 停多久 s, 看什麼)
+# 規範 1–4 都是 50 %（3.3 V 板 1.65 V）；另外 6 個看 PLP IC 門檻（VBUS_DET = PLP 接手、BUSPG ↓；BUSPG release）與 PLP 撐住時間。
+# 0.117（12-10 使用者：「Brown out 也要針對 SGM PLP spec 做調整」「記得要調整給 EQ1 U.2 用」）→ dip 電壓、停留依 DUT 規格：
+#   M.2（PJ2 MP5519）：VBUS_DET 2.74–2.91 V、release 2.96–3.15 V、撐住約 114–158 ms（1.5 W）
+#   U.2（EQ1 SGM41664）：VBUS_DET 8.11–8.83 V、release 9.20–10.23 V、撐住約 18–26 ms（3 A）→ 「短於撐住」改 10 ms；
+#     dip 要高過 R3150 Reset IC −VDET（VBUS ↓ 5.91–6.09 V），PLP 接手的 case 用 7.5 V（同 Test ID 5 半掉電底部）
+#   (case, 種類, {DUT 規格: dip 電壓 V}, {DUT 規格: 停多久 s}, {DUT 規格: 看什麼})
 ID12_EXTRA = (
-    (5, "Shallow dip 3.0V 100ms", 3.0, 0.1, "高於 VBUS_DET：PLP 不該接手，BUSPG 要一直 H"),
-    (6, "Critical dip 2.8V 100ms", 2.8, 0.1, "VBUS_DET 範圍內：臨界，BUSPG 會不會掉／抖"),
-    (7, "Dip 2.5V 3ms", 2.5, 0.003, "PLP 接手後 VIN 馬上回來：rebuck 開 → 直接回復不 reset；沒開 → PLP 放完才重開"),
-    (8, "Dip 2.5V 100ms", 2.5, 0.1, "短於 PLP 撐住時間：撐住期間 VBUS 最低／反彈"),
-    (9, "Dip 2.5V 300ms", 2.5, 0.3, "長於 PLP 撐住時間：一定 reset，看重開後 VBUS 回升斜率、BUSPG"),
-    (10, "Deep dip 0.5V 10ms", 0.5, 0.01, "幾乎全掉的短 dip：PLP 切換最嚴苛"),
+    (5, "Shallow dip", {"M2": 3.0, "U2": 10.8}, {"M2": 0.1, "U2": 0.1},
+     {"M2": "高於 VBUS_DET：PLP 不該接手，BUSPG 要一直 H",
+      "U2": "高於 SGM41664 VBUS_DET 與 BUSPG release：PLP 不該接手，BUSPG 要一直 H"}),
+    (6, "Critical dip", {"M2": 2.8, "U2": 8.5}, {"M2": 0.1, "U2": 0.1},
+     {"M2": "VBUS_DET 範圍內：臨界，BUSPG 會不會掉／抖",
+      "U2": "SGM41664 VBUS_DET 範圍內：臨界，BUSPG 會不會掉／抖（接手的話 100 ms 長於撐住時間 → 會 reset）"}),
+    (7, "Dip", {"M2": 2.5, "U2": 7.5}, {"M2": 0.003, "U2": 0.003},
+     {"M2": "PLP 接手後 VIN 馬上回來：rebuck 開 → 直接回復不 reset；沒開 → PLP 放完才重開",
+      "U2": "PLP 接手後 VIN 馬上回來：SYS[5]=1 → 直接接回不 reset；SYS[5]=0（預設）→ 繼續 Buck 到 VSTR 放完才 POR"}),
+    (8, "Dip", {"M2": 2.5, "U2": 7.5}, {"M2": 0.1, "U2": 0.01},
+     {"M2": "短於 PLP 撐住時間：撐住期間 VBUS 最低／反彈",
+      "U2": "短於 PLP 撐住時間（EQ1 約 18–26 ms）：撐住期間 VBUS 最低／反彈"}),
+    (9, "Dip", {"M2": 2.5, "U2": 7.5}, {"M2": 0.3, "U2": 0.3},
+     {"M2": "長於 PLP 撐住時間：一定 reset，看重開後 VBUS 回升斜率、BUSPG",
+      "U2": "長於 PLP 撐住時間：一定 reset（VBUS 掉到 R3150 −VDET），看重開後 VBUS 回升斜率、BUSPG"}),
+    (10, "Deep dip", {"M2": 0.5, "U2": 1.8}, {"M2": 0.01, "U2": 0.01},
+     {"M2": "幾乎全掉的短 dip：PLP 切換最嚴苛", "U2": "幾乎全掉的短 dip：PLP 切換最嚴苛"}),
 )
-ID12_EXTRA_VREF = 3.3
+ID12_EXTRA_VREF = {"M2": 3.3, "U2": 12.0}
+
+
+def ff_of_vin(vin):
+    """VIN 標稱 → DUT 規格 "M2"（< 6 V）／"U2"（同 designref.dc_dut 的分界）"""
+    try:
+        return "M2" if float(str(vin).split("/")[0]) < M2_MAX_V else "U2"
+    except (TypeError, ValueError):
+        return "M2"
+
+
+def id12_extra(vin):
+    """VIN 標稱 → [(case, 名稱, dip V, 停多久 s, 看什麼)]；dip 照這個 DUT 規格的表，VIN 不是標稱（例 M.2 板 5 V）→ 照比例"""
+    ff = ff_of_vin(vin)
+    try:
+        v = float(vin)
+    except (TypeError, ValueError):
+        v = ID12_EXTRA_VREF[ff]
+    out = []
+    for no, kind, lv, hold, why in ID12_EXTRA:
+        lo = lv[ff] if abs(v - ID12_EXTRA_VREF[ff]) < 1e-6 else round(lv[ff] * v / ID12_EXTRA_VREF[ff], 4)
+        out.append((no, f"{kind} {lv[ff]:.1f}V {hold[ff] * 1e3:g}ms", lo, hold[ff], why[ff]))
+    return out
+
+
+# 0.117（12-10 使用者：「把這個 UI 增加 U2 M2 選單，內容 spec U2 對比 EQ1、M2 對比 PJ2，記得 VIN 電壓要對應不同 form factor 輸入」
+#   「可參考 All in Test」「這樣 U2 reset 電壓要改？margin 也是」）：DUT 規格 → 各 Test ID 跟 form factor 有關的欄位一次套用。
+#   數值照 All in Test（u2core.dutspec／resetprofile.PARAMS／vinsv.MARGIN_TEXT），讀不到用下面同值的備用。
+FF_ORDER = ("M2", "U2")
+FF_NAMES = {"M2": "M.2（PJ2，VIN 3.3 V）", "U2": "U.2（EQ1，VIN 12 V）"}
+FF_BTN_TEXT = {"M2": "M.2\nPJ2 · VIN 3.3 V", "U2": "U.2\nEQ1 · VIN 12 V"}     # ② DUT 規格按鈕（兩行大字）
+FF_DUT = {"M2": "PJ2", "U2": "EQ1"}
+FF_VIN = {"M2": "3.3", "U2": "12"}
+M2_MAX_V = 6.0              # M.2 安全鎖：N6705 任何設定 > 6 V 一律拒絕（同 u2core.dutspec.M2_MAX_V）
+FF_RESET = {"M2": ("2.3", "3.3", "0.1"), "U2": ("4", "9", "0.5")}       # Test ID 5 Falling 結束／Rising 結束／步階（resetprofile 備用）
+FF_HALF = {"M2": ("2.6", "0.02"), "U2": ("7.5", "0.1")}                 # Test ID 5 半掉電 底部／步階
+FF_MARGIN = {"M2": "90/92.5/95/100/105/107.5/110",                      # 12-04 使用者人工報告（PJ2）
+             "U2": "80/85/90/95/100/105/110/115/120"}                   # All in Test vinsv.MARGIN_TEXT（EQ1 Excel 9.6–14.4 V）
+
+
+def ff_params(ff):
+    """DUT 規格 → {Test ID: {欄位: 值}}：只放跟 form factor 有關的欄位（VIN、Test ID 5 門檻／步階、Test ID 10 margin %），其他不動"""
+    if ff not in FF_NAMES:
+        raise ValueError(f"DUT 規格只能是 {'／'.join(FF_ORDER)}：{ff}")
+    vin = FF_VIN[ff]
+    v1, rv1, step = FF_RESET[ff]
+    margin = FF_MARGIN[ff]
+    try:
+        from u2core import dutspec as DS, resetprofile as RP, vinsv as VS
+        vin = f"{DS.SPECS[ff][0]:g}"
+        pr = RP.PARAMS[ff]
+        v1, rv1, step = pr["Falling 結束 V"], pr["Rising 結束 V"], pr["粗步階"]
+        if ff == "U2":
+            margin = "/".join(x.strip() for x in VS.MARGIN_TEXT.split(","))
+    except Exception:  # noqa: BLE001
+        pass
+    out = {t: {"vin": vin} for t in TESTIDS}
+    out["SV5"].update(v1=v1, rv1=rv1, step=step, hlo=FF_HALF[ff][0], hstep=FF_HALF[ff][1])
+    out["SV10"]["pct"] = margin
+    return out
+
+
 HALF_PTS_MAX = 511         # N6705 User Defined 點數上限
 
 
@@ -267,13 +342,13 @@ def tid_cases(tpl, p):
     if tpl == "SV12":
         cyc = SV.id12_cycles(p.get("cyc", ""))
         pats = {no: (nm, hold, c) for no, nm, hold, c in SV.ID12_PATTERNS}
-        extra = {no: (nm, lv, hold, why) for no, nm, lv, hold, why in ID12_EXTRA}
+        ff = ff_of_vin(vin)
+        extra = {no: (nm, lo, hold, why) for no, nm, lo, hold, why in id12_extra(vin)}   # 0.117：dip 依 DUT 規格
         for tok in values(p.get("pat", "")):
             no = int(float(tok))
             if no in extra:                                   # 0.116：case 5–10
-                nm, lv, hold, why = extra[no]
-                lo = round(lv * vin / ID12_EXTRA_VREF, 4)
-                out.append({"case": no, "label": nm if abs(vin - ID12_EXTRA_VREF) < 1e-6 else f"{nm}（{lo:g} V）",
+                nm, lo, hold, why = extra[no]
+                out.append({"case": no, "label": nm if abs(vin - ID12_EXTRA_VREF[ff]) < 1e-6 else f"{nm}（{lo:g} V）",
                             "point": why,
                             "make": lambda ch, no=no, nm=nm, lo=lo, hold=hold: SV._udef(
                                 "SV12", id12_extra_steps(no, nm, lo, hold, vin), ch, vin, True)})

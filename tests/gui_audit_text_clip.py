@@ -174,9 +174,6 @@ def main(argv=None):
         app._pick_tpl(k)
         take(f"② {k}")
     app._pick_tpl("SV11")
-    app._tog_adv()
-    take("② CH2／CH4 展開")
-    app._tog_adv()
     for k in ("arb", "trig"):
         app.folds[k].set_open(False)
     app.v["nvme_on"].set(True)

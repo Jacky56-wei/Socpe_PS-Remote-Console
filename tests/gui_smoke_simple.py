@@ -43,17 +43,17 @@ class SimpleGuiTest(unittest.TestCase):
 
     def test_cards_and_buttons_shown(self):
         a = self.app
-        for w in (a.btn_arb, a.btn_go, a.btn_stop, a.tv_case, a.wave.cv.get_tk_widget(), a.pb, a.tv_rail):
+        for w in (a.btn_arb, a.btn_go, a.btn_stop, a.tv_case, a.pb, a.banner, a.lb_banner):
             self.assertTrue(self._shown(w), w)
-        # 12-02：右上預設「〰 波形」（PC 畫、整頁自動縮放），切「📷 實機畫面」看兩台 SCREEN_DUMP
-        self.assertFalse(a.shot_area.winfo_ismapped())
+        # 0.117（12-10「UI 右半部可以全部拿掉。不會仔細看！主要認碟資訊要明顯」）：右半部（波形／實機畫面、Rail 表）不顯示，
+        # 元件照建（報告／存檔照舊）；切檢視也不會跑出來
+        self.assertFalse(a.body.right.winfo_ismapped())
+        for w in (a.wave.cv.get_tk_widget(), a.tv_rail, a.shot_area):
+            self.assertFalse(w.winfo_ismapped(), w)
         a._pick_view("實機")
         self._spin(0.3)
-        self.assertTrue(self._shown(a.shot_area))
-        self.assertFalse(a.wave.winfo_ismapped())
+        self.assertFalse(a.shot_area.winfo_ismapped())
         a._pick_view("波形")
-        self._spin(0.3)
-        self.assertTrue(self._shown(a.wave.cv.get_tk_widget()))
         self.assertEqual(sorted(k for k in a.folds if k != "conn"), ["arb", "nvme_cfg", "railt", "shots", "trig"])
         self.assertFalse(a.saved_txt.winfo_ismapped())       # 12-02：擷取結果不在 UI 顯示
         for k in ("SV3", "SV5", "SV10", "SV11", "SV12", "CUSTOM"):
@@ -71,12 +71,16 @@ class SimpleGuiTest(unittest.TestCase):
         t = time.time()
         while "N6762A" not in a.arb_ch_btns[3].cget("text") and time.time() - t < 10:
             self._spin(0.2)
-        self.assertEqual(a.arb_ch_btns[3].cget("text"), "CH3\nN6762A")
-        self.assertEqual(a.arb_ch_btns[1].cget("text"), "CH1\nN6762A")
+        self.assertEqual(a.arb_ch_btns[3].cget("text"), "CH3 N6762A")             # 0.117「輸出通道可以改小」：一行
+        self.assertEqual(a.arb_ch_btns[1].cget("text"), "CH1 N6762A")
         self.assertEqual(a._ch_name(3), "CH3 N6762A")
         self.assertTrue(self._shown(a.arb_ch_btns[3]))
         a._set_mods((1, 3), {1: "N6762A", 3: "N6762A"})
-        self.assertEqual(a.arb_ch_btns[2].cget("text"), "CH2\n無模組")
+        self.assertEqual(sorted(a.arb_ch_btns), [1, 3])                        # 0.117「CH2/CH4 刪除，6705B/C 只有 CH1/CH3」
+        self.assertFalse(hasattr(a, "btn_adv"))
+        a.v["arb_ch"].set("4")                                                   # 舊設定存 CH4 → 當 CH3
+        self.assertEqual(a._arb_sel_ch(), 3)
+        a.v["arb_ch"].set("3")
         self.assertEqual(a.v["arb_lb"].get(), "CH3")
         self.assertEqual(a.v["ps_volt"].get(), "0")
         a.v["ps_volt"].set("3.3")
@@ -122,9 +126,12 @@ class SimpleGuiTest(unittest.TestCase):
         a._nvme_toggle()
         self._spin(2.0)
         self.assertTrue(self._shown(a.nvme_box))
-        self.assertTrue(self._shown(a.tv_nvme))
+        self.assertFalse(a.tv_nvme.winfo_ismapped())         # 0.117：右半部拿掉（表照填，不顯示）
         self.assertTrue(self._shown(a.host_chip))
         self.assertEqual(len(a.tv_nvme.get_children()), 1)   # 示範模式立刻 rescan → 1 顆
+        self.assertTrue(self._shown(a.lb_banner))            # 0.117：認碟結果改放頂列大字橫幅
+        self.assertIn("DEMO SSD 3840GB", a.v_banner.get())
+        self.assertEqual(a.lb_banner_tag.cget("text"), "✓ 認碟 OK")
         # 12-02：認碟後碟機資訊放在 ④ 右邊空白處（型號／序號／韌體／Link…真的有顯示）
         self.assertTrue(self._shown(a.nvme_info))
         txt, stack = [], [a.nvme_info]
@@ -240,29 +247,14 @@ class SimpleGuiTest(unittest.TestCase):
             self.assertEqual(rows[0][0], "VIN")
             self.assertEqual(rows[0][8], "參考")
             self.assertTrue(10.5 < float(rows[0][3]) < 13.5, rows[0])          # 12-02：VIN 電壓平均（V）
-            # 12-02：擷取後波形檢視自動填滿（12 條軌）、時間窗自動縮到觀察區（比整段窄）、畫布真的有尺寸
-            self.assertEqual(len(a.wave.traces), 12)
-            # 12-03：📐 PJ2 設計對照（擷取後是這次的對照圖、圖真的顯示在框裡）
+            # 0.117（12-10「UI 右半部可以全部拿掉」）：波形檢視／設計對照不畫（右半部不顯示），設計對照圖檔照樣產生（報告用）
+            self.assertEqual(len(a.wave.traces), 0)
             self.assertTrue(a._design_src and a._design_src.endswith("PJ2設計對照.png"), a._design_src)
             self.assertTrue(os.path.isfile(a._design_src))
-            a._pick_view("設計")
-            self._spin(0.6)
-            self.assertTrue(self._shown(a.design_img))
-            self.assertGreater(a._design_tk.width(), 400)
-            a._pick_view("波形")
-            self._spin(0.3)
-            f0, f1 = a.wave.win
-            from scope_wave_saver.waveview import full_window
-            g0, g1 = full_window(a.wave._waves())
-            self.assertLess(f1 - f0, (g1 - g0) * 0.9)
-            cw = a.wave.cv.get_tk_widget()
-            self.assertGreater(cw.winfo_height(), 200)
-            self.assertAlmostEqual(a.wave.fig.get_size_inches()[0] * a.wave.fig.dpi, cw.winfo_width(), delta=4)
             self.assertEqual(a.tv_rail.heading("電壓 平均", "text"), "V")          # 0.097：畫面只顯示平均，表頭縮成 V
             # HTML 報告 Rail 表有「電壓 V」欄
             with open(__import__("scope_wave_saver.report", fromlist=["x"]).find_report(a.cap.run_dir), encoding="utf-8") as fh:
                 self.assertIn("電壓 V", fh.read())
-            self.assertTrue(self._shown(a.tv_rail))
             self.assertTrue(os.path.isfile(os.path.join(a.cap.run_dir, "rail_時序整理.csv")))
             # 結束自動匯出 HTML；工具列「📄 匯出 HTML」可按、看得到
             self.assertTrue(os.path.isfile(__import__("scope_wave_saver.report", fromlist=["x"]).find_report(a.cap.run_dir)))

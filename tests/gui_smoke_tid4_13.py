@@ -247,23 +247,17 @@ class RightPaneSimpleTest(Tid13GuiTest):
         pass
 
     def test_right_pane(self):
+        """0.117（12-10「UI 右半部可以全部拿掉。不會仔細看」）：右半部不顯示（Rail 表、實機畫面設定照舊，只是不放畫面）"""
         from scope_wave_saver import gui as G
         a = self.app
         a.geometry("1920x1080+0+0")
         a.update()
-        tv = a.tv_rail
-        self.assertEqual(tuple(tv["displaycolumns"]), G.RAIL_SHOW)
-        self.assertTrue(self._shown(tv))
-        self.assertLessEqual(sum(tv.column(c, "width") for c in G.RAIL_SHOW), tv.winfo_width() + 2, "Rail 表要橫捲")
-        self.assertFalse(a.shot_opts.winfo_ismapped())            # 波形畫面：不顯示更新／即時更新
+        self.assertEqual(tuple(a.tv_rail["displaycolumns"]), G.RAIL_SHOW)
+        self.assertFalse(a.body.right.winfo_ismapped())
+        self.assertFalse(a.tv_rail.winfo_ismapped())
+        self.assertFalse(a.shot_opts.winfo_ismapped())
         self.assertFalse(a.v["fmt_csv_v2"].get())                    # 12-09「測試資料太大」→ CSV 預設不存
         self.assertTrue(a.v["fmt_trc"].get())
-        a._pick_view("實機")
-        a.update()
-        self.assertTrue(self._shown(a.shot_opts))
-        a._pick_view("波形")
-        a.update()
-        self.assertFalse(a.shot_opts.winfo_ismapped())
 
 
 @unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")

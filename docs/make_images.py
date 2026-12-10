@@ -29,10 +29,23 @@ def _spin(app, s):
         time.sleep(0.02)
 
 
+def _hide_harness_warn(app):
+    """截圖腳本沒跑 mainloop：背景執行緒碰 Tk 會出現「main thread is not in main loop」（實際程式有 mainloop，不會）
+    → 截圖前把這種警告藏起來，免得手冊上看起來像錯誤"""
+    for lb in list((getattr(app, "bg_warn", None) or {}).values()):
+        try:
+            if "main loop" in str(lb.cget("text")):
+                lb.pack_forget()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def _grab(app, path, widget=None, pad=4):
     from PIL import ImageGrab
     app.update_idletasks()
     _spin(app, 0.3)
+    _hide_harness_warn(app)
+    app.update_idletasks()
     if widget is None:
         box = (0, 0, app.winfo_width(), app.winfo_height())
     else:
@@ -82,6 +95,12 @@ def _report_shot(run_dir):
         print("→ docs/img/10_HTML報告.png、screenshots/report_html.png")
 
 
+def _right_on():
+    """0.117 起右半部拿掉（gui.RIGHT_PANE = False）→ 右欄那幾張舊圖不重產（手冊標「0.117 起畫面上不顯示」）"""
+    from scope_wave_saver import gui as G
+    return bool(getattr(G, "RIGHT_PANE", True))
+
+
 def main():
     os.makedirs(IMG, exist_ok=True)
     os.makedirs(SHOTS, exist_ok=True)
@@ -114,7 +133,8 @@ def main():
     app._apply_fold(unfold="arb")
     app.start_arb_capture(loops=2)
     _wait_cap(app)
-    _grab(app, os.path.join(IMG, "06_擷取結果_認碟.png"), app.right_stack)
+    if _right_on():
+        _grab(app, os.path.join(IMG, "06_擷取結果_認碟.png"), app.right_stack)
     _grab(app, os.path.join(SHOTS, "ui_arb_nvme.png"))
     app._quit()
     # 4. Test ID 11 跑完（主畫面）
@@ -137,6 +157,15 @@ def main():
     app.start_arb_capture(loops=1)
     _wait_cap(app)
     _grab(app, os.path.join(SHOTS, "ui_main.png"))
+    if not _right_on():                               # 0.117：連線接線圖操作說明視窗
+        wwin = app.show_wiring()
+        _spin(app, 1.2)
+        _grab(app, os.path.join(IMG, "16_連線接線圖操作說明.png"), wwin)
+        wwin.destroy()
+        run_dir = app.cap.run_dir
+        app._quit()
+        _report_shot(run_dir)
+        return _tail(out)
     _grab(app, os.path.join(IMG, "12_波形檢視.png"), _card(app, "shots"))
     import numpy as np                                # 12-03 PJ2 設計對照圖（原圖；用上電的示範波形，才有時序虛線）
     from scope_wave_saver import designref as DR, sequencing as SQ
@@ -161,14 +190,19 @@ def main():
     run_dir = app.cap.run_dir
     app._quit()
     _report_shot(run_dir)
-    # 4b. 只擷取 4 次（上電、下電交替）→ 各 rail Rise／Fall／Δt 整理表
-    app = _app()
-    app.v["folder"].set(out)
-    app.start_capture(count=4)
-    _wait_cap(app)
-    _grab(app, os.path.join(IMG, "08_rail時序整理.png"), _card(app, "railt"))
-    _grab(app, os.path.join(SHOTS, "ui_rail_table.png"))
-    app._quit()
+    return _tail(out)
+
+
+def _tail(out):
+    # 4b. 只擷取 4 次（上電、下電交替）→ 各 rail Rise／Fall／Δt 整理表（0.117 起右欄拿掉 → 不重產）
+    if _right_on():
+        app = _app()
+        app.v["folder"].set(out)
+        app.start_capture(count=4)
+        _wait_cap(app)
+        _grab(app, os.path.join(IMG, "08_rail時序整理.png"), _card(app, "railt"))
+        _grab(app, os.path.join(SHOTS, "ui_rail_table.png"))
+        app._quit()
     # 5. 實機模式、儀器沒接：① 顯示斷線＋原因並背景重試
     app = _app(demo=False)
     _spin(app, 3.0)
