@@ -43,7 +43,7 @@ class SimpleGuiTest(unittest.TestCase):
 
     def test_cards_and_buttons_shown(self):
         a = self.app
-        for w in (a.btn_arb, a.btn_go, a.btn_stop, a.cv_arb.get_tk_widget(), a.wave.cv.get_tk_widget(), a.pb, a.tv_rail):
+        for w in (a.btn_arb, a.btn_go, a.btn_stop, a.tv_case, a.wave.cv.get_tk_widget(), a.pb, a.tv_rail):
             self.assertTrue(self._shown(w), w)
         # 12-02：右上預設「〰 波形」（PC 畫、整頁自動縮放），切「📷 實機畫面」看兩台 SCREEN_DUMP
         self.assertFalse(a.shot_area.winfo_ismapped())
@@ -100,7 +100,7 @@ class SimpleGuiTest(unittest.TestCase):
         a._pick_tpl("CUSTOM")
         self._spin(0.5)
         self.assertTrue(self._shown(a.arb_panel))
-        self.assertFalse(a.cv_arb.get_tk_widget().winfo_ismapped())
+        self.assertFalse(a.tv_case.winfo_ismapped())
         a.arb_panel.pick_shape("UDEF")
         self._spin(0.5)
         arb = a._arb_cfg()
@@ -111,7 +111,7 @@ class SimpleGuiTest(unittest.TestCase):
         a._pick_tpl("SV11")
         self._spin(0.4)
         self.assertFalse(a.arb_panel.winfo_ismapped())
-        self.assertTrue(self._shown(a.cv_arb.get_tk_widget()))
+        self.assertTrue(self._shown(a.tv_case))
         self.assertEqual(a.v["trig_slope"].get(), "NEG")
 
     def test_nvme_fold_no_blank_and_table(self):
