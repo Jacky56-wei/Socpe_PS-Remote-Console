@@ -262,8 +262,10 @@ def slew_rate(t, y, edge=0.05, min_dv=0.3, full=None):
     dt = t90 - t10
     if dt <= 0:
         return {"why": "10 %–90 % 時間為 0"}
-    return {"VIN": round(0.8 * dv / (dt * 1e3), 4), "t1090_ms": round(dt * 1e3, 4), "v_from": round(v0, 4), "v_to": round(v1, 4),
-            "t10_s": t10, "t90_s": t90}
+    # 0.118（12-11 使用者：「Ramp 打出來跟量測有差異 正常嗎」「所以要取 0-100？」）：設定 t1 是 0→100 %，量的是 10–90 %
+    # （起點／終點有雜訊、轉角圓，直接抓 0／100 % 不準）→ 照樣量 10–90 %，另給線性斜坡換算的 0–100 %（÷ 0.8）跟 t1 直接比
+    return {"VIN": round(0.8 * dv / (dt * 1e3), 4), "t1090_ms": round(dt * 1e3, 4), "t0100_ms": round(dt * 1e3 / 0.8, 4),
+            "v_from": round(v0, 4), "v_to": round(v1, 4), "t10_s": t10, "t90_s": t90}
 
 
 def _tscale(span_s):

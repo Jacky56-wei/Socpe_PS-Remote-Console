@@ -149,6 +149,37 @@ class VbusLearn(unittest.TestCase):
         self.assertEqual(cap._vbus_learn(2, {}), {})
 
 
+class Ramp0100(unittest.TestCase):
+    """0.118（12-11 使用者：「Ramp 打出來跟量測有差異 正常嗎」「所以要取 0-100？」）：照樣量 10–90 %，
+    log／info 另給換算 0–100 %（÷ 0.8）跟設定 t1 的差；跟不上時提醒改選高效能模組那個通道"""
+    def _run(self, t_ramp_s, t1_s):
+        cap, logs = _cap()
+        t = np.linspace(-0.02, 0.06, 80001)
+        y = np.clip(3.3 * (t + 0.005) / t_ramp_s, 0, 3.3)
+        cap._tid11_t = lambda seq: None
+        cap._arb_build = lambda seq, x: (0, {"steps": [(0.0, 0.001, False, "s"), (3.3, t1_s, True, "ramp")]})
+        cap._ramp_t1 = lambda seq: t1_s
+        cap._case_powers_off = lambda seq: False
+        cap.cfg["arb"] = {"chans": [{"ch": 1, "tpl": "SV3"}]}
+        r = cap._vin_slew(1, {("6104B", 1): (t, y)}, True)
+        return r, logs
+
+    def test_matches_t1(self):
+        r, logs = self._run(0.0033, 0.0033)
+        self.assertAlmostEqual(r["t1090_ms"], 2.64, delta=0.02)
+        self.assertAlmostEqual(r["t0100_ms"], 3.3, delta=0.02)
+        self.assertEqual(r["t1_ms"], 3.3)
+        self.assertLess(abs(r["t1_dev_pct"]), 2)
+        self.assertTrue(any("10–90 % 2.64 ms → 換算 0–100 % 3.3 ms，設定 t1 3.3 ms，差 " in x for x in logs), logs)
+        self.assertNotIn("slow", r)
+
+    def test_module_too_slow(self):
+        r, logs = self._run(0.0163, 0.00165)                                    # 12-07 實機：t1 1.65 ms 量到 13 ms
+        self.assertTrue(r["slow"])
+        self.assertGreater(r["t1_dev_pct"], 800)
+        self.assertTrue(any("換算 0–100 % 量到 16.3 ms，設定 t1 1.65 ms" in x and "高效能模組" in x for x in logs), logs)
+
+
 class ZoomPng(unittest.TestCase):
     def test_down_both_panels(self):
         t, vin, vbus, rst = _down_waves()
