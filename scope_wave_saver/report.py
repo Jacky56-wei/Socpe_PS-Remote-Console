@@ -762,13 +762,14 @@ _RANK = {"FAIL": 4, "ERROR": 4, "N/A": 3, "記錄": 2, "PASS": 1}
 
 
 def _nv_txt(r, col):
-    """一次擷取的認碟結果：OK → Gen5 x4；掉盤 → 掉碟；其他 → NVMe 判定原文"""
+    """一次擷取的認碟結果：OK → Gen5 x4；掉盤 → 掉碟；降速／降寬／SMART 警告 → 「Gen4 x4（降速）」；其他 → NVMe 判定原文"""
     j = col(r, "NVMe 判定")
+    sp, wd = col(r, "NVMe 速度"), col(r, "NVMe 寬度")
+    lk = f"{sp if str(sp).startswith('Gen') else 'Gen' + str(sp)} x{str(wd).lstrip('x')}" if sp and wd else ""
     if j == "OK":
-        sp, wd = col(r, "NVMe 速度"), col(r, "NVMe 寬度")
-        if sp and wd:
-            return f"{sp if str(sp).startswith('Gen') else 'Gen' + str(sp)} x{str(wd).lstrip('x')}"
-        return col(r, "NVMe Link") or "OK"
+        return lk or col(r, "NVMe Link") or "OK"
+    if lk and j in ("降速", "降寬", "降速降寬", "SMART 警告"):     # 12-10「GEN5/4LANE」：降的是什麼一起寫
+        return f"{lk}（{j}）"
     return {"掉盤": "掉碟"}.get(j, j)
 
 
@@ -908,6 +909,7 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
             order.append(key)
         groups[key].append(r)
     rows, row_cls, att = [], [], []
+    att_items = []                                         # (kind, 符號, case, 第幾輪, 原因)；同 case 同原因的輪次合成一行
     edge_by = {}
     n = {"PASS": 0, "WARN": 0, "FAIL": 0, "ENV": 0, "REC": 0}
     fails, envs, warns = [], [], []
@@ -932,19 +934,17 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
                 n[st] += 1
             else:
                 n["REC"] += 1
-            rnd = f"第 {k} 輪" if loops > 1 else ""
             if st == "WARN":
-                warns.append(f"Case {key[0]} {rnd}".strip() + f"（{why}）")
-                att.append(("ev", f"⚠ Case {key[0]} {rnd}".strip(),
-                            f"{key[1]}｜認到碟 {links[-1]}，但 {why}（只記錄，不判 FAIL）"))
+                warns.append((key[0], k, why))
+                att_items.append(("ev", "⚠", key[0], k, f"{key[1]}｜認到碟 {links[-1]}，但 {why}（只記錄，不判 FAIL）"))
             if st == "FAIL":
-                fails.append(f"Case {key[0]} {rnd}".strip() + (f"（{why}）" if why else ""))
-                att.append(("ng", f"✗ Case {key[0]} {rnd}".strip(), f"{key[1]}｜{why or 'FAIL'}"))
+                fails.append((key[0], k, why))
+                att_items.append(("ng", "✗", key[0], k, f"{key[1]}｜{why or 'FAIL'}"))
             elif st == "ENV":
-                envs.append(f"Case {key[0]} {rnd}".strip())
-                att.append(("ev", f"! Case {key[0]} {rnd}".strip(), f"{key[1]}｜{_cut(why, 160) or '測試環境異常'}"))
+                envs.append((key[0], k, ""))
+                att_items.append(("ev", "!", key[0], k, f"{key[1]}｜{_cut(why, 160) or '測試環境異常'}"))
             if s is not None and col(s, "輔觸發") == "N":
-                att.append(("ev", f"! Case {key[0]} {rnd}".strip(), f"{key[1]}｜輔示波器沒觸發（輔波形沒存，非 DUT）"))
+                att_items.append(("ev", "!", key[0], k, f"{key[1]}｜輔示波器沒觸發（輔波形沒存，非 DUT）"))
             rank = {"FAIL": 4, "ENV": 3, "WARN": 2, "PASS": 1}
             if rank.get(st, 0) > rank.get(worst, 0):
                 worst = st
@@ -960,6 +960,20 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
                 edge_by.setdefault(ek, []).append(f"Case {key[0]}" + (f" 第 {k} 輪" if loops > 1 else ""))
         rows.append([key[0], key[1], res, "".join(sym), link_txt, kv or "—"])
         row_cls.append({"FAIL": "fail", "ENV": "env", "WARN": "env"}.get(worst, ""))
+    grp = {}                                               # 12-10：3 輪同樣掉碟不要列 3 行 → 「✗ Case 1 第 1、2、3 輪」
+    for kind, sym_, case, k, text in att_items:
+        grp.setdefault((kind, sym_, case, text), []).append(k)
+    for (kind, sym_, case, text), ks in grp.items():
+        rr = f" 第 {'、'.join(str(x) for x in ks)} 輪" if loops > 1 else ""
+        att.append((kind, f"{sym_} Case {case}{rr}", text))
+
+    def _grouped(lst):                                     # 一句結論也合併：「Case 1 第 1、2、3 輪（掉碟）」
+        g = {}
+        for case, k, why in lst:
+            g.setdefault((case, why), []).append(k)
+        return "、".join(f"Case {c}" + (f" 第 {'、'.join(str(x) for x in ks)} 輪" if loops > 1 else "")
+                        + (f"（{w}）" if w else "") for (c, w), ks in g.items())
+    fails, envs, warns = _grouped(fails), _grouped(envs), _grouped(warns)
     from . import wavecheck as WC
     for (role, nm, side), lst in edge_by.items():
         att.append(("ev", f"! {role} {nm} {side}緣沒抓完整".replace("  ", " "),
@@ -968,11 +982,11 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
     tot = n["PASS"] + n["WARN"] + n["FAIL"] + n["ENV"]
     parts = [(False, f"認碟 {tot} 次，{n['PASS']} PASS")]
     if n["WARN"]:
-        parts += [(False, "；"), (True, f"WARN {n['WARN']}"), (False, "：" + _cut("、".join(warns), 160) + "（認到碟，AER／SMART 有錯誤計數）")]
+        parts += [(False, "；"), (True, f"WARN {n['WARN']}"), (False, "：" + _cut(warns, 160) + "（認到碟，AER／SMART 有錯誤計數）")]
     if n["FAIL"]:
-        parts += [(False, "；"), (True, f"DUT FAIL {n['FAIL']}"), (False, "：" + _cut("、".join(fails), 160))]
+        parts += [(False, "；"), (True, f"DUT FAIL {n['FAIL']}"), (False, "：" + _cut(fails, 160))]
     if n["ENV"]:
-        parts += [(False, "；"), (True, f"環境異常 {n['ENV']}"), (False, "：" + _cut("、".join(envs), 120) + "（不計入 DUT）")]
+        parts += [(False, "；"), (True, f"環境異常 {n['ENV']}"), (False, "：" + _cut(envs, 120) + "（不計入 DUT）")]
     if n["REC"]:
         parts.append((False, f"；只記錄 {n['REC']} 次（下電／不認碟）"))
     parts.append((False, "。"))
@@ -985,8 +999,11 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
         counts.append(("記錄（不認碟）", n["REC"], ""))
     counts.append(("強制擷取", n_force, ""))
     man = info.get("dut_manual") or {}
-    drv = next((((js.get("nvme") or {}).get("drives") or [None])[0] for js in reversed(caps or [])
-                if ((js.get("nvme") or {}).get("drives"))), None) or {}
+    drv = dict(next((((js.get("nvme") or {}).get("drives") or [None])[0] for js in reversed(caps or [])
+                     if ((js.get("nvme") or {}).get("drives"))), None) or {})
+    if drv.get("link"):                                    # 12-10「GEN5/4LANE」：32GT/s x4 → Gen5 x4
+        from .nvmecheck import link_text, parse_link
+        drv["link"] = link_text(*parse_link(drv["link"])) or drv["link"]
     dl = [" ".join(x for x in (str(man.get("model") or "").strip(), str(man.get("cap") or "").strip(),
                                str(man.get("pcba_rev") or "").strip()) if x)]
     dl += [f"FW {drv['fw']}" if drv.get("fw") else "", f"SN {drv['serial']}" if drv.get("serial") else "",

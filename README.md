@@ -24,8 +24,9 @@
   - **WARN（⚠）**：認到碟、link 正常，但健康值不乾淨 → PCIe AER corr／nonfatal／fatal（本次上電後）≠ 0，或 SMART Media errors／Error log 比前一次增加（第一次跟 `nvme_開始前.json` 比）。只記錄、不判 FAIL（`TestID_結果.csv` 的 PC recognition 照舊 PASS）。SMART critical warning ≠ 0 本來就判「SMART 警告」FAIL，不變。
     - N 輪認碟欄符號 ⚠、結果 WARN、列淡黃；計數多「WARN（AER／SMART）」；一句結論寫「WARN n：Case 05 第 2 輪（AER corr 3）」；需關注一行一個（認到的 link＋哪個計數）。
     - 本工具量的是 PCIe AER＋SMART；NVMe AEN（非同步事件）沒有另外收。
-  - **PCIe link 欄**：每個 case 每輪認到的 link（Gen5 x4；掉碟、降速…也寫），每輪一樣寫一次、不一樣照輪次「Gen5 x4／掉碟」；環境異常（主機沒連回）寫「—」。圖例加「PCIe link 基準：Gen5 x4」。
-- 測試：`tests/test_report_glance.py`（PCIe link 欄、WARN：AER／Error log 增加、乾淨照舊 PASS）。
+  - **PCIe link 欄**：每個 case 每輪認到的 link（Gen5 x4；掉碟；降速／降寬寫實際「Gen4 x4（降速）」），每輪一樣寫一次、不一樣照輪次「Gen5 x4／掉碟」；環境異常（主機沒連回）寫「—」。DUT 資訊行、圖例的 link 也改寫成 Gen5 x4（原本 32GT/s x4）。
+  - 需關注、一句結論：同一個 case 每輪同樣原因合成一行（「✗ Case 1 第 1、2、3 輪｜85 % = 2.805 V｜掉碟」，原本 3 行）。
+- 測試：`tests/test_report_glance.py`（PCIe link 欄、降速寫實際 link、WARN：AER／Error log 增加、乾淨照舊 PASS、輪次合併）；用今天早上 Test ID 10 實機 3 輪資料重產報告確認（Case 1／2／10 掉碟各一行、其他 Gen5 x4、WARN 0）。
 
 ## 0.109 Test ID 10 輔時基往左移 300 ms（看得到 BUSPG 拉低）＋每次擷取檢查波形有沒有抓完整（2026-12-10）
 

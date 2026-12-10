@@ -76,6 +76,7 @@ class CaseSummaryGlanceTest(unittest.TestCase):
         self.assertEqual(sc["rows"][1][4], "Gen5 x4／—")                 # 第 2 輪主機沒連回（環境異常）→ —
         self.assertEqual(sc["rows"][2][4], "掉碟")
         self.assertIn("PCIe link 基準：Gen5 x4", sc["legend"])
+        self.assertIn("PCIe Gen5 x4", sc["dutline"])
 
     def test_key_measure_range(self):
         k1 = self.sc["rows"][0][5]
@@ -96,6 +97,28 @@ class CaseSummaryGlanceTest(unittest.TestCase):
         self.assertIn("✗ Case 03 第 1 輪", heads)
         self.assertIn("! Case 02 第 2 輪", heads)
         self.assertTrue(any("輔示波器沒觸發" in t for _k, _h, t in sc["attention"]))
+
+    def test_attention_merges_rounds(self):
+        # 12-10：3 輪同樣掉碟不要列 3 行 → 「✗ Case 01 第 1、2 輪」
+        t, s = _rows()
+        t2 = [list(r) for r in t[:2]]
+        s2 = [list(r) for r in s[:2]]
+        for r in t2:
+            r[4] = "FAIL"
+        for r in s2:
+            r[1] = "掉盤"
+        sc = RP.case_summary(T_HEAD, t2, s2, _col, _caps(), INFO)
+        heads = [h for _k, h, _t in sc["attention"]]
+        self.assertEqual(heads, ["✗ Case 01 第 1、2 輪"])
+
+    def test_link_downgrade_text(self):
+        t, s = _rows()
+        s3 = [list(r) for r in s[:1]]
+        s3[0][1], s3[0][3], s3[0][4] = "降速", "4", "4"
+        t3 = [list(r) for r in t[:1]]
+        t3[0][4] = "FAIL"
+        sc = RP.case_summary(T_HEAD, t3, s3, _col, _caps(), INFO)
+        self.assertEqual(sc["rows"][0][4], "Gen4 x4（降速）")
 
     def test_dutline_and_criteria(self):
         sc = self.sc
