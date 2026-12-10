@@ -9,6 +9,124 @@
 
 ## 更新紀錄
 
+## 0.117 主畫面給非工程人員用：右半部拿掉、大字認碟結果與測試進度、DUT 規格 M.2／U.2（對 PJ2／EQ1）、接線圖進報告；Test ID 13 C4 自動改 PWRDIS（2026-12-10）
+
+使用者：「這個程式會給非工程人員使用，很多地方要直覺操作」。
+
+- **主畫面**
+  - 右半部（波形／實機畫面、Rail 時序表、NVMe 認碟表）拿掉，左邊設定佔滿整個寬度（使用者：「UI 右半部可以全部拿掉。不會仔細看！主要認碟資訊要明顯」）。
+    - 元件照建，報告、存檔照舊。不再抓即時截圖，只留 3 秒一次心跳；波形縮圖、設計對照圖也不畫。
+    - 要恢復右半部：`gui.RIGHT_PANE = True`。
+  - **頂列大字認碟橫幅**：判定上色（✓ 認碟 OK 綠、⚠ WARN 黃、✗ FAIL 紅），顯示型號／序號／容量／FW／Gen×Lane、第幾次、更新時間。
+  - **測試進度條**（使用者：「測試時 test case 可以自動滾動往下拉並顯示目前測試 case」「不然不知當下測試進度到哪」）：測試中才出現，在認碟橫幅下面。
+    - 內容：排程第幾項、Test ID、Case 第幾個／共幾個、條件、第幾輪、狀態與經過時間。
+    - case 表會捲到目前那一列，整頁也會捲到看得到那一列；目前那列放在表的上 1/3，接下來的 case 也看得到。
+    - 只在換 case 時捲動，不會跟手動捲動搶。case 表標題列也有大字「▶ 目前 Case n（第 k／N 個）」。
+  - 「Test ID 排程」那一排改成淺藍底框、大字，「▶ 排程開始」改用主要按鈕樣式（使用者：「加入排程那排也要明顯」）。
+  - 點 Test ID 按鈕時 case 表馬上換（不等 250 ms 參數刷新）。
+  - 「循環 N 次」移到 case 表標題列（使用者：「循環次數可以移至 test case 那行」）；自訂 ARB 沒有 case 表 → 循環留在「結束 / 停止」那一行。
+  - 「結束 / 停止 →」三個選項（使用者：「這個要改為 ON 嗎？」「或回到板子電壓預設」「好 照你建議」）：
+    - **輸出 OFF（建議）**：預設，照舊。
+    - **回到標稱 VIN（DUT 繼續有電）**：新的；M.2 3.3 V／U.2 12 V，Test ID 13 是 DUT VIN 照供、PWRDIS 回 L（`capture._end_nominal`）。
+    - **維持最後電壓（工程用）**。
+    - 選單有滑鼠提示說明三個差在哪；舊設定檔的「輸出 OFF」「維持最後電壓」自動對應。
+  - ④ 自動認碟的說明文字放不下就換行（以前在 1920 寬會被切掉一段）；`gui_audit_text_clip` 現在 0 處。
+  - 輸出通道按鈕改小（一行「CH3 N6762A」），DUT 規格按鈕改大（使用者：「輸出通道可以改小，formfactor 改大」）。
+  - **CH2／CH4 刪除**（使用者：「目前 6705B/C 都只有 CH1/CH3」）。
+    - 輸出通道只有 CH1、CH3；舊設定存 CH2／CH4 → 當 CH3。
+    - Test ID 13 的 PWRDIS 通道、DUT 供電通道也只接受 CH1／CH3（`gui.ARB_CHANS`）。
+  - 「加入實測環境圖…」只留頂列那一組（使用者：「有兩處重複」「留上面那個」「加入圖片不用顯示太大區域，不然底下會變很擠」）。
+    - ① 裡的照片面板拿掉。
+    - 點「已選 N 張」另開小視窗：看縮圖、改說明、移除單張（同一份清單）。
+- **DUT 規格選單**（② 最上面兩顆大按鈕）：使用者「增加 U2／M2 選單，spec U2 對比 EQ1、M2 對比 PJ2，記得 VIN 電壓要對應不同 form factor 輸入」「可參考 All in Test」「這樣 U2 reset 電壓要改？margin 也是」。
+  - 選了一次換掉各 Test ID 跟 form factor 有關的欄位（`arbtpl.ff_params`；數值照 All in Test `dutspec`／`resetprofile.PARAMS`／`vinsv.MARGIN_TEXT`）。
+    - **M.2（PJ2）**：
+      - VIN 3.3 V
+      - Test ID 5：Falling 3.3→2.3 V、Rising 0→3.3 V、0.1 V／階；半掉電 3.3→2.6→3.3 V、20 mV／階
+      - Test ID 10 margin：90／92.5／95／100／105／107.5／110 %
+    - **U.2（EQ1）**：
+      - VIN 12 V
+      - Test ID 5：Falling 12→4 V、Rising 0→9 V、0.5 V／階；半掉電 12→7.5→12 V、0.1 V／階
+      - Test ID 10 margin：80–120 %，每 5 %（9.6–14.4 V）
+  - 每次開程式預設 M.2。上次是 U.2 → 參數改回 M.2；本來就是 M.2 → 不動（保留改過的欄位）。All in Test 的 `u2core.dutspec` 也設成同一個。
+  - **M.2 安全鎖**：選 M.2 時，下面兩種都拒絕：
+    - ARB 任何一點、Test ID 13 DUT VIN 或電源手動 > 6 V
+    - 選了 M.2 但參數還是 12 V
+    - 錯誤寫在 ② 紅字。
+  - 擷取中不能換。
+- **Test ID 12 Brownout case 5–10 依 DUT 規格**（使用者：「Brown out 也要針對 SGM PLP spec 做調整」「記得要調整給 EQ1 U.2 用」）：`arbtpl.ID12_EXTRA` 改成兩組、`id12_extra(vin)`。
+
+  | Case | M.2（PJ2 MP5519） | U.2（EQ1 SGM41664） |
+  |---|---|---|
+  | 5 | 3.0 V 100 ms：高於 VBUS_DET | 10.8 V 100 ms：高於 VBUS_DET 與 release |
+  | 6 | 2.8 V 100 ms：VBUS_DET 內，臨界 | 8.5 V 100 ms：VBUS_DET 8.11–8.83 V 內，臨界 |
+  | 7 | 2.5 V 3 ms | 7.5 V 3 ms：高於 R3150 −VDET |
+  | 8 | 2.5 V 100 ms：短於撐住（約 114–158 ms） | 7.5 V **10 ms**：短於撐住（EQ1 約 18–26 ms @3 A） |
+  | 9 | 2.5 V 300 ms | 7.5 V 300 ms |
+  | 10 | 0.5 V 10 ms | 1.8 V 10 ms |
+
+  - VIN 不是標稱（例 M.2 板 5 V）→ 照那組比例。
+- **spec 對比：U.2 對 EQ1**（`designref.plp_spec(12)`；數值從 All in Test `plpparams.calc(Design())`、`resetprofile.PARAMS["U2"]` 算，讀不到用備用值）。
+  - **SGM41664 實測／spec 對比**（M.2 照舊是 MP5519 表；`mp5519_tables` 名稱沿用）：
+    - VBUS_DET 8.108–8.829 V、VBUS_REG 8.909–9.749 V、BUSPG release 9.195–10.233 V
+    - PLP 接手瞬間 VBUS 最低要高於 R3150 −VDET 6.09 V
+    - BLKFET 開啟延遲 t_DLY：VIN 過 VPORR 8.4 V 起算，25 ms ＋ soft-start 的 0→10 % = 26.65 ms
+    - VBUS soft-start t_SS 16.47 ms × 0.8 = 10→90 % 13.18 ms
+    - 撐住時間照 EQ1 設計（C_STR 1800 µF）
+  - **Reset 觸發表**：BUSPG 比 SGM41664 門檻。R3150 Reset IC 看的是 VBUS，所以 RSTn 改用轉態那一刻的 VBUS 比：
+    - 拉 low 比 −VDET 5.91–6.09 V
+    - 拉 high 要等 release delay，另列「VBUS 過 +VDET 7.2 V → RSTn ↑」的時間，對設計 22 ms（C_D 2.2 nF）
+    - capture 每次多記 `fall_vbus`／`rise_vbus`／`rise_delay_ms`（`wavecheck.level_at`、`last_cross_up`）。
+  - **Brownout 各 case**：U.2 改用 SGM41664 的 SYS[5]（REG0x10）判讀：
+    - 0（預設）＝ VIN 回來繼續 Buck 到 VSTR 放完才 POR → reset
+    - 1 ＝ 離開 Buck、由 VIN 充 CBUS → 不 reset
+    - M.2 照舊 QPOR 00／01。
+  - **EQ1 rail 實測／spec 表**（`report.rail_spec_tables`；PJ2 那兩張照舊）：
+    - 穩態電壓照 `dut_power/U2_12V_PowerIC_DesignSpec.json`
+    - 上電順序照 All in Test `designspec.SEQ_ORDER_UP`（PG 串接：CORE → DDRVPP → GPIO → DDRIO／NFIO／NFCORE／PHYIO 同時），每個 rail 要在前一組之後開始
+    - soft-start 對 `SOFTSTART_RANGE_MS`
+    - RSTn 列最後一組 DC/DC 之後多久（設計圖標示 ~14 ms，只參考）
+    - info.json 改存 `rail_spec`（含 DUT）。
+- **PJ2 rail 實測／spec 表**（使用者：「PJ2 要」）：
+  - 穩態電壓對 RT5147／TPS62826 設計範圍（Test ID 10 已有 DC 表 → 不重複）
+  - 上電時序以 CORE 開始為 0：RT5147 time slot 差 ≤ 1 格（0.25 ms）算對得上；NFIO、RSTn 列 Δ
+  - soft-start 對設計 max
+- **Test ID 13：輔 C4 改 PWRDIS**（使用者：「Pwrdis 時候 IBUS 改為勾 pwrdis io（ch3）」「Pwrdis 頁面說明探棒通道變動」；21:04「目前 IBUS 是關閉通道的，我想預設給測 PWRDIS 再打開用通道名＋Label：PWRDIS，其他時候留給其他 Test ID IBUS 預料用」）。
+  - 擷取設定 C4 名稱 PWRDIS、單位 V；`rails.names_for`。
+  - 開始時：
+    - 輔示波器 C4 關著 → 打開（`C4:TRACE ON`，讀回確認）
+    - 通道名稱＋Label 寫 PWRDIS
+  - 整輪跑完（含停止、出錯）改回 IBUS＋關閉（`capture._slave_names_restore`）。斷線沒改回 → 下一個 Test ID 開始時改回。C4 本來就開著（接了 IBUS 電流探棒）→ 不動開關。
+  - 報告通道對照、合併波形、邏輯門檻都用 PWRDIS。Test ID 13 頁面多一行黃字說明探棒變動。
+- **每個 Test ID 的報告多一張環境儀器連線圖**（使用者：「每個 test id 也在測報上多一個環境儀器連線圖」「然後人工附上實拍圖這樣」）。
+  - 依這輪設定畫（新 `wiringspec.py`，用 All in Test 共用 `u2core.wiring`）：
+    - N6705 哪個通道打什麼（Test ID 13：CH1 DUT VIN、CH3 PWRDIS）
+    - 主 8208HD／輔 6104B 各通道與 MASTER → SLAVE BNC
+    - USB 繼電器 PWR_SW
+    - 中控 PC ⇄ 測試主機 ⇄ PCIe
+  - 開始擷取時在主執行緒畫成 SVG，存進整輪資料夾（`接線圖.svg`、run_info.json `wiring`）。
+  - HTML 報告「測試環境照片」第一張就是它，「加入實測環境圖…」加的實拍照片接在後面。
+    - 報告版面不動（write_summary 本來就有這段）。
+    - 重產舊資料夾用那一輪自己的圖；0.117 以前的資料夾沒有圖 → 不放。
+- **連線接線圖操作說明**（使用者：「實測環境圖旁多一個連線接線圖操作說明，點開後彈開視窗說明」）：頂列「加入實測環境圖…」旁邊的按鈕，開視窗：
+  - 上面：目前設定的接線圖。
+  - 下面：1–7 步接線說明（N6705、主／輔示波器、BNC、USB 繼電器、測試主機、實拍照片與報告）。
+  - 中間可拖曳分隔（`u2core.panesplit`）。
+- 修正：All in Test `u2core.wiringart` 的儀器照片快取用 Canvas 路徑當鍵，同一個程式重開過視窗時會拿到舊 Tk 的圖、整張接線圖畫不出來。這邊畫之前先清掉不屬於目前 Tk 的快取；All in Test 那邊之後再修。
+- 測試：
+  - 新增：
+    - `test_pj2_rail_compare.py`（PJ2／EQ1 rail 表）
+    - `test_pwrdis_probe.py`（C4 打開／改回／沒改回下一輪補／本來開著不動）
+    - `gui_smoke_ff_banner.py`（右半部拿掉、橫幅、DUT 規格、安全鎖、重開回 M.2、按鈕大小）
+    - `gui_wiring_report.py`（接線圖 spec、登記、報告圖在照片前面、舊資料夾不放）
+    - `gui_smoke_progress_wiring.py`（照片按鈕只一組、說明視窗、排程列、自動捲動與進度條）
+  - 修改：
+    - `test_spec_compare.py`：EQ1 數值、U.2 Reset 用 VBUS、SYS[5] 判讀
+    - `test_testid_arb.py`：U.2 case 5–10、`ff_params`
+    - `test_tid3_ramp_capture.py`：接線圖存檔、報告
+    - `test_tid13_pwrdis.py`：只有 CH1／CH3
+    - GUI 測試改成右半部不顯示
+
 ## 0.116 Brownout 10 個 case＋VBUS／BUSPG 記錄、輔用 VIN ↓ 自己觸發；Test ID 5 半掉電量 BUSPG／RSTn 觸發電壓；Test ID 10 記 BUSPG H 長度；MP5519／Reset 觸發 實測／spec 對比表；Test ID 13 改 CH3 打 PWRDIS、CH1 供 M.2（2026-12-10）
 
 - **Test ID 10**：使用者「margin 有幾個 PLP UVLO 會讓 BUSPG H to L，這段時間要記錄長度」→ 每次擷取多記「H 維持多久」（BUSPG 拉高 → 被 UVLO 拉低，`wavecheck.pg_fall` 的 `high_ms`）。

@@ -226,6 +226,10 @@ class DutVinFromN6705Test(unittest.TestCase):
             pwrdis_chans(dict(P, vch="3"))                                     # 同一個通道不行
         with self.assertRaises(ValueError):
             pwrdis_chans(dict(P, pch="5"))
+        with self.assertRaises(ValueError):                                        # 0.117：N6705B／C 只有 CH1、CH3
+            pwrdis_chans(dict(P, pch="2"))
+        with self.assertRaises(ValueError):
+            pwrdis_chans(dict(P, vch="4"))
 
     def test_reboot_vin_off_then_on_at_boot(self):
         order = []
@@ -290,6 +294,28 @@ class DutVinFromN6705Test(unittest.TestCase):
         cap.psu.cmds.clear()
         cap._arb_safe("結束")
         self.assertNotIn("OUTP OFF,(@1)", cap.psu.cmds)
+
+    def test_end_back_to_nominal(self):
+        """0.117（12-10「或回到板子電壓預設」「好 照你建議」）：回到標稱 VIN → PWRDIS L（0 V）、DUT VIN 3.3 V，輸出 ON"""
+        cap, logs = _cap_vin(lambda *a, **k: (True, ""))
+        cap.cfg["arb"]["end"] = "nominal"
+        cap.psu.cmds.clear()
+        cap._arb_safe("結束")
+        self.assertIn("VOLT 0,(@3)", cap.psu.cmds)
+        self.assertIn("VOLT 3.3,(@1)", cap.psu.cmds)
+        self.assertIn("OUTP ON,(@1)", cap.psu.cmds)
+        self.assertIn("OUTP ON,(@3)", cap.psu.cmds)
+        self.assertNotIn("OUTP OFF,(@1)", cap.psu.cmds)
+        self.assertTrue(any("回到標稱 CH1 3.3 V、CH3 0 V" in x for x in logs), logs)
+        cap.psu.cmds.clear()
+        cap._arb_safe("掉盤停止", hold=True)                                   # 掉盤停止一律留現場
+        self.assertNotIn("OUTP OFF,(@1)", cap.psu.cmds)
+        self.assertFalse(any(c.startswith("VOLT") for c in cap.psu.cmds))
+
+    def test_end_key_and_old_settings(self):
+        from scope_wave_saver.gui import END_OPTS, end_key
+        self.assertEqual([end_key(x) for x in END_OPTS], ["off", "nominal", "keep"])
+        self.assertEqual((end_key("輸出 OFF"), end_key("維持最後電壓"), end_key("")), ("off", "keep", "off"))   # 舊設定檔
 
 
 if __name__ == "__main__":

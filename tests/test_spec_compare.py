@@ -142,7 +142,27 @@ class PlpSpecTest(unittest.TestCase):
         self.assertIsNone(sp["hold"](0))
         self.assertIsNone(sp["hold"](0.1))                                     # IBUS 沒接（探棒零點）→ 不算
         self.assertEqual(sp["qpor"], "01")
-        self.assertIsNone(DR.plp_spec(12))                                     # EQ1（SGM41664）不是這張表
+        self.assertEqual((sp["dut"], sp["names"]["ic"], sp["rst_node"]), ("PJ2", "MP5519", "VIN"))
+
+    def test_eq1_values(self):
+        """0.117（12-10「spec U2 對比 EQ1」「Brown out 也要針對 SGM PLP spec 做調整」）：EQ1 = SGM41664＋R3150"""
+        sp = DR.plp_spec(12)
+        self.assertFalse(sp["fallback"])
+        fb = DR.PLP_SPEC_FALLBACK_EQ1
+        for k in ("det", "reg", "rel", "floor", "rst_rise", "rst_fall"):
+            for a, b in zip(sp[k], fb[k]):
+                self.assertAlmostEqual(a, b, delta=1e-3, msg=k)                # 備用值要跟 Autotest_tool 算的一樣
+        self.assertEqual((sp["tdly_ms"], sp["tss_ms"]), (fb["tdly_ms"], round(fb["tss_ms"], 3)))
+        self.assertEqual((sp["tpor_ms"], sp["dvdt_ms"]), (26.65, 13.18))        # t_DLY 25 ＋ t_SS 10 %；t_SS × 0.8
+        self.assertEqual(sp["uvlo_r"], (None, 8.4, 9.0))                       # SGM41664 VPORR（OVP floating）
+        self.assertEqual(DR.uvlo_span(sp), (8.4, 9.0))
+        self.assertEqual((sp["dut"], sp["ff"], sp["names"]["ic"], sp["rst_node"], sp["rst_delay_ms"]),
+                         ("EQ1", "U.2", "SGM41664", "VBUS", 22.0))
+        self.assertEqual(sp["qpor"], "0")                                      # SYS[5] 預設 0
+        ty, wo = sp["hold"](28.06)
+        self.assertAlmostEqual(ty, fb["hold_ref"][1], delta=0.3)
+        self.assertAlmostEqual(wo, fb["hold_ref"][2], delta=0.3)
+        self.assertIsNone(DR.plp_spec(dut="XX"))
 
     def test_in_spec(self):
         det = DR.plp_spec(3.3)["det"]
@@ -206,6 +226,47 @@ class ResetTableTest(unittest.TestCase):
     def test_none_without_trips(self):
         self.assertIsNone(RP.reset_trip_table([_js(1, 5, 1, FALL1)]))
 
+    def test_eq1_rstn_on_vbus(self):
+        """0.117（12-10「這樣 U2 reset 電壓要改？」）：U.2 EQ1 的 R3150 看 VBUS → RSTn 用轉態那一刻的 VBUS 比 −VDET／+VDET；
+        拉 high 另列 VBUS 過 +VDET typ 到 RSTn ↑ 的時間（C_D 2.2 nF → 22 ms）；BUSPG 比 SGM41664 VBUS_DET"""
+        f = {"BUSPG": {"was_high": True, "fall_v": 8.5, "fall_ms": 100.0},
+             "RSTn": {"was_high": True, "fall_v": 5.0, "fall_ms": 290.0, "fall_vbus": 6.02}}
+        r = {"BUSPG": {"was_high": False, "rise_v": 9.5, "rise_ms": 600.0},
+             "RSTn": {"was_high": False, "rise_v": 9.0, "rise_ms": 560.0, "rise_vbus": 8.95, "rise_delay_ms": 21.4}}
+        caps = [_js(1, 5, 1, "Falling 12 → 4 V（16 階）", trips=f), _js(2, 5, 2, "Rising 0 → 9 V（18 階）", trips=r)]
+        for js in caps:
+            js["arb"]["channels"][0].update(vin="12", step="0.5")
+        tb, kp = RP.reset_trip_table(caps)
+        title, head, rows, _o = tb
+        self.assertIn("SGM41664 BUSPG、R3150 Reset IC", title)
+        self.assertEqual(head, RP.RESET_HEAD_EQ1)
+        got = {(x[0], x[1].split(" ")[1]): x for x in rows}
+        x = got[("BUSPG 拉 low", "1")]
+        self.assertIn("SGM41664 VBUS_DET 8.108／8.470／8.829 V", x[2])
+        self.assertEqual(x[4], "8.500–9.000 V（步階 500 mV）")
+        self.assertEqual(x[5], "✓ 在 spec 內（1/1）")
+        self.assertIn("N6705 直接供給 U.2", x[6])
+        x = got[("RSTn 拉 low（VBUS）", "1")]
+        self.assertIn("R3150 −VDET（VBUS ↓） 5.910／6.000／6.090 V", x[2])
+        self.assertEqual(x[3], "6.020 V（VBUS）")
+        self.assertEqual(x[5], "✓ 在 spec 內（1/1）")
+        self.assertIn("VIN 不是門檻", x[6])
+        self.assertNotIn(("RSTn 拉 low", "1"), got)                                 # U.2 不用 VIN 比 RSTn
+        x = got[("RSTn 拉 high（VBUS）", "2")]
+        self.assertIn("release delay 設計 22 ms", x[2])
+        self.assertEqual(x[5], "✓ VBUS 已過 +VDET min（release delay 後才拉高）（1/1）；VBUS 過 7.2 V → RSTn ↑ 21.4 ms（Δ −3 %（C_D 設計值））")
+        self.assertEqual(kp[2], "4 項在 spec 內")
+
+    def test_vbus_helpers(self):
+        from scope_wave_saver import wavecheck as WC
+        t = np.linspace(0, 0.05, 50001)
+        vb = np.clip((t - 0.01) * 1000.0, 0, 9.0)                               # 10 ms 起 1 V/ms 上升到 9 V
+        self.assertAlmostEqual(WC.level_at(t, vb, 0.0172), 7.2, places=2)
+        tc = WC.last_cross_up(t, vb, 7.2, 0.0394)
+        self.assertAlmostEqual(tc * 1e3, 17.2, delta=0.05)
+        self.assertIsNone(WC.last_cross_up(t, vb, 7.2, 0.012))                   # 那之前還沒穿過
+        self.assertIsNone(WC.level_at(t[:2], vb[:2], 0.0))
+
 
 def _rail_caps():
     on = {"on": {"tpor_ms": 3.5, "dvdt_ms": 1.15, "vin_settled": True, "uvlo_cross_ms": 0.06},
@@ -255,7 +316,11 @@ class Mp5519TableTest(unittest.TestCase):
         caps = _rail_caps()
         for js in caps:
             js["arb"]["channels"][0]["vin"] = "12"
-        self.assertEqual(RP.mp5519_tables(caps), ([], []))
+        tables, kp = RP.mp5519_tables(caps)                                     # 0.117：U.2 → EQ1 SGM41664 表
+        self.assertTrue(tables[0][0].startswith("SGM41664 實測／spec 對比（EQ1 U.2"), tables[0][0])
+        names = [r[0] for r in tables[0][2]]
+        self.assertIn("BLKFET 開啟延遲 t_DLY", names)
+        self.assertEqual(kp[0][1], "SGM41664 spec 對比")
         self.assertEqual(RP.mp5519_tables([_js(1, 4, 1, "Power On")]), ([], []))
 
 
@@ -288,6 +353,31 @@ class BrownoutCaseTableTest(unittest.TestCase):
         self.assertIn("≥ 設計撐住 typ 158 ms", r[2])
         self.assertEqual(r[4], "✓ 接手；✓ reset")
         self.assertIn(("", "Brownout QPOR 判讀", "VIN 在撐住時間內回來的 dip：reset 2 次 → 符合 QPOR 01（rebuck 沒開，出廠預設）"), kp)
+
+    def test_eq1_sys5_wording(self):
+        """0.117（12-10「Brown out 也要針對 SGM PLP spec 做調整」）：U.2 用 SGM41664 VBUS_DET、EQ1 撐住時間、SYS[5] 判讀"""
+        def bo(seq, case, label, fell, reset, end="down", pms=40.0):
+            js = _bo(seq, case, label, fell, reset, end=end, pms=pms)
+            js["arb"]["channels"][0]["vin"] = "12"
+            js["plp"]["pre"] = {"vin": 12.0, "ibus": 2.34, "p_w": 28.06}
+            if fell:
+                js["plp"]["pg_fall"].update(vbus=8.4, vbus_min=8.2, reg=9.3)
+            return js
+        caps = [bo(1, 5, "Shallow dip 10.8V 100ms", False, False), bo(2, 7, "Dip 7.5V 3ms", True, True),
+                bo(3, 8, "Dip 7.5V 10ms", True, False, end="up", pms=9.0), bo(4, 9, "Dip 7.5V 300ms", True, True)]
+        tables, kp = RP.mp5519_tables(caps)
+        bo_t = tables[-1]
+        self.assertEqual(bo_t[0], "Brownout 各 case：SGM41664 spec 預期 vs 實測（SYS[5]=0 = 預設續 Buck、1 = VIN 回來接回）")
+        rows = {r[0]: r for r in bo_t[2]}
+        self.assertEqual(rows["Case 5 Shallow dip 10.8V 100ms"][1], "10.80 V × 100 ms")
+        self.assertIn("VBUS_DET max 8.829 V → PLP 不接手", rows["Case 5 Shallow dip 10.8V 100ms"][2])
+        r = rows["Case 7 Dip 7.5V 3ms"]
+        self.assertIn("SYS[5]=1 直接接回不 reset、0（預設）繼續 Buck 到 VSTR 放完才 POR → reset", r[2])
+        self.assertEqual(r[4], "✓ 接手；符合 SYS[5]=0（續 Buck 到放完）")
+        self.assertEqual(rows["Case 8 Dip 7.5V 10ms"][1], "7.50 V × 10 ms")
+        self.assertEqual(rows["Case 8 Dip 7.5V 10ms"][4], "✓ 接手；符合 SYS[5]=1（VIN 回來就接回）")
+        self.assertIn("≥ 設計撐住 typ 26 ms", rows["Case 9 Dip 7.5V 300ms"][2])
+        self.assertIn(("", "Brownout SYS[5] 判讀", "VIN 在撐住時間內回來的 dip：reset 1 次、沒 reset 1 次（SYS[5] 行為不一致，看各 case）"), kp)
 
     def test_qpor_00_rebuck(self):
         caps = [_bo(1, 7, "Dip 2.5V 3ms", True, False, end="up", pms=4.0), _bo(2, 1, "Short intermediate potential", True, False,
@@ -343,7 +433,9 @@ class CaptureHookTest(unittest.TestCase):
         self.assertIn("接手最低 2.75", txt)
         self.assertIn("VBUS_REG 2.819–2.999 V ✓", txt)
         self.assertIn("ms 後PLP 放完（負載 1.49 W 設計撐住 typ 160", txt)
-        self.assertIsNone(_cap("SV4", {"vin": "12"})._plp_events(2, w, True))   # EQ1 → 不做
+        c12 = _cap("SV4", {"vin": "12"})                                         # 0.117：U.2 → EQ1 SGM41664 照樣分析
+        self.assertIsNotNone(c12._plp_events(2, w, True))
+        self.assertIn("第 2 次 SGM41664：", "\n".join(c12.logs))
         self.assertIsNone(cap._plp_events(2, w, False))                         # 輔沒觸發 → 不做
 
     def test_power_on_log(self):

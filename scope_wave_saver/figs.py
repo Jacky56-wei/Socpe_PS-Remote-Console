@@ -100,7 +100,7 @@ def wave_png(waves, chans, units, slave, master, path, title="", pm=None):
     return path
 
 
-COMBO_COLORS = {"VIN": "#E0457B", "VBUS": "#8250DF", "BUSPG": "#3BB273", "IBUS": "#57606A", "CORE": "#0E9BD8",
+COMBO_COLORS = {"VIN": "#E0457B", "VBUS": "#8250DF", "BUSPG": "#3BB273", "IBUS": "#57606A", "PWRDIS": "#1B1F24", "CORE": "#0E9BD8",
                 "DDRVPP": "#BC4C00", "GPIO": "#9A6700", "DDRIO": "#0077B3", "PHYIO": "#6E40C9", "NFIO": "#1A7F37",
                 "NFCORE": "#CF222E", "RSTn": "#F2A100"}
 

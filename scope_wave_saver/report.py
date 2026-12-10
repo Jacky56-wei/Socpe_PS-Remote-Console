@@ -669,6 +669,7 @@ def seq_order_tables(r_head, r_rows):
 #   對比欄只標在不在 spec 內，不改 PASS／FAIL（同 Test ID 5／10 的設計值：只當參考）。
 SPEC_HEAD = ["項目", "Spec（min／typ／max）", "實測", "對比（參考，不判）", "量法／出處"]
 RESET_HEAD = ["項目", "Case", "Spec V（min／typ／max）", "實測 VIN（每輪）", "門檻範圍（含步階）", "對比（參考，不判）", "量法／出處"]
+RESET_HEAD_EQ1 = RESET_HEAD[:3] + ["實測（每輪；BUSPG 看 VIN、RSTn 看 VBUS）"] + RESET_HEAD[4:]   # 0.117 U.2：R3150 看 VBUS
 BO_HEAD = ["Case", "Dip", "Spec 預期", "實測（每輪）", "對比（參考，不判）"]
 
 
@@ -694,7 +695,7 @@ def _run_vin(caps):
 
 
 def _tri_txt(r, nd=3, unit="V"):
-    return "／".join(f"{x:.{nd}f}" for x in r) + f" {unit}"
+    return "／".join("—" if x is None else f"{x:.{nd}f}" for x in r) + f" {unit}"
 
 
 def _vals_txt(items, nd=3, unit="V"):
@@ -731,13 +732,14 @@ def _dev_txt(vals, typ):
 
 
 def mp5519_tables(caps, sp=None):
-    """各次 info.json 的 plp（capture._plp_events）＋ brownout → MP5519 實測／spec 對比表（＋ Test ID 12 各 case 預期 vs 實測）。
-    → (tables, key_points)；不是 PJ2 或沒有實測 → ([], [])"""
+    """各次 info.json 的 plp（capture._plp_events）＋ brownout → PLP IC 實測／spec 對比表（＋ Test ID 12 各 case 預期 vs 實測）。
+    0.117：M.2 = PJ2 MP5519、U.2 = EQ1 SGM41664（名稱、門檻照 designref.plp_spec）。→ (tables, key_points)；沒有實測 → ([], [])"""
     from . import designref as DR
     sp = sp or DR.plp_spec(_run_vin(caps))
     if not sp:
         return [], []
     src = sp["src"]
+    nm = sp.get("names") or DR.SPEC_NAMES["PJ2"]
     P = [(_cap_lab(js), js.get("plp") or {}) for js in caps if js.get("plp")]
     rows = []
 
@@ -749,11 +751,12 @@ def mp5519_tables(caps, sp=None):
     add("VBUS_DET（BUSPG 拉 low 時 VBUS）", _tri_txt(sp["det"]), it, _cmp_txt([DR.in_spec(v, sp["det"]) for _l, v in it]),
         "BUSPG ↓ 那一刻的 VBUS（輔 C2）；" + src["det"])
     it = [(lab, float(f["vbus_min"])) for lab, f in fall if f.get("vbus_min") is not None]
-    u = sp["pmic_uvlo_f"]
-    add("PLP 接手瞬間 VBUS 最低", f"> {u[2]:.3f} V（RT5147 UVLO ↓ {_tri_txt(u)}）", it,
+    u = sp.get("floor") or sp["pmic_uvlo_f"]
+    fw = "UVLO" if sp.get("dut", "PJ2") == "PJ2" else "−VDET"
+    add("PLP 接手瞬間 VBUS 最低", f"> {u[2]:.3f} V（{nm['floor']} {_tri_txt(u)}）", it,
         _cmp_txt(["in" if v > u[2] else ("high" if v >= u[0] else "low") for _l, v in it],
-                 {"in": "✓ 高於 UVLO max", "high": "⚠ 落在 UVLO 範圍（看個體）", "low": "⚠ 低於 UVLO min（會 reset）"}),
-        "BUSPG ↓ 後 5 ms 內 VBUS 最低；低於 RT5147 AVIN UVLO 會 reset；" + src["pmic"])
+                 {"in": f"✓ 高於 {fw} max", "high": f"⚠ 落在 {fw} 範圍（看個體）", "low": f"⚠ 低於 {fw} min（會 reset）"}),
+        f"BUSPG ↓ 後 5 ms 內 VBUS 最低；低於 {nm['floor_long']} 會 reset；" + src["pmic"])
     it = [(lab, float(f["reg"])) for lab, f in fall if f.get("reg") is not None]
     add("VBUS_REG（PLP 接手後穩壓）", _tri_txt(sp["reg"]), it, _cmp_txt([DR.in_spec(v, sp["reg"]) for _l, v in it]),
         "BUSPG ↓ 後 2–3 ms 的 VBUS 中位數；" + src["reg"])
@@ -783,31 +786,31 @@ def mp5519_tables(caps, sp=None):
             "BUSPG ↑ 那一刻的 VBUS（上電或 VIN 回來）；" + src["rel"])
     on = [(lab, p["on"]) for lab, p in P if (p.get("on") or {}).get("tpor_ms") is not None]
     it = [(lab, float(o["tpor_ms"])) for lab, o in on if DR.tpor_ok(o, sp)]       # 階梯／慢斜坡 → 起點不準，不比
-    add("e-fuse 開啟延遲 t_TPOR", f"typ {sp['tpor_ms']:g} ms", it, _dev_txt([v for _l, v in it], sp["tpor_ms"]),
-        f"VIN 過 MP5519 UVLO ↑ typ {sp['mp_uvlo_r'][1]:g} V → VBUS 到 VIN 的 10 %；" + src["tpor"], nd=2, unit="ms")
+    add(nm["tpor"], f"typ {sp['tpor_ms']:g} ms", it, _dev_txt([v for _l, v in it], sp["tpor_ms"]),
+        f"VIN 過 {nm['uvlo_r']} typ {sp['uvlo_r'][1]:g} V → VBUS 到 VIN 的 10 %；" + src["tpor"], nd=2, unit="ms")
     it = [(lab, float(o["dvdt_ms"])) for lab, o in on if o.get("dvdt_ms") is not None and o.get("vin_settled")]
-    add("VBUS soft-start t_DVDT", f"typ {sp['dvdt_ms']:g} ms", it, _dev_txt([v for _l, v in it], sp["dvdt_ms"]),
+    add(nm["dvdt"], f"typ {sp['dvdt_ms']:g} ms", it, _dev_txt([v for _l, v in it], sp["dvdt_ms"]),
         "VBUS 10 → 90 %（VBUS 開始上升時 VIN 已到位才算）；" + src["dvdt"], nd=2, unit="ms")
     tables, kp = [], []
     if rows:
         ok = sum(str(r[3]).startswith("✓") for r in rows)
         bad = sum("⚠" in str(r[3]) for r in rows)
         typ = sum(str(r[3]).startswith("Δ") for r in rows)
-        tables.append(("MP5519 實測／spec 對比（PJ2 M.2；spec = 設計值，只當參考）", SPEC_HEAD, rows, {"wrap": {1, 2, 3, 4}}))
-        kp.append(("", "MP5519 spec 對比", "、".join(x for x in ((f"{ok} 項在 spec 內" if ok else ""),
-                                                                 (f"{bad} 項有超出" if bad else ""),
-                                                                 (f"{typ} 項 DS 只給 typ（列偏差）" if typ else "")) if x)
-                   + "（見 MP5519 實測／spec 對比表）"))
+        tables.append((f"{nm['ic']} 實測／spec 對比（{nm['dut']}；spec = 設計值，只當參考）", SPEC_HEAD, rows, {"wrap": {1, 2, 3, 4}}))
+        kp.append(("", f"{nm['ic']} spec 對比", "、".join(x for x in ((f"{ok} 項在 spec 內" if ok else ""),
+                                                                      (f"{bad} 項有超出" if bad else ""),
+                                                                      (f"{typ} 項 DS 只給 typ（列偏差）" if typ else "")) if x)
+                   + f"（見 {nm['ic']} 實測／spec 對比表）"))
     bo = brownout_case_table(caps, sp)
     if bo:
         tables.append(bo[0])
         if bo[1]:
-            kp.append(("", "Brownout QPOR 判讀", bo[1]))
+            kp.append(("", (sp.get("recover") or DR.RECOVER["PJ2"])["kp"], bo[1]))
     return tables, kp
 
 
 def _bo_case_def(case, vin, cyc=1):
-    """Test ID 12 case → (dip V, 停留 s, cycle 次數)；case 1–4 = vinsv.ID12_PATTERNS（50 %），5–10 = arbtpl.ID12_EXTRA"""
+    """Test ID 12 case → (dip V, 停留 s, cycle 次數)；case 1–4 = vinsv.ID12_PATTERNS（50 %），5–10 = arbtpl.id12_extra(vin)"""
     from . import arbtpl as T
     try:
         pats = {no: (hold, c) for no, _nm, hold, c in T._SV().ID12_PATTERNS}
@@ -816,18 +819,22 @@ def _bo_case_def(case, vin, cyc=1):
     if case in pats:
         hold, c = pats[case]
         return 0.5 * vin, float(hold), (int(cyc) if c else 1)
-    for no, _nm, lv, hold, _why in T.ID12_EXTRA:
+    for no, _nm, lo, hold, _why in T.id12_extra(vin):                  # 0.117：dip 依 DUT 規格（M.2 PJ2／U.2 EQ1）
         if no == case:
-            return round(lv * vin / T.ID12_EXTRA_VREF, 4), float(hold), 1
+            return float(lo), float(hold), 1
     return None
 
 
 def brownout_case_table(caps, sp):
-    """Test ID 12 每個 case：MP5519 spec 預期（dip 準位 vs VBUS_DET → 接手；dip 時間 vs 設計撐住 → QPOR 00／01 會不會 reset）
-    vs 實測（BUSPG、PLP 放完／VIN 接回、主 RSTn 有沒有觸發）→ (table, QPOR 判讀文字)；不是 Test ID 12 → None"""
+    """Test ID 12 每個 case：PLP IC spec 預期（dip 準位 vs VBUS_DET → 接手；dip 時間 vs 設計撐住 → VIN 回來怎麼接回：
+    PJ2 MP5519 QPOR 00／01、EQ1 SGM41664 SYS[5] 1／0，會不會 reset）vs 實測（BUSPG、PLP 放完／VIN 接回、主 RSTn 有沒有觸發）
+    → (table, 判讀文字)；不是 Test ID 12 → None"""
+    from . import designref as DR
     jss = [js for js in caps if js.get("brownout") and str(_cap_ch(js).get("test_id") or "") == "12"]
     if not jss:
         return None
+    rc = sp.get("recover") or DR.RECOVER["PJ2"]
+    ic = (sp.get("names") or DR.SPEC_NAMES["PJ2"])["ic"]
     vin = _run_vin(caps) or 3.3
     det = sp["det"]
     by = {}
@@ -855,14 +862,13 @@ def brownout_case_table(caps, sp):
                   f"{lv:.2f} V 在 VBUS_DET {det[0]:.3f}–{det[2]:.3f} V 內 → 臨界（接不接手看個體）")
             ms = hold * 1e3
             if h and ms >= h[0]:
-                rst, e2 = "yes", f"{ms:g} ms ≥ 設計撐住 typ {h[0]:.0f} ms → PLP 放完 reset（QPOR 00／01 都會）"
+                rst, e2 = "yes", f"{ms:g} ms ≥ 設計撐住 typ {h[0]:.0f} ms → PLP 放完 reset（{rc['both']} 都會）"
             elif h and ms < h[1]:
-                rst, e2 = "qpor", (f"{ms:g} ms < 設計撐住 worst {h[1]:.0f} ms → VIN 先回來：QPOR 00 直接接回不 reset、"
-                                   f"01（出廠預設）等 PLP 放完才接回 → reset")
+                rst, e2 = "qpor", f"{ms:g} ms < 設計撐住 worst {h[1]:.0f} ms → VIN 先回來：{rc['exp']}"
             elif h:
                 rst, e2 = "edge", f"{ms:g} ms 接近設計撐住 {h[1]:.0f}–{h[0]:.0f} ms → 臨界"
             else:
-                rst, e2 = "qpor", "撐住時間沒有負載電流可算 → QPOR 00 不 reset、01（出廠預設）reset"
+                rst, e2 = "qpor", "撐住時間沒有負載電流可算 → " + rc["noload"]
             exp = e1 + "；" + e2
         meas, cmps = [], []
         for js in its:
@@ -884,7 +890,7 @@ def brownout_case_table(caps, sp):
             elif rst == "yes":
                 c2 = "✓ reset" if reset else "⚠ 超過撐住時間卻沒 reset"
             elif rst == "qpor":
-                c2 = "符合 QPOR 01（rebuck 沒開）" if reset else "符合 QPOR 00（rebuck 有開）"
+                c2 = "符合 " + (rc["c_reset"] if reset else rc["c_noreset"])
                 q01 += reset
                 q00 += not reset
             else:
@@ -897,10 +903,10 @@ def brownout_case_table(caps, sp):
         return None
     q = ""
     if q00 or q01:
-        q = (f"VIN 在撐住時間內回來的 dip：reset {q01} 次 → 符合 QPOR 01（rebuck 沒開，出廠預設）" if q01 and not q00 else
-             f"VIN 在撐住時間內回來的 dip：沒 reset {q00} 次 → 符合 QPOR 00（rebuck 有開）" if q00 and not q01 else
-             f"VIN 在撐住時間內回來的 dip：reset {q01} 次、沒 reset {q00} 次（QPOR 行為不一致，看各 case）")
-    return ("Brownout 各 case：MP5519 spec 預期 vs 實測（QPOR 00 = rebuck、01 = 出廠預設）", BO_HEAD, rows,
+        q = (f"VIN 在撐住時間內回來的 dip：reset {q01} 次 → 符合 {rc['q_reset']}" if q01 and not q00 else
+             f"VIN 在撐住時間內回來的 dip：沒 reset {q00} 次 → 符合 {rc['q_noreset']}" if q00 and not q01 else
+             f"VIN 在撐住時間內回來的 dip：reset {q01} 次、沒 reset {q00} 次（{rc['mixed']}，看各 case）")
+    return (f"Brownout 各 case：{ic} spec 預期 vs 實測（{rc['title']}）", BO_HEAD, rows,
             {"wrap": {2, 3, 4}}), q
 
 
@@ -923,7 +929,9 @@ def reset_trip_table(caps, sp=None):
     """Test ID 5（trips：BUSPG／RSTn 拉 low／拉 high 那一刻的 VIN）→ Reset 觸發 實測／spec 對比表（每個 case 分開）。
     階梯量到的是「讓它翻過去的那一階」：拉 low 真正門檻在 [v, v + 步階)、拉 high 在 (v − 步階, v]、遲滯在 (h − 2 步階, h]，
     跟 spec 範圍有重疊就算在 spec 內。RSTn 拉 low 前 BUSPG 先拉低（PLP 接手撐住 VBUS）→ 要等 PLP 放完才 reset，
-    量到的 VIN 不是門檻 → 只看有沒有 ≤ UVLO max。→ (table, key_point) 或 None"""
+    量到的 VIN 不是門檻 → 只看有沒有 ≤ UVLO max。
+    0.117 EQ1（U.2）：Reset IC R3150 看 VBUS → RSTn 用轉態那一刻的 VBUS（fall_vbus／rise_vbus）比 −VDET／+VDET；
+    拉 high 要等 release delay → 另列 VBUS 過 +VDET typ 到 RSTn ↑ 的時間（rise_delay_ms）。→ (table, key_point) 或 None"""
     from . import designref as DR
     jss = [js for js in caps if js.get("trips")]
     if not jss:
@@ -932,17 +940,30 @@ def reset_trip_table(caps, sp=None):
     if not sp:
         return None
     src = sp["src"]
-    items = (("BUSPG 拉 low", "BUSPG", "fall_v", "det", "fall", "MP5519 VBUS_DET"),
-             ("BUSPG 拉 high", "BUSPG", "rise_v", "rel", "rise", "MP5519 BUSPG release"),
-             ("BUSPG 遲滯", "BUSPG", "hyst_v", "hyst", "hyst", "release − VBUS_DET"),
-             ("RSTn 拉 low", "RSTn", "fall_v", "rst_fall", "fall", "RT5147 AVIN UVLO ↓"),
-             ("RSTn 拉 high", "RSTn", "rise_v", "rst_rise", "rise", "RT5147 SYSMON（Reset L→H）"))
-    vin_ = "VIN = N6705 直接供給 M.2 的輸入（輔 C1，不經主機板）"
-    how = {"det": f"BUSPG 拉 low 那一刻的 {vin_}；MP5519 e-fuse 導通時 VBUS ≈ VIN − 20 mΩ 壓降；" + src["det"],
+    nm = sp.get("names") or DR.SPEC_NAMES["PJ2"]
+    on_vbus = sp.get("rst_node") == "VBUS"
+    items = [("BUSPG 拉 low", "BUSPG", "fall_v", "det", "fall", nm["det"]),
+             ("BUSPG 拉 high", "BUSPG", "rise_v", "rel", "rise", nm["rel"]),
+             ("BUSPG 遲滯", "BUSPG", "hyst_v", "hyst", "hyst", "release − VBUS_DET")]
+    if on_vbus:
+        items += [("RSTn 拉 low（VBUS）", "RSTn", "fall_vbus", "rst_fall", "vfall", nm["rst_fall"]),
+                  ("RSTn 拉 high（VBUS）", "RSTn", "rise_vbus", "rst_rise", "vrise", nm["rst_rise"])]
+    else:
+        items += [("RSTn 拉 low", "RSTn", "fall_v", "rst_fall", "fall", nm["rst_fall"]),
+                  ("RSTn 拉 high", "RSTn", "rise_v", "rst_rise", "rise", nm["rst_rise"])]
+    vin_ = f"VIN = N6705 直接供給 {sp.get('ff', 'M.2')} 的輸入（輔 C1，不經主機板）"
+    how = {"det": f"BUSPG 拉 low 那一刻的 {vin_}；" + ("MP5519 e-fuse 導通時 VBUS ≈ VIN − 20 mΩ 壓降；" if not on_vbus else
+                                                     "SGM41664 BLKFET 導通時 VBUS ≈ VIN；") + src["det"],
            "rel": f"BUSPG 拉 high 那一刻的 {vin_}；" + src["rel"],
            "hyst": "拉 high − 拉 low；spec = release min − DET max ～ release max − DET min",
            "rst_fall": f"RSTn（主 C8）拉 low 那一刻的 {vin_}；" + src["rst_fall"],
            "rst_rise": f"RSTn（主 C8）拉 high 那一刻的 {vin_}；" + src["rst_rise"]}
+    if on_vbus:
+        how["rst_fall"] = ("RSTn（主 C8）拉 low 那一刻的 VBUS（輔 C2，前後 5 µs 中位數）；R3150 看 VBUS：PLP 接手時 VIN 已經掉了、"
+                           "VBUS 還撐著，VIN 不是門檻；" + src["rst_fall"])
+        how["rst_rise"] = (f"RSTn（主 C8）拉 high 那一刻的 VBUS；R3150 過 +VDET 後要等 release delay（設計 "
+                           f"{sp.get('rst_delay_ms') or 0:g} ms）才拉高 → 另量 VBUS 過 +VDET typ {sp['rst_rise'][1]:g} V 到 RSTn ↑ 的時間；"
+                           + src["rst_rise"])
     by = {}
     for js in jss:
         ch = _cap_ch(js)
@@ -952,7 +973,7 @@ def reset_trip_table(caps, sp=None):
         step = _step_of(_cap_ch(its[0]))
         cname = " ".join(x for x in ((f"Case {case}" if case not in (None, "") else ""), lab) if x)
         for name, sig, key, sk, kind, sname in items:
-            vals, ivs, judges, plp_first = [], [], [], False
+            vals, ivs, judges, plp_first, dly = [], [], [], False, []
             for js in its:
                 tr = js.get("trips") or {}
                 x = tr.get(sig) or {}
@@ -960,6 +981,16 @@ def reset_trip_table(caps, sp=None):
                     continue
                 v = float(x[key])
                 vals.append(v)
+                if kind == "vfall":                              # 0.117 EQ1：VBUS 連續變化，量的就是轉態那一刻
+                    ivs.append((v, v))
+                    judges.append(DR.in_spec(v, sp[sk]))
+                    continue
+                if kind == "vrise":
+                    ivs.append((v, v))
+                    judges.append("in" if v >= sp[sk][0] else "low")
+                    if x.get("rise_delay_ms") is not None:
+                        dly.append(float(x["rise_delay_ms"]))
+                    continue
                 iv = {"fall": (v, v + step), "rise": (v - step, v), "hyst": (v - 2 * step, v)}[kind]
                 ivs.append(iv)
                 pf = (tr.get("BUSPG") or {}).get("fall_ms")
@@ -975,22 +1006,248 @@ def reset_trip_table(caps, sp=None):
             spec = f"{sname} {_tri_txt(sp[sk])}"
             if plp_first:
                 spec = f"≤ {sp[sk][2]:.3f} V（{sname} {_tri_txt(sp[sk])}；PLP 先接手，要等 PLP 放完才 reset）"
-            c = _cmp_txt(judges, {"in": "✓ ≤ UVLO max（PLP 放完才 reset）", "high": "⚠ VIN 還在 UVLO 以上就 reset"}
-                         if plp_first else None)
+            words = None
+            if plp_first:
+                words = {"in": "✓ ≤ UVLO max（PLP 放完才 reset）", "high": "⚠ VIN 還在 UVLO 以上就 reset"}
+            elif kind == "vrise":
+                spec += f"；release delay 設計 {sp.get('rst_delay_ms') or 0:g} ms"
+                words = {"in": "✓ VBUS 已過 +VDET min（release delay 後才拉高）", "low": "⚠ VBUS 還沒到 +VDET 就放開"}
+            c = _cmp_txt(judges, words)
+            if dly and sp.get("rst_delay_ms"):
+                c += f"；VBUS 過 {sp[sk][1]:g} V → RSTn ↑ {'、'.join(f'{d:.1f}' for d in dly)} ms（" \
+                     + _dev_txt(dly, float(sp["rst_delay_ms"])).replace("DS 只給 typ", "C_D 設計值") + "）"
             bad += "⚠" in c
             ok += c.startswith("✓")
             lo, hi = min(a for a, _b in ivs), max(b for _a, b in ivs)
-            rows.append([name, cname, spec, "、".join(f"{v:.3f}" for v in vals) + " V",
-                         (f"{lo:.3f}–{hi:.3f} V" + (f"（步階 {step * 1e3:g} mV）" if step else "")), c, how[sk]])
+            rng = (f"{lo:.3f}–{hi:.3f} V" + (f"（步階 {step * 1e3:g} mV）" if step else "")) if kind not in ("vfall", "vrise") \
+                else "—（VBUS 連續變化，量轉態那一刻）"
+            rows.append([name, cname, spec, "、".join(f"{v:.3f}" for v in vals) + (" V（VBUS）" if kind in ("vfall", "vrise") else " V"),
+                         rng, c, how[sk]])
     if not rows:
         return None
     kp = ("", "Reset 觸發 spec 對比", f"{ok} 項在 spec 內" + (f"、{bad} 項有超出（見 Reset 觸發 實測／spec 對比表）" if bad else ""))
-    return ("Reset 觸發 實測／spec 對比（MP5519 BUSPG、RT5147 nRESET；spec = 設計值，只當參考）", RESET_HEAD, rows,
+    return (f"Reset 觸發 實測／spec 對比（{nm['rst_title']}；spec = 設計值，只當參考）", RESET_HEAD_EQ1 if on_vbus else RESET_HEAD, rows,
             {"wrap": {2, 3, 4, 5, 6}}), kp
 
 
+RAIL_V_HEAD = ["rail", "來源", "Spec V（min／typ／max）", "實測 V（平均（最小～最大））", "對比（參考，不判）"]
+RAIL_T_HEAD = ["rail", "開始 設計 ms", "開始 實測 ms（平均（最小～最大））", "開始 對比（參考，不判）",
+               "soft-start 設計 ms", "soft-start 實測 ms", "soft-start 對比（參考，不判）"]
+
+
+def _avg_txt(vs, nd=3, unit=""):
+    """[值] → 「0.781（0.779～0.783）V，3 次」；只有一次 →「0.781 V」"""
+    a = sum(vs) / len(vs)
+    f = lambda x: f"{x:.{nd}f}"                                         # noqa: E731
+    u = f" {unit}" if unit else ""
+    if len(vs) == 1 or f(min(vs)) == f(max(vs)):
+        return f"{f(a)}{u}" + (f"，{len(vs)} 次" if len(vs) > 1 else "")
+    return f"{f(a)}（{f(min(vs))}～{f(max(vs))}）{u}，{len(vs)} 次"
+
+
+def _signed_avg(vs, nd=2, unit=""):
+    """[值] → 「+1.20 ms，2 次」／「−2.00（−2.10～−1.90）ms，3 次」（正負號；減號用 U+2212）"""
+    a = sum(vs) / len(vs)
+    f = lambda x: f"{x:+.{nd}f}".replace("-", "−")                     # noqa: E731
+    u = f" {unit}" if unit else ""
+    n = f"，{len(vs)} 次" if len(vs) > 1 else ""
+    if len(vs) == 1 or f(min(vs)) == f(max(vs)):
+        return f"{f(a)}{u}{n}"
+    return f"{f(a)}（{f(min(vs))}～{f(max(vs))}）{u}{n}"
+
+
+def _rail_volt_rows(P, volt, source):
+    """穩態電壓表的列（PJ2／EQ1 共用）→ (rows, 在 spec 內個數, 有範圍的個數)"""
+    from . import designref as DR
+    rows, ok, n_v = [], 0, 0
+    for n in DR.ORDER:
+        if n in ("VIN", "RSTn"):
+            continue
+        typ, lo, hi = volt.get(n) or (None, None, None)
+        vs = [float(p["rails"][n]["v"]) for p in P if ((p.get("rails") or {}).get(n) or {}).get("v") is not None]
+        if not vs:
+            continue
+        if lo is not None and hi is not None:
+            js = ["in" if lo <= v <= hi else ("high" if v > hi else "low") for v in vs]
+            c = _cmp_txt(js)
+            spec = f"{lo:.4f}／{typ:.4f}／{hi:.4f} V"
+            n_v += 1
+            ok += c.startswith("✓")
+        else:
+            c, spec = "—（設計沒給範圍）", (f"typ {typ:g} V" if typ is not None else "—")
+        rows.append([n, source.get(n, ""), spec, _avg_txt(vs, 4, "V"), c])
+    return rows, ok, n_v
+
+
+def _ss_cell(sv, d_ss, single_word="設計只給一個值"):
+    """soft-start 設計 (a, b) vs 實測 → (設計文字, 對比文字, 有沒有判)"""
+    lo, hi = d_ss
+    if hi > lo:
+        return f"{lo:g}–{hi:g}", None, True
+    return f"{lo:g}", _dev_txt(sv, lo).replace("DS 只給 typ", single_word), False
+
+
+def _eq1_timing_rows(up, seq):
+    """0.117 EQ1：上電順序（PG 串接，同組同時；以 CORE 開始為 0）＋ soft-start 範圍 → (rows, 順序對的, 有比的, ss 在範圍的, ss 有比的)"""
+    from . import designref as DR
+    groups = seq["groups"]
+    gi = {n: k for k, g in enumerate(groups) for n in g}
+    rows, ok_t, n_t, ok_s, n_s = [], 0, 0, 0, 0
+    last = groups[-1] if groups else []
+    for n in DR.ORDER:
+        if n == "VIN":
+            continue
+        st = [float(r[n]["start_ms"]) for r in up if (r.get(n) or {}).get("start_ms") is not None]
+        sv = [float(r[n]["ss_ms"]) for r in up if (r.get(n) or {}).get("ss_ms") is not None]
+        if not st and not sv:
+            continue
+        k = gi.get(n)
+        if n == "CORE" or k == 0:
+            st_d, st_c = "0（基準）", "基準"
+        elif n == "RSTn":
+            st_d = f"最後一組 DC/DC 之後 ~{seq['rst_after_ms']:g} ms（設計圖標示）"
+            gaps = []
+            for r in up:
+                x = (r.get(n) or {}).get("start_ms")
+                ls = [r[m]["start_ms"] for m in last if (r.get(m) or {}).get("start_ms") is not None]
+                if x is not None and ls:
+                    gaps.append(float(x) - max(ls))
+            st_c = (f"最後一組開始後 {_avg_txt(gaps, 2, 'ms')}（設計圖標示 ~{seq['rst_after_ms']:g} ms，只參考）"
+                    if gaps else "—")
+        elif k is None:
+            st_d, st_c = "—（不在設計順序內）", "—"
+        else:
+            prev = groups[k - 1]
+            st_d = f"{'／'.join(prev)} PG 後" + (f"（{len(groups[k])} 個同時）" if len(groups[k]) > 1 else "")
+            js, gaps = [], []
+            for r in up:
+                x = (r.get(n) or {}).get("start_ms")
+                ps = [r[m]["start_ms"] for m in prev if (r.get(m) or {}).get("start_ms") is not None]
+                if x is None or not ps:
+                    continue
+                g = float(x) - max(ps)
+                gaps.append(g)
+                js.append("in" if g >= -0.05 else "low")
+            if js:
+                st_c = _cmp_txt(js, {"in": f"✓ 在 {'／'.join(prev)} 之後", "low": f"⚠ 比 {'／'.join(prev)} 早"}) \
+                    + f"（距 {'／'.join(prev)} 開始 {_signed_avg(gaps, 2, 'ms')}）"
+                n_t += 1
+                ok_t += st_c.startswith("✓")
+            else:
+                st_c = "—（前一組沒量到開始時間）"
+        d_ss = seq["ss"].get(n)
+        if d_ss and sv:
+            ss_d, ss_c, judged = _ss_cell(sv, d_ss)
+            if judged:
+                lo, hi = d_ss
+                ss_c = _cmp_txt([DR.in_spec(v, (lo, (lo + hi) / 2, hi)) for v in sv],
+                                {"in": "✓ 在設計範圍內", "high": "⚠ 比設計慢", "low": "⚠ 比設計快"})
+                n_s += 1
+                ok_s += ss_c.startswith("✓")
+        else:
+            ss_d, ss_c = ("—" if not d_ss else _ss_cell([], d_ss)[0]), "—"
+        rows.append([n, st_d, _avg_txt(st, 2) if st else "—", st_c, ss_d, _avg_txt(sv, 3) if sv else "—", ss_c])
+    return rows, ok_t, n_t, ok_s, n_s
+
+
+def rail_spec_tables(caps):
+    """0.117（12-10 使用者：PJ2 rail（RT5147／TPS62826）設計對照「要」做成實測／spec 表格；「spec U2 對比 EQ1」）
+    各次 info.json 的 rail_spec（capture：designref.rail_points；舊名 pj2_rail）→ 兩張表：穩態電壓（Test ID 10 已有 All in Test
+    格式的 DC 表 → 不重複）、上電時序（以 CORE 開始為 0；只用上電那幾次）。
+      PJ2：設計值同 PJ2設計對照.png（designref.load：RT5147 POR time slot、TPS62826）
+      EQ1：電壓 = dut_power/U2_12V_PowerIC_DesignSpec.json（designref.dc_ref）；時序 = PG 串接順序＋soft-start 範圍（designref.eq1_seq）
+    → (tables, key_points)；沒有實測 → ([], [])"""
+    from . import designref as DR
+    P = [js.get("rail_spec") or js.get("pj2_rail") or {} for js in caps if js.get("rail_spec") or js.get("pj2_rail")]
+    if not P:
+        return [], []
+    dut = P[0].get("dut") or DR.dc_dut(_run_vin(caps))
+    if dut not in ("PJ2", "EQ1"):
+        return [], []
+    tid = str(_cap_ch(caps[0]).get("test_id") or "") if caps else ""
+    tables, parts = [], []
+    if dut == "PJ2":
+        ref = DR.load()
+        volt, source, vt = ref["volt"], DR.SOURCE, "PJ2 rail 穩態電壓 實測／spec（RT5147／TPS62826 設計值，只當參考）"
+    else:
+        dc = DR.dc_ref(dut="EQ1") or {}
+        seq = DR.eq1_seq()
+        volt, source, vt = dc.get("volt") or {}, seq["source"], "EQ1 rail 穩態電壓 實測／spec（EQ1 Power IC 設計值，只當參考）"
+    if tid != "10":
+        rows, ok, n_v = _rail_volt_rows(P, volt, source)
+        if rows:
+            tables.append((vt, RAIL_V_HEAD, rows, {"wrap": {1, 2, 3, 4}}))
+            parts.append(f"電壓 {ok}/{n_v} 個 rail 在 spec 內")
+    up = [p.get("rails") or {} for p in P if p.get("dir") == "up"]
+    if dut == "EQ1":
+        rows, ok_t, n_t, ok_s, n_s = _eq1_timing_rows(up, seq)
+        if rows:
+            tables.append(("EQ1 rail 上電順序 實測／spec（以 CORE 開始為 0 ms；PG 串接順序、soft-start 0–100 % 換算；只當參考）",
+                           RAIL_T_HEAD, rows, {"wrap": {1, 2, 3, 5, 6}}))
+            if n_t:
+                parts.append(f"上電順序 {ok_t}/{n_t} 個 rail 對")
+            if n_s:
+                parts.append(f"soft-start {ok_s}/{n_s} 個 rail 在設計範圍內")
+        kp = [("", "EQ1 rail spec 對比", "、".join(parts) + "（見 EQ1 rail 實測／spec 表）")] if parts else []
+        return tables, kp
+    rows, ok_t, n_t, ok_s, n_s = [], 0, 0, 0, 0
+    for n in DR.ORDER:
+        if n == "VIN":
+            continue
+        st = [float(r[n]["start_ms"]) for r in up if (r.get(n) or {}).get("start_ms") is not None]
+        sv = [float(r[n]["ss_ms"]) for r in up if (r.get(n) or {}).get("ss_ms") is not None]
+        if not st and not sv:
+            continue
+        d_st = ref["rst"] if n == "RSTn" else ref["start"].get(n)
+        if n == "CORE":
+            st_d, st_c = "0（基準）", "基準"
+        elif d_st is None:
+            st_d, st_c = ("依 P_SB" if n == "GPIO" else "—"), "—"
+        else:
+            st_d = f"{d_st:.2f}"
+            if st and n in DR.RT5147_SEQ:
+                js = ["in" if abs(v - d_st) <= DR.RAIL_SLOT_MS + 1e-9 else ("high" if v > d_st else "low") for v in st]
+                st_c = _cmp_txt(js, {"in": f"✓ 差 ≤ 1 個 time slot（{DR.RAIL_SLOT_MS:g} ms）", "high": "⚠ 晚超過 1 個 slot",
+                                     "low": "⚠ 早超過 1 個 slot"})
+                n_t += 1
+                ok_t += st_c.startswith("✓")
+            elif st:
+                dd = [v - d_st for v in st]
+                pm = lambda x: f"{x:+.2f}".replace("-", "−")                    # noqa: E731
+                st_c = (f"Δ {pm(min(dd))}" + (f"～{pm(max(dd))}" if pm(min(dd)) != pm(max(dd)) else "") + " ms"
+                        + ("（nRESET 延遲 8 ms，DS 沒給誤差）" if n == "RSTn" else "（TPS62826 EN 延遲估算）"))
+            else:
+                st_c = "—"
+        d_ss = ref["ss"].get(n)
+        if d_ss and sv:
+            ty, mx = d_ss
+            if mx > ty:
+                ss_d = f"{ty:g}（max {mx:g}）"
+                ss_c = _cmp_txt(["in" if v <= mx else "high" for v in sv], {"in": "✓ ≤ max", "high": "⚠ 超過 max"})
+                n_s += 1
+                ok_s += ss_c.startswith("✓")
+            else:
+                ss_d, ss_c = f"{ty:g}", _dev_txt(sv, ty).replace("DS 只給 typ", "設計只給一個值")
+        else:
+            ss_d, ss_c = ("—" if not d_ss else f"{d_ss[0]:g}"), "—"
+        rows.append([n, st_d, _avg_txt(st, 2) if st else "—", st_c, ss_d, _avg_txt(sv, 3) if sv else "—", ss_c])
+    if rows:
+        tables.append(("PJ2 rail 上電時序 實測／spec（以 CORE 開始為 0 ms；RT5147 POR、soft-start 0–100 % 換算；只當參考）",
+                       RAIL_T_HEAD, rows, {"wrap": {2, 3, 5, 6}}))
+        if n_t:
+            parts.append(f"開始時間 {ok_t}/{n_t} 個 rail 在 1 個 time slot 內")
+        if n_s:
+            parts.append(f"soft-start {ok_s}/{n_s} 個 rail ≤ max")
+    kp = [("", "PJ2 rail spec 對比", "、".join(parts) + "（見 PJ2 rail 實測／spec 表）")] if parts else []
+    return tables, kp
+
+
+pj2_rail_tables = rail_spec_tables          # 0.117 開發中的舊名（測試／外部呼叫相容）
+
+
 def spec_tables(caps):
-    """0.116 spec 對比表全部 → (tables, key_points)：Test ID 5 = Reset 觸發表；有 MP5519 實測點 = MP5519 表（＋ Test ID 12 各 case）"""
+    """0.116 spec 對比表全部 → (tables, key_points)：Test ID 5 = Reset 觸發表；有 PLP IC 實測點 = PLP IC 表（＋ Test ID 12 各 case）；
+    0.117 有 rail 實測點 = rail 電壓／上電時序表；M.2 對 PJ2（MP5519、RT5147）、U.2 對 EQ1（SGM41664、R3150、EQ1 Power IC）"""
     from . import designref as DR
     sp = DR.plp_spec(_run_vin(caps))
     if not sp:
@@ -1001,7 +1258,8 @@ def spec_tables(caps):
         tables.append(rt[0])
         kp.append(rt[1])
     t2, k2 = mp5519_tables(caps, sp)
-    return tables + t2, kp + k2
+    t3, k3 = rail_spec_tables(caps)                      # 0.117：rail 實測／spec（PJ2 RT5147／TPS62826、EQ1 Power IC）
+    return tables + t2 + t3, kp + k2 + k3
 
 
 def _power_seq(run_dir, caps, s_rows, col, info, img_src):
@@ -1045,11 +1303,22 @@ def _power_seq(run_dir, caps, s_rows, col, info, img_src):
     if not items or not any(it["img"] for it in items):
         return ""
     e = html.escape
-    nmax = max(len(NAMES[MASTER_DEF]), len(NAMES[SLAVE_DEF]))     # 通道對照：一台一列（同人工報告左邊的 CH1–CH8 表，橫著放）
+    names = {m: list(v) for m, v in NAMES.items()}                # 0.117：這輪實際的通道名稱（Test ID 13 輔 C4 = PWRDIS）
+    for js in caps:
+        chs = js.get("channels") or {}
+        if chs:
+            for m, pairs in chs.items():
+                try:
+                    got = {int(c): str(n) for c, n in pairs}
+                    names[m] = [got.get(i + 1, n) for i, n in enumerate(names.get(m) or [got[k] for k in sorted(got)])]
+                except (TypeError, ValueError):
+                    pass
+            break
+    nmax = max(len(names[MASTER_DEF]), len(names[SLAVE_DEF]))     # 通道對照：一台一列（同人工報告左邊的 CH1–CH8 表，橫著放）
 
     def ch_row(m, role):
-        cells = "".join(f"<td>C{i + 1}　<b>{e(n)}</b></td>" for i, n in enumerate(NAMES[m]))
-        return f"<tr><td>{role} {m}</td>{cells}{'<td></td>' * (nmax - len(NAMES[m]))}</tr>"
+        cells = "".join(f"<td>C{i + 1}　<b>{e(n)}</b></td>" for i, n in enumerate(names[m]))
+        return f"<tr><td>{role} {m}</td>{cells}{'<td></td>' * (nmax - len(names[m]))}</tr>"
     ch_tbl = ("<div class='tw'><table><thead><tr><th>示波器</th>" + "".join(f"<th>CH{i + 1}</th>" for i in range(nmax))
               + f"</tr></thead><tbody>{ch_row(SLAVE_DEF, '輔')}{ch_row(MASTER_DEF, '主')}</tbody></table></div>")
 
@@ -1256,9 +1525,9 @@ _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝
              "VBUS 最低 = dip 後掉到最低、反彈 = 最低點後（VIN 還沒回來）回升到的值、回升 = VIN 回來後 VBUS 10–90 % 斜率；"
              "BUSPG L = 拉低到拉回 H 多久；主 RSTn ↓ 有觸發 = DUT reset（PLP 重開），沒觸發 = 直接回復（rebuck）。只記錄不判；"
              "輔用 VIN ↓、主用 RSTn ↓ 各自觸發，兩台時間不對齊。",
-         5: "Reset 階梯：RSTn／BUSPG（MP5519 PG）轉態那一刻的 VIN = 觸發電壓（↓ 拉 low、↑ 拉 high；階梯一階內，"
-            "真正門檻在上一階和這一階之間）；Case 3 半掉電（標稱往下降到底部、停住讓 PLP 放完、再往上回標稱）。"
-            "設計 VBUS_DET／BUSPG release 只列參考、不判。",
+         5: "Reset 階梯：RSTn／BUSPG（PLP IC PG：M.2 MP5519、U.2 SGM41664）轉態那一刻的 VIN = 觸發電壓（↓ 拉 low、↑ 拉 high；"
+            "階梯一階內，真正門檻在上一階和這一階之間；U.2 的 RSTn 由 R3150 Reset IC 看 VBUS → 用轉態那一刻的 VBUS 比）；"
+            "Case 3 半掉電（標稱往下降到底部、停住讓 PLP 放完、再往上回標稱）。設計 VBUS_DET／BUSPG release／Reset 門檻只列參考、不判。",
          4: "Power On／Off 後主機重開認到碟、link 不低於開始前＝PASS；rail 順序與 Δt 見附錄 Power Sequence 總表。",
          13: "PWRDIS 每個項目後認到碟、link 不低於開始前＝PASS。"}
 
@@ -1598,6 +1867,12 @@ def build(run_dir, out=None, log=None):
     except (OSError, ValueError):
         pass
     sc = case_summary(t_head, t_rows, s_rows, col, caps, info, pre_h0)
+    try:                                              # 0.117：這一輪的接線圖 →「測試環境照片」第一張（實拍照片接在後面）
+        from . import wiringspec as WS
+        WS.register(run_dir, info.get("wiring"))
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log(f"⚠ 接線圖登記失敗：{type(e).__name__}: {e}")
     try:                                              # 12-08：一頁式總結改成「全部 case 一張表」（All in Test 0.313 起支援）
         HR.write_summary(out, title, summary_cases=sc, **kw)
     except TypeError:                                 # 舊版 All in Test 沒有 summary_cases → 照舊關鍵量測
@@ -1623,13 +1898,14 @@ def run_info(cap):
         par = {k: v for k, v in d.items() if k not in ("template", "template_name", "test_id", "case", "case_label", "point")}
         arb = {"name": T.TPL_NAME.get(x["tpl"], x["tpl"]), "channel": f"CH{x['ch']} {x.get('label', '')}".strip(),
                "params": "　".join(f"{k}={v}" for k, v in par.items() if v not in ("", None)),
-               "cases": a.get("nsweep", 1), "end": "維持最後電壓" if a.get("end") == "keep" else "輸出 OFF"}
+               "cases": a.get("nsweep", 1),
+               "end": {"keep": "維持最後電壓", "nominal": "回到標稱 VIN"}.get(a.get("end"), "輸出 OFF")}
     nv = c.get("nvme") or {}
     return {"start": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S"), "demo": bool(nv.get("sim")) or any(
                 getattr(getattr(ln, "dev", None), "sim", False) for ln in cap.links.values()),
             "trig": c.get("trig_text", ""), "timebase": c.get("timebase_text", ""), "ref": c.get("ref", "VIN"),
             "count": c.get("count"), "arb": arb, "instruments": inst, "pc": pc_info(), "temp_c": c.get("temp_c"),
-            "dut_manual": dict(c.get("dut") or {}),
+            "dut_manual": dict(c.get("dut") or {}), "wiring": c.get("wiring"),
             "nvme_host": ({"主機": nv.get("host", ""), "帳號": nv.get("user", ""), "os": dict(nv.get("host_os") or {}),
                            "自動 rescan": "開" if nv.get("auto") else "關", "預期 link": nv.get("expect") or "以第一次 OK 為基準"}
                           if nv.get("on") else None)}

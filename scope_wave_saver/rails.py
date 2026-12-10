@@ -13,10 +13,22 @@ NAMES = {"8208HD": ["CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE"
          "6104B": ["VIN", "VBUS", "BUSPG", "IBUS"]}
 TRIG_NAME = "RSTn"                # 主觸發訊號（預設觸發通道 = 主機上這個名字的通道）
 # 列表列序（與示波器 CH 編號分開，只看訊號名）：VIN, VBUS, IBUS, BUSPG，再 CORE … RSTn
-SIGNAL_ORDER = ("VIN", "VBUS", "IBUS", "BUSPG",
+SIGNAL_ORDER = ("VIN", "VBUS", "IBUS", "PWRDIS", "BUSPG",
                 "CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn")
 VNOM = {"CORE": 0.84, "DDRVPP": 2.5, "GPIO": 1.8, "DDRIO": 1.2, "PHYIO": 1.2, "NFIO": 1.2, "NFCORE": 0.9, "RSTn": 1.8,
-        "VIN": 12.0, "VBUS": 12.0, "BUSPG": 3.3, "IBUS": 0.0}
+        "VIN": 12.0, "VBUS": 12.0, "BUSPG": 3.3, "IBUS": 0.0, "PWRDIS": 3.3}
+# 0.117（12-10 使用者：「PWRDIS 時候 IBUS 改為勾 PWRDIS IO（CH3）」「PWRDIS 頁面說明探棒通道變動」）：
+# Test ID 13 跑的時候輔 6104B C4 的探棒從 IBUS（電流探棒）改勾 PWRDIS IO（N6705 CH3 輸出，電壓探棒）→ 名稱 PWRDIS、單位 V、邏輯訊號
+PWRDIS_SIG = "PWRDIS"
+PWRDIS_SWAP = {"SV13": {"6104B": {"IBUS": PWRDIS_SIG}}}
+
+
+def names_for(tpl=None):
+    """這個 Test ID 的通道名稱 {model: [C1 名稱, …]}：Test ID 13 → 輔 C4 IBUS 換成 PWRDIS；其他 = NAMES"""
+    out = {m: list(v) for m, v in NAMES.items()}
+    for m, sw in (PWRDIS_SWAP.get(str(tpl or "").upper()) or {}).items():
+        out[m] = [sw.get(n, n) for n in out.get(m, [])]
+    return out
 def vnom_for(vin=None, top=None):
     """12-08 使用者：「Test ID 10 · 25 °C report 有些不合理」→ VNOM 是 U.2（EQ1：VIN 12 V、DDRVPP 2.5、PHYIO 1.2、BUSPG 3.3）的值，
     PJ2 M.2 拿來算 10–90 % 門檻：VIN／VBUS／BUSPG／DDRVPP／PHYIO 永遠到不了 90 % → Rail 時序整理整列空白、Δt 對 VIN 算不出來。
@@ -44,7 +56,7 @@ def vnom_for(vin=None, top=None):
 
 
 UNIT_A = {"IBUS"}                 # 電流通道（單位 A；Auto scale 不動；上電時序只報峰值）
-LOGIC = {"RSTn", "BUSPG"}         # 邏輯訊號：上電時序用單一「高準位門檻」（預設 0.7 × 標稱 = CMOS V_IH）
+LOGIC = {"RSTn", "BUSPG", "PWRDIS"}   # 邏輯訊號：上電時序用單一「高準位門檻」（預設 0.7 × 標稱 = CMOS V_IH）
 
 
 def find(name):

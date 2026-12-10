@@ -68,7 +68,7 @@ def edge_of(y, min_swing=MIN_SWING_V):
     return out
 
 
-def edges(waves, chans, units=None, roles=None, skip_names=("IBUS",)):
+def edges(waves, chans, units=None, roles=None, skip_names=("IBUS", "PWRDIS")):   # 0.117：PWRDIS 是激勵（pattern），不判
     """waves {(model, ch): (t, y)}、chans {model: [(ch, 名稱)]} → [{role, model, ch, name, side, from, to, swing}]"""
     out = []
     for m, lst in (chans or {}).items():
@@ -324,6 +324,37 @@ def trips(t_sig, sig, t_vin, vin, high_v=PG_HIGH_V, pre_s=TRIP_PRE_S):
     if i_f is not None and i_r is not None:
         out["hyst_v"] = _r(out["rise_v"] - out["fall_v"])
     return out
+
+
+def level_at(t, y, tx, half_s=5e-6):
+    """tx（秒）那一刻 y 的值：前後 half_s 原始點中位數（點太少 → 內插）；資料不夠 → None。
+    0.117 EQ1 Test ID 5：RSTn 轉態那一刻的 VBUS（R3150 看 VBUS；VBUS 是連續變化，不是 VIN 那種階梯）"""
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    if t.size < 3 or t.size != y.size or tx is None:
+        return None
+    a, z = int(np.searchsorted(t, tx - half_s)), int(np.searchsorted(t, tx + half_s, side="right"))
+    if z - a >= 3:
+        return _r(float(np.median(y[a:z])))
+    return _r(float(np.interp(tx, t, y)))
+
+
+def last_cross_up(t, y, level, t_before):
+    """t_before（秒）之前 y 最後一次由下往上穿過 level 的時間（秒；平滑後找，線性內插）；沒有 → None"""
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    if t.size < 10 or t.size != y.size or t_before is None:
+        return None
+    g = _smooth(t, y)
+    k = int(np.searchsorted(t, t_before))
+    if k < 2:
+        return None
+    above = g[:k] >= level
+    idx = np.flatnonzero(above[1:] & ~above[:-1])
+    if not idx.size:
+        return None
+    i = int(idx[-1])
+    y0, y1 = float(g[i]), float(g[i + 1])
+    f = (level - y0) / (y1 - y0) if y1 != y0 else 0.0
+    return float(t[i] + f * (t[i + 1] - t[i]))
 
 
 # ---------------------------------------------------------------- 0.116 MP5519 實測點（spec 對比表用）

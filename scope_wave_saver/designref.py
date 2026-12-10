@@ -180,18 +180,117 @@ PLP_SPEC_SRC = {
 }
 QPOR_DEFAULT = "01"
 PLP_MIN_LOAD_W = 0.3       # 負載 < 0.3 W（IBUS 沒接、只量到探棒零點）→ 不算設計 hold-up（不然會算出幾秒，誤判撐太短）
-TPOR_CROSS_FRAC = 0.1      # VIN 爬過 MP5519 UVLO ↑ 範圍（2.4→2.6 V）超過 t_TPOR 的 10 % → 起點不準，t_TPOR 不比
+TPOR_CROSS_FRAC = 0.1      # VIN 爬過 PLP IC 開啟門檻範圍（MP5519 UVLO ↑ 2.4→2.6 V）超過開啟延遲的 10 % → 起點不準，不比
+
+# 0.117（12-10 使用者：「spec U2 對比 EQ1，M2 對比 PJ2」「這樣 U2 reset 電壓要改？」「Brown out 也要針對 SGM PLP spec 做調整」）
+# EQ1（U.2 12 V）：PLP IC SGM41664（BLKFET＋Boost／Buck）、Reset IC R3150N018A 看 VBUS。數值一律從 Autotest_tool 算：
+#   u2core.plpparams.calc(Design())（FBD／FBR 分壓 ±1 % R 最差組合、t_DLY、t_SS、hold-up、R3150 門檻與 delay）、
+#   resetprofile.PARAMS["U2"]（Test ID 5 Reset 門檻）。VPORR／VPORF 照 DS 表（OVP floating）。讀不到 → 下面備用值（2026-12-10 算出）。
+SGM_DS = "SGM41664 REV.B.3"
+PLP_SPEC_FALLBACK_EQ1 = {
+    "det": (8.108119, 8.47, 8.828566), "reg": (8.909307, 9.353333, 9.748687), "rel": (9.195248, 9.736667, 10.232997),
+    "tdly_ms": 25.0, "tss_ms": 16.470588, "uvlo_r": (None, 8.4, 9.0), "uvlo_f": (7.6, 8.0, None),
+    "floor": (5.91, 6.0, 6.09), "rst_fall": (5.91, 6.0, 6.09), "rst_rise": (7.092, 7.2, 7.308), "rst_delay_ms": 22.0,
+    "hold_ref": (28.06, 25.6, 18.1),          # (負載 W, typ ms, worst ms)：3 A × VBUS_REG 9.35 V
+}
+PLP_SPEC_SRC_EQ1 = {
+    "det": SGM_DS + " p.5–6 V_FBD falling 0.590–0.619 V × FBD 39k/3k（±1 % R）",
+    "reg": SGM_DS + " V_FBR × FBR 43k/3k（±1 % R）",
+    "rel": SGM_DS + " p.5 V_FBR rising（BUSPG release）0.611–0.655 V × FBR 43k/3k",
+    "tpor": SGM_DS + " p.6／p.25：VIN > VPORR（OVP floating typ 8.4 V）起算 t_DLY = C_DLY ／ 4 µA（100 nF → 25 ms），"
+                     "BLKFET 才開始 soft-start；VBUS 到 10 % 再加 t_SS 的 10 %",
+    "dvdt": SGM_DS + " p.6／p.19：t_SS = C_SS × 1.4 V ／ 8.5 µA（100 nF → 16.5 ms，VBUS 0→100 %）；10→90 % = × 0.8",
+    "pmic": "R3150N018A −VDET（看 VBUS ↓；DesignSpec_MD/ResetIC_Spec.md）",
+    "rst_rise": "R3150N018A +VDET（看 VBUS ↑；Autotest_tool resetprofile U2 Reset L→H）＋ release delay C_D 2.2 nF × 10⁷",
+    "rst_fall": "R3150N018A −VDET（看 VBUS ↓；Autotest_tool resetprofile U2 Reset H→L）",
+    "hold": "Autotest_tool plpparams（SGM41664 設計組合）：t = ½·C_STR·(VSTR² − VBUS_REG²)·η ／ P；C_STR 1800 µF、"
+            "VSTR 31.6 V、η 88 %；worst = 80 % C、VSTR min、VBUS_REG max",
+    "qpor": SGM_DS + " REG0x10 SYS[5] 預設 0：VIN 回來繼續 Buck 到 VSTR < VBUCK_OFF 才 POR；1 = 離開 Buck、由 VIN 充 CBUS",
+}
+# 表格／log 用的名稱（PJ2 照 0.116 的字，不改）
+SPEC_NAMES = {
+    "PJ2": {"ic": "MP5519", "dut": "PJ2 M.2", "tpor": "e-fuse 開啟延遲 t_TPOR", "tpor_sym": "t_TPOR",
+            "dvdt": "VBUS soft-start t_DVDT", "dvdt_sym": "t_DVDT", "uvlo_r": "MP5519 UVLO ↑",
+            "floor": "RT5147 UVLO ↓", "floor_long": "RT5147 AVIN UVLO", "det": "MP5519 VBUS_DET", "rel": "MP5519 BUSPG release",
+            "rst_fall": "RT5147 AVIN UVLO ↓", "rst_rise": "RT5147 SYSMON（Reset L→H）",
+            "rst_title": "MP5519 BUSPG、RT5147 nRESET", "pg": "MP5519 PG"},
+    "EQ1": {"ic": "SGM41664", "dut": "EQ1 U.2", "tpor": "BLKFET 開啟延遲 t_DLY", "tpor_sym": "t_DLY",
+            "dvdt": "VBUS soft-start t_SS（10→90 %）", "dvdt_sym": "t_SS 10→90 %", "uvlo_r": "SGM41664 VPORR ↑",
+            "floor": "R3150 −VDET", "floor_long": "R3150 Reset IC −VDET", "det": "SGM41664 VBUS_DET",
+            "rel": "SGM41664 BUSPG release", "rst_fall": "R3150 −VDET（VBUS ↓）", "rst_rise": "R3150 +VDET（VBUS ↑）",
+            "rst_title": "SGM41664 BUSPG、R3150 Reset IC", "pg": "SGM41664 PG"},
+}
+# VIN 在撐住時間內回來時 PLP IC 怎麼接回（PJ2：MP5519 QPOR；EQ1：SGM41664 SYS[5]）
+RECOVER = {
+    "PJ2": {"key": "QPOR", "default": "01", "both": "QPOR 00／01",
+            "c_reset": "QPOR 01（rebuck 沒開）", "c_noreset": "QPOR 00（rebuck 有開）",
+            "q_reset": "QPOR 01（rebuck 沒開，出廠預設）", "q_noreset": "QPOR 00（rebuck 有開）",
+            "exp": "QPOR 00 直接接回不 reset、01（出廠預設）等 PLP 放完才接回 → reset",
+            "noload": "QPOR 00 不 reset、01（出廠預設）reset", "title": "QPOR 00 = rebuck、01 = 出廠預設",
+            "kp": "Brownout QPOR 判讀", "mixed": "QPOR 行為不一致"},
+    "EQ1": {"key": "SYS[5]", "default": "0", "both": "SYS[5] 0／1",
+            "c_reset": "SYS[5]=0（續 Buck 到放完）", "c_noreset": "SYS[5]=1（VIN 回來就接回）",
+            "q_reset": "SYS[5]=0（續 Buck 到 VSTR 放完才 POR，預設）", "q_noreset": "SYS[5]=1（VIN 回來就離開 Buck、由 VIN 充 CBUS）",
+            "exp": "SYS[5]=1 直接接回不 reset、0（預設）繼續 Buck 到 VSTR 放完才 POR → reset",
+            "noload": "SYS[5]=1 不 reset、0（預設）reset", "title": "SYS[5]=0 = 預設續 Buck、1 = VIN 回來接回",
+            "kp": "Brownout SYS[5] 判讀", "mixed": "SYS[5] 行為不一致"},
+}
 
 
 def _tri(x):
-    return tuple(round(float(v), 6) for v in x)
+    return tuple(None if v is None else round(float(v), 6) for v in x)
+
+
+def _hold_fn(calc, ref):
+    def hold(p_w):
+        """負載功率 W → 設計 hold-up (typ, worst) ms；沒有負載 → None"""
+        try:
+            p = float(p_w)
+        except (TypeError, ValueError):
+            return None
+        if not p or p < PLP_MIN_LOAD_W:
+            return None
+        if calc:
+            try:
+                return calc[0](p)
+            except Exception:  # noqa: BLE001
+                pass
+        p0, ty, wo = ref
+        return round(ty * p0 / p, 1), round(wo * p0 / p, 1)
+    return hold
+
+
+def _finish(sp, key):
+    """PJ2／EQ1 共同：遲滯、名稱、接回方式、相容鍵（0.116 的 mp_uvlo_r／pmic_uvlo_f／qpor）"""
+    d_, r_ = sp["det"], sp["rel"]
+    sp["hyst"] = (round(r_[0] - d_[2], 4), round(r_[1] - d_[1], 4), round(r_[2] - d_[0], 4))
+    sp["dut"], sp["ff"] = key, ("M.2" if key == "PJ2" else "U.2")
+    sp["names"] = dict(SPEC_NAMES[key])
+    sp["recover"] = dict(RECOVER[key])
+    sp["qpor"] = RECOVER[key]["default"]
+    sp.setdefault("mp_uvlo_r", sp.get("uvlo_r"))
+    sp.setdefault("mp_uvlo_f", sp.get("uvlo_f"))
+    sp.setdefault("uvlo_r", sp.get("mp_uvlo_r"))
+    sp.setdefault("uvlo_f", sp.get("mp_uvlo_f"))
+    sp.setdefault("floor", sp.get("pmic_uvlo_f"))
+    sp.setdefault("pmic_uvlo_f", sp.get("floor"))
+    return sp
+
+
+def uvlo_span(sp):
+    """開啟延遲起點門檻的範圍 (下限, 上限)：DS 沒給 min（SGM41664 VPORR）→ 從 typ 算"""
+    lo, ty, hi = sp["uvlo_r"]
+    return (lo if lo is not None else ty), (hi if hi is not None else ty)
 
 
 def plp_spec(vin=None, dut=None):
-    """PJ2（M.2 3.3 V，MP5519＋RT5147）的 spec → dict（det／reg／rel／hyst：(min, typ, max) V；tpor_ms、dvdt_ms：typ；
-    pmic_uvlo_f、rst_rise、rst_fall、mp_uvlo_r／f：(min, typ, max) V；hold(p_w) → (typ, worst) ms；src；fallback）。
-    不是 PJ2（EQ1 U.2 是 SGM41664）→ None"""
+    """PLP／Reset spec → dict（det／reg／rel／hyst：(min, typ, max) V；tpor_ms、dvdt_ms：typ；uvlo_r／uvlo_f、floor、
+    rst_rise、rst_fall：(min, typ, max) V（DS 沒給的是 None）；rst_node：RSTn 門檻看哪個點（PJ2 VIN、EQ1 VBUS）；
+    hold(p_w) → (typ, worst) ms；names（表格名稱）；recover（VIN 回來怎麼接回）；src；fallback）。
+    PJ2 = M.2 3.3 V（MP5519＋RT5147 nRESET）；EQ1 = U.2 12 V（SGM41664＋R3150N018A，0.117）；其他 → None"""
     key = dut or dc_dut(vin)
+    if key == "EQ1":
+        return _plp_spec_eq1()
     if key != "PJ2":
         return None
     sp = {k: v for k, v in PLP_SPEC_FALLBACK.items()}
@@ -229,32 +328,56 @@ def plp_spec(vin=None, dut=None):
         sp["rst_fall"] = tuple(float(m[f"Reset H→L {k} (V)"]) for k in ("min", "typ", "max"))
     except Exception:  # noqa: BLE001
         pass
-    d_, r_ = sp["det"], sp["rel"]
-    sp["hyst"] = (round(r_[0] - d_[2], 4), round(r_[1] - d_[1], 4), round(r_[2] - d_[0], 4))
-
-    def hold(p_w):
-        """負載功率 W → 設計 hold-up (typ, worst) ms；沒有負載 → None"""
-        try:
-            p = float(p_w)
-        except (TypeError, ValueError):
-            return None
-        if not p or p < PLP_MIN_LOAD_W:
-            return None
-        if calc:
-            try:
-                return calc[0](p)
-            except Exception:  # noqa: BLE001
-                pass
-        p0, ty, wo = PLP_SPEC_FALLBACK["hold_ref"]
-        return round(ty * p0 / p, 1), round(wo * p0 / p, 1)
-    sp["hold"] = hold
-    sp["qpor"] = QPOR_DEFAULT
+    sp["uvlo_r"], sp["uvlo_f"], sp["floor"] = sp["mp_uvlo_r"], sp["mp_uvlo_f"], sp["pmic_uvlo_f"]
+    sp["rst_node"], sp["rst_delay_ms"] = "VIN", None
+    sp["hold"] = _hold_fn(calc, PLP_SPEC_FALLBACK["hold_ref"])
     sp["src"] = dict(PLP_SPEC_SRC)
-    return sp
+    return _finish(sp, "PJ2")
+
+
+def _plp_spec_eq1():
+    """EQ1（U.2 12 V）：SGM41664＋R3150N018A（0.117）。開啟延遲 = t_DLY＋t_SS 的 0→10 %（VBUS 量到 10 % 才算開始）、
+    soft-start 10→90 % = t_SS × 0.8；PLP 接手時 VBUS 不能掉到 R3150 −VDET（會 reset）"""
+    sp = {k: v for k, v in PLP_SPEC_FALLBACK_EQ1.items()}
+    sp["fallback"] = True
+    calc = []
+    try:
+        from u2core import plpparams as P
+        o = P.calc(P.Design())
+        sp.update(det=_tri(o["det_w"]), reg=_tri(o["reg_w"]), rel=_tri(o["rel_w"]), tdly_ms=round(float(o["tdly"]), 3),
+                  tss_ms=round(float(o["tss"]), 3), fallback=False)
+        rr = o.get("rst") or {}
+        if rr.get("det"):
+            sp["floor"] = _tri(rr["det"])
+        if o.get("rst_delay"):
+            sp["rst_delay_ms"] = round(float(o["rst_delay"]), 3)
+
+        def _hold_at(p_w):
+            d = P.Design()
+            d.ibus_src, d.ibus = "手動", float(p_w) / P.calc_reg_typ(d)
+            oo = P.calc(d)
+            return round(float(oo["hold"]), 1), round(float(oo["hold_w"]), 1)
+        calc.append(_hold_at)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from u2core import resetprofile as R
+        m = R.PARAMS["U2"]
+        sp["rst_rise"] = tuple(float(m[f"Reset L→H {k} (V)"]) for k in ("min", "typ", "max"))
+        sp["rst_fall"] = tuple(float(m[f"Reset H→L {k} (V)"]) for k in ("min", "typ", "max"))
+    except Exception:  # noqa: BLE001
+        pass
+    sp["tpor_ms"] = round(sp["tdly_ms"] + 0.1 * sp["tss_ms"], 2)
+    sp["dvdt_ms"] = round(0.8 * sp["tss_ms"], 2)
+    sp["rst_node"] = "VBUS"
+    sp["hold"] = _hold_fn(calc, PLP_SPEC_FALLBACK_EQ1["hold_ref"])
+    sp["src"] = dict(PLP_SPEC_SRC_EQ1)
+    return _finish(sp, "EQ1")
 
 
 def tpor_ok(on, sp):
-    """冷開機實測點能不能拿來比 t_TPOR：VIN 爬過 MP5519 UVLO ↑ 範圍要夠快（≤ t_TPOR 的 10 %）；階梯、慢斜坡 → False"""
+    """冷開機實測點能不能拿來比開啟延遲：VIN 爬過開啟門檻範圍（MP5519 UVLO ↑／SGM41664 VPORR）要夠快（≤ 延遲的 10 %）；
+    階梯、慢斜坡 → False"""
     x = (on or {}).get("uvlo_cross_ms")
     return x is not None and float(x) <= TPOR_CROSS_FRAC * float(sp["tpor_ms"])
 
@@ -310,6 +433,68 @@ def measured(rows, rf_lo=10.0, rf_hi=90.0):
             d["t0"] = r["t_on"]
         if r.get("rise") is not None and r.get("kind") != "logic":
             d["ss"] = r["rise"] / span * 1e3
+    return out
+
+
+RT5147_SEQ = ("CORE", "PHYIO", "DDRVPP", "DDRIO", "NFCORE")   # RT5147 POR time slot 排的 rail
+RAIL_SLOT_MS = 0.25        # RT5147 time slot 解析度（0.25 ms／格）：開始時間跟設計差 ≤ 1 格算對得上
+
+
+def rail_points(rows):
+    """0.117（12-10 使用者：PJ2 rail 設計對照「要」做成實測／spec 表格）sequencing.analyze 的列 → 數值
+    {rail: {"v": 穩態 V, "start_ms": 開始（以 CORE 開始為 0，上電才有）, "ss_ms": soft-start 0–100 % 換算}}；
+    算法同 compare_rows（實測開始 = 10 % 穿越換回 0 % 起點；RSTn 用邏輯門檻那一刻），存進 info.json 給報告跨次彙整"""
+    meas = measured(rows)
+    c = meas.get("CORE", {})
+    c0 = c["t0"] - 0.1 * (c.get("ss") or 0.0) / 1e3 if c.get("t0") is not None else None
+    out = {}
+    for n in ORDER:
+        m = meas.get(n)
+        if not m:
+            continue
+        d = {}
+        if m.get("v") is not None:
+            d["v"] = round(float(m["v"]), 5)
+        if c0 is not None and m.get("t0") is not None:
+            ts = m["t0"] - (0.1 * (m.get("ss") or 0.0) / 1e3 if n != "RSTn" else 0.0)
+            d["start_ms"] = round((ts - c0) * 1e3, 4)
+        if m.get("ss") is not None:
+            d["ss_ms"] = round(float(m["ss"]), 4)
+        if d:
+            out[n] = d
+    return out
+
+
+# 0.117（12-10 使用者：「spec U2 對比 EQ1」）EQ1（U.2）上電設計：PG 串接（沒有絕對時間）＋ soft-start 範圍 ＋ 元件。
+#   Autotest_tool u2core.designspec 的 SEQ_ORDER_UP／SOFTSTART_RANGE_MS／RIPPLE_DESIGN_V（元件）／RSTN_RELEASE_TXT 為準，
+#   讀不到用下面備用值（2026-12-10 抄出）。設計值非正式規格，只當參考。
+EQ1_SEQ_FALLBACK = [["CORE"], ["DDRVPP"], ["GPIO"], ["DDRIO", "NFIO", "NFCORE", "PHYIO"]]
+EQ1_SS_FALLBACK = {"CORE": (0.86, 1.02), "DDRVPP": (1.10, 1.10), "GPIO": (1.10, 1.10), "DDRIO": (1.5, 1.5),
+                   "NFIO": (1.7, 1.7), "NFCORE": (1.7, 1.7), "PHYIO": (2.2, 2.2)}
+EQ1_SOURCE_FALLBACK = {"CORE": "U502 P_SOCVDD_0V8", "DDRVPP": "U505 P_DDRVPP_2V5", "GPIO": "U503 P_1V8",
+                       "DDRIO": "U504 DDR1V2", "NFIO": "U508 NF1V2", "NFCORE": "U509 NF2V5", "PHYIO": "U504 SOC_AVDD",
+                       "RSTn": "R3150N018A Reset IC（看 VBUS）", "VIN": "U.2 12 V"}
+EQ1_RST_AFTER_MS = 14.0     # 設計圖：最後一顆 DC/DC 之後 RESET_N release（標示 ~14 ms）
+EQ1_SEQ_SRC = "Autotest_tool u2core.designspec（上電時序設計圖 11-09：SEQ_ORDER_UP、SOFTSTART_RANGE_MS）"
+
+
+def eq1_seq():
+    """EQ1 上電設計 → {"groups": [[rail…]…]（CORE 起，同組同時開始）, "ss": {rail: (min, max) ms}, "source": {rail: 元件},
+    "rst_after_ms", "src", "fallback"}"""
+    import re
+    out = {"groups": [list(g) for g in EQ1_SEQ_FALLBACK], "ss": dict(EQ1_SS_FALLBACK), "source": dict(EQ1_SOURCE_FALLBACK),
+           "rst_after_ms": EQ1_RST_AFTER_MS, "src": EQ1_SEQ_SRC, "fallback": True}
+    try:
+        from u2core import designspec as D
+        out["groups"] = [list(g) for g in D.SEQ_ORDER_UP if list(g) != ["VIN"]]
+        out["ss"] = {k: (float(a), float(b)) for k, (a, b) in D.SOFTSTART_RANGE_MS.items()}
+        out["source"].update({k: str(v[2]) for k, v in D.RIPPLE_DESIGN_V.items() if len(v) > 2})
+        m = re.search(r"~\s*([\d.]+)\s*ms", str(getattr(D, "RSTN_RELEASE_TXT", "")))
+        if m:
+            out["rst_after_ms"] = float(m.group(1))
+        out["fallback"] = False
+    except Exception:  # noqa: BLE001
+        out["src"] += "（讀不到 Autotest_tool，用內建備用值）"
     return out
 
 
