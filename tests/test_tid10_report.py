@@ -374,6 +374,15 @@ class ReadBackTriggerTest(unittest.TestCase):
 
             def q(self, c):
                 return self.r.get(c.strip(), "0")
+        # 12-10：選 Test ID（有規定斜率）時，讀回示波器的斜率不蓋掉 Test ID 的（Test ID 11 一直被 Test ID 3 留下的 EITHER 蓋掉）
+        a._pick_tpl("SV10")
+        puts = []
+        a._read_hv(G.MASTER_DEF, Dev(), puts)
+        for f in puts:
+            f()
+        self.assertEqual(a.v["trig_slope"].get(), "POS")
+        # 自訂 ARB（沒有規定斜率）→ 讀回照套
+        a._pick_tpl("CUSTOM")
         puts = []
         a._read_hv(G.MASTER_DEF, Dev(), puts)
         for f in puts:

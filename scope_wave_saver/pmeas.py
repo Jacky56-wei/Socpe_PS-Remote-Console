@@ -130,6 +130,22 @@ def mean_gate(tdiv, delay, slope="POS", lead_s=0.0):
     return round(g0, 3), round(g1, 3), ((g0 - td_trig) * tdiv, (g1 - td_trig) * tdiv)
 
 
+def window_gate(tdiv, delay, t0, t1):
+    """指定時間窗（秒，相對觸發）→ 示波器 Gate（格）。12-10 Test ID 11：VIN ON 那段（觸發 RSTn ↓ 之前）。
+    → (起格, 止格, (t0, t1))；窗太窄（< 0.02 格）或在畫面外 → None（整個畫面）"""
+    try:
+        tdiv, delay = float(tdiv), float(delay)
+    except (TypeError, ValueError):
+        return None
+    if tdiv <= 0 or t1 <= t0:
+        return None
+    td = trig_div(tdiv, delay)
+    g0, g1 = max(0.0, td + t0 / tdiv), min(10.0, td + t1 / tdiv)
+    if g1 - g0 < 0.02:
+        return None
+    return round(g0, 3), round(g1, 3), ((g0 - td) * tdiv, (g1 - td) * tdiv)
+
+
 def apply_gate(slots, gate):
     """Mean 列加上 Gate（gate = mean_gate() 的結果；None → 清掉、整個畫面）"""
     for sl in slots:

@@ -101,13 +101,13 @@ class StdTimebase(unittest.TestCase):
         self._cap(ss, "SV10")._std_slave_timebase()
         self.assertEqual(ss.sent, [])
 
-    def test_tid11_shift_left_300ms(self):
-        """12-10 使用者：「test id 11 6104 要再往左移 300 ms」→ 0.05 s/div、Delay 0.2 → −0.1 s（觸發點第 9 → 3 格）"""
+    def test_tid11_std(self):
+        """12-10 使用者：「test id 11：示波器要抓 arb off 那時間」→ 觸發 RSTn ↓，標準時基 0.05 s/div、觸發點第 8 格"""
         ss = _L(0.05, 0.2)
         cap = self._cap(ss, "SV11")
         cap._std_slave_timebase()
-        self.assertEqual((ss.td, ss.dl), (0.05, -0.1))
-        self.assertAlmostEqual(5 + ss.dl / ss.td, 3.0)
+        self.assertEqual((ss.td, ss.dl), (0.05, 0.15))
+        self.assertAlmostEqual(5 + ss.dl / ss.td, 8.0)
         self.assertTrue(any("Test ID 11" in x for x in cap.logs))
 
     def test_other_tid_untouched(self):
