@@ -89,16 +89,52 @@ class StdTimebase(unittest.TestCase):
         cap.log = cap.logs.append
         return cap
 
+    def setUp(self):
+        self.p = os.path.join(tempfile.mkdtemp(), "tb.json")
+        os.environ["SCOPE_TB_PENDING"] = self.p
+
+    def tearDown(self):
+        os.environ.pop("SCOPE_TB_PENDING", None)
+
     def test_margin_resets(self):
+        # 12-10 使用者：「Margin case2 bus pg 會拉 low 這個波形沒抓到，要往左再移 300ms」→ Delay 0.2 → −0.1 s（觸發點第 3 格）
         ss = _L(1.0, -1.0)
         cap = self._cap(ss, "SV10")
         cap._std_slave_timebase()
+        self.assertEqual((ss.td, ss.dl), (0.05, -0.1))
+        self.assertAlmostEqual(5 + ss.dl / ss.td, 3.0)
+        self.assertAlmostEqual(-ss.dl + 5 * ss.td, 0.35)               # 觸發後 350 ms（BUSPG +250 ms 拉低看得到）
+        self.assertAlmostEqual(ss.dl + 5 * ss.td, 0.15)                # 觸發前 150 ms
+        self.assertTrue(any("原本 1 s/div" in x and "跑完改回" in x for x in cap.logs))
+
+    def test_margin_restores_user_after_run(self):
+        # 12-10「全面檢查波形完整抓取」：標準時基只用在這個 Test ID，跑完改回（以前留著，下一個 Test ID 觸發點跟著亂跳）
+        ss = _L(0.05, -0.035)
+        cap = self._cap(ss, "SV10")
+        cap._std_slave_timebase()
+        self.assertEqual((ss.td, ss.dl), (0.05, -0.1))
+        self.assertEqual(C._tb_pending_load()["delay"], -0.035)        # 程式中途被關也改得回來
+        cap._restore_timebase()
+        self.assertEqual((ss.td, ss.dl), (0.05, -0.035))
+        self.assertFalse(os.path.exists(self.p))
+        self.assertTrue(any("改回使用者設定" in x for x in cap.logs))
+
+    def test_tid11_restores_user_not_std(self):
+        ss = _L(0.05, 0.2)
+        cap = self._cap(ss, "SV11")
+        cap._std_slave_timebase()                                       # 標準 0.05／0.15
+        cap._slave_tb0, cap._slave_tb_cur = (0.05, 0.15), (0.1, 0.3)    # 每個 case 再開輔時基
+        C._tb_pending_save("6104B", 0.05, 0.15)                         # case 那次不會蓋掉使用者的
+        self.assertEqual(C._tb_pending_load()["delay"], 0.2)
+        cap._restore_timebase()
         self.assertEqual((ss.td, ss.dl), (0.05, 0.2))
-        self.assertTrue(any("原本 1 s/div" in x for x in cap.logs))
 
     def test_margin_already_std(self):
-        ss = _L(0.05, 0.2)
-        self._cap(ss, "SV10")._std_slave_timebase()
+        ss = _L(0.05, -0.1)
+        cap = self._cap(ss, "SV10")
+        cap._std_slave_timebase()
+        self.assertEqual(ss.sent, [])
+        cap._restore_timebase()                                         # 沒改過 → 不用改回
         self.assertEqual(ss.sent, [])
 
     def test_tid11_std(self):

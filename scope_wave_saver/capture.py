@@ -23,8 +23,8 @@
   7a. 各 rail Rise／Fall time、Δt（對 VIN）＋ 跨次數平均 → rail_時序整理.csv（railstat.py；12-02 使用者要的整理表）
   7b. 上電後自動 NVMe rescan（選用，nvmecheck.py 背景執行）→ 判定寫入 summary.csv、info.json、nvme_check.log
   8. summary.csv 加一列（序號、時間、上電 / 下電、觸發方式、輔有沒有觸發、ARB、NVMe 認碟判定）
-  9. 全部結束 → HTML 報告（report.py；檔名 案子 容量 版本-TestIDn SV item_日期.html：測試資訊、儀器型號、中控電腦、結果總覽、Test ID 結果、Rail 時序整理、每次上下實圖）
-資料夾：<存到>\\TestID10_Voltage margin_20261209\\0001_Case01\\0001_TID10_Case01_Loop1_畫面_上下.png …、summary.csv 在整輪資料夾。
+  9. 全部結束 → HTML 報告（report.py；檔名同資料夾 TestIDn_SV item_案子_容量_版本_日期.html：測試資訊、儀器型號、中控電腦、結果總覽、Test ID 結果、Rail 時序整理、每次上下實圖）
+資料夾：<存到>\\TestID10_Voltage margin_PJ2_960G_A1_20261210\\0001_Case01_第1輪\\0001_TID10_Case01_Loop1_畫面_上下.png …、summary.csv 在整輪資料夾。
 """
 from __future__ import annotations
 
@@ -183,7 +183,10 @@ PLP_HOLD_GUESS_S = 0.5   # Ramp down：VIN 掉到 0 之後 DUT PLP 撐住 RSTn �
 VBUS_DIS_GUESS_S = 2.0   # Ramp down：RSTn ↓ 之後 VBUS 放電到 0 V 的時間（第一次猜；之後由波形量到的值更新）
 VBUS_DIS_MAX_S = 20.0    # 上限（輔時基不會開到超過約 30 s 的畫面）
 VBUS_ZERO_V = 0.2        # VBUS ≤ 這個電壓算「放電到 0 V」（12-08 使用者：主機板漏電改善後 VBUS 殘留約 100 mV → 門檻 0.1 → 0.2 V）
-SLAVE_TB_STD = {"SV10": (0.05, 0.2),   # 12-08：Test ID 10 輔 6104B 標準時基（s/div, Delay s）
+SLAVE_TB_STD = {"SV10": (0.05, -0.1),  # 12-08：Test ID 10 輔 6104B 標準時基（s/div, Delay s）原 Delay 0.2 s（觸發點第 9 格，前 450 ms、後 50 ms）
+                # 12-10 使用者：「Margin case2 bus pg 會拉 low 這個波形沒抓到，要往左再移 300 ms 才能看到 uvlo pg 拉 low 波形」
+                # （PJ2 90 % 已知 PLP FBD 問題：RSTn ↑ 後約 +250 ms BUSPG 拉低）→ Delay 0.2 → −0.1 s：觸發點第 3 格，
+                # 前 150 ms（VIN 上電到 RSTn ↑ 只要幾十 ms）、後 350 ms（看得到 BUSPG 拉低）
                 # 12-10 使用者：「test id 11 6104 要再往左移 300 ms」（實機 Case 4：觸發 RSTn ↑ 在第 9 格，前面 450 ms 都是 0 V、
                 # VIN ON 脈衝只剩右邊 50 ms 看不到關掉）→ Delay 0.2 → −0.1 s：觸發點第 3 格，前 150 ms、後 350 ms，整段 ON（最長 250 ms）＋關掉都在畫面
                 "SV11": (0.05, 0.15)}   # 12-10 再改：「test id 11：示波器要抓 arb off 那時間」→ 觸發 RSTn ↓（OFF），觸發點第 8 格；
@@ -191,6 +194,7 @@ SLAVE_TB_STD = {"SV10": (0.05, 0.2),   # 12-08：Test ID 10 輔 6104B 標準時�
 TID11_HOLD_GUESS_S = 0.2   # Test ID 11：VIN OFF 之後 DUT PLP 撐住 RSTn 的時間（第一次猜；之後每個 case 由波形量到的值更新）
 TID11_TRIG_DIV = 8.0       # Test ID 11 輔觸發點（RSTn ↓ = ARB OFF 之後）放第 8 格：前 8 格看整段 VIN ON＋OFF、後 2 格看關掉後
 PRE_STEADY_DIV = 0.8     # Ramp down：VIN 開始掉之前至少留 0.8 格穩態（P Mean 量 VIN 下電前電壓、slew 抓起點電壓）
+RAMP_UP_PRE_K = 1.25     # Ramp up：觸發（RSTn ↑，VIN 快到頂）前至少包住 1.25 × t1
 
 
 def tid11_timebase(t_on, hold, td0):
@@ -255,8 +259,14 @@ def ramp_timebase(t1, down, td0, dl0, hold=PLP_HOLD_GUESS_S, dis=None):
             td = _snap125(td * 1.01)
         return td, round((div(td) - 5.0) * td, 12)
     need = _snap125(1.25 * t1 / 7.0)
-    if not td0 or need <= td0:
+    if not td0:
         return td0, dl0
+    if need <= td0:
+        # 12-10：Test ID 10 標準時基改觸發點第 3 格（前 150 ms）後，接著跑 Test ID 3 時 T/div 夠、觸發前卻包不住 165 ms 的 ramp
+        # → 也要看觸發前：包得住整段 ramp（1.25 × t1 ＋ 0.5 格 0 V）才照用，不然同 T/div 觸發點移到第 7.5 格
+        if (5.0 + float(dl0 or 0.0) / td0) * td0 >= RAMP_UP_PRE_K * t1 + 0.5 * td0 - 1e-12:
+            return td0, dl0
+        return td0, round(2.5 * td0, 12)
     return need, 2.5 * need
 
 
@@ -318,26 +328,18 @@ _BAD_CH = re.compile(r'[<>:"/\\|?*\x00-\x1f]')
 
 def run_name(cfg, today=None):
     """整輪資料夾名稱。12-09 使用者：「主資料夾名稱：Test ID sv item_日期」
-    → TestID10_Voltage margin_20261209；溫箱溫度點 → TestID10_Voltage margin_25C_20261209；
-    非 Test ID 的 ARB → 範本名稱（自訂 ARB…）；沒有 ARB（只擷取）→ 擷取_20261209"""
+    → 12-10 使用者：「資料夾名改為這樣 TestID_SV Item_案子_容量_版本_日期」（naming.build，HTML 檔名同一條規則）
+    → TestID10_Voltage margin_PJ2_960G_A1_20261210；④ DUT 欄位空的省略；溫箱溫度點 → …_A1_25C_20261210；
+    非 Test ID 的 ARB → 範本名稱（自訂 ARB…）；沒有 ARB（只擷取）→ 擷取_…"""
     from . import arbtpl as T
+    from . import naming as NM
     tpl = ""
     try:
         tpl = ((cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl", "")
     except (AttributeError, IndexError, TypeError):
         tpl = ""
     name = T.TPL_NAME.get(tpl, "") if tpl and tpl != "NONE" else ""
-    m = re.match(r"Test ID (\d+)\s*·\s*(.+)", name)
-    head = f"TestID{m.group(1)}_{m.group(2)}" if m else (name or "擷取")
-    head = _BAD_CH.sub("-", head).strip(" .")
-    parts = [head]
-    if cfg.get("temp_c") is not None:
-        try:
-            parts.append(f"{float(cfg['temp_c']):g}C")
-        except (TypeError, ValueError):
-            pass
-    parts.append((today or _dt.date.today()).strftime("%Y%m%d"))
-    return "_".join(parts)
+    return NM.build(name, cfg.get("dut"), cfg.get("temp_c"), (today or _dt.date.today()).strftime("%Y%m%d"))
 
 
 def unique_dir(base, name):
@@ -1509,8 +1511,11 @@ class Capture:
     def _restore_timebase(self):
         tb, self._slave_tb0 = getattr(self, "_slave_tb0", None), None
         cur, self._slave_tb_cur = getattr(self, "_slave_tb_cur", None), None
+        user, self._slave_tb_user = getattr(self, "_slave_tb_user", None), None
         self._gate_key = ("POS", None, None)
-        if not tb or not tb[0] or cur is None or cur == tb:
+        if user is not None and user[0]:                 # 12-10：這輪套過標準時基 → 改回套之前的
+            tb, cur = user, None
+        elif not tb or not tb[0] or cur is None or cur == tb:
             return
         try:
             ss = self.links["slave"]
@@ -1523,8 +1528,9 @@ class Capture:
 
     def _std_slave_timebase(self):
         """12-08 使用者：「我有調到 6104 水平，跑 margin 要調回來正確」→ Test ID 10 開始前輔 6104B 時基一律設成標準值
-        （SLAVE_TB_STD：0.05 s/div、Delay 0.2 s = 觸發點第 9 格，前面 450 ms 看上電前、後面 50 ms 量穩態）；不一樣才送、log 註明原本的。
-        12-10：Test ID 11 也設（0.05 s/div、Delay −0.1 s = 觸發點第 3 格，看得到整段 VIN ON 與關掉）"""
+        （SLAVE_TB_STD；12-10 起 0.05 s/div、Delay −0.1 s = 觸發點第 3 格，前 150 ms 看上電、後 350 ms 看 BUSPG 會不會拉低）；
+        不一樣才送、log 註明原本的。Test ID 11 也設（0.05 s/div、Delay 0.15 s = 觸發點第 8 格，再由 _case_timebase 每個 case 開）。
+        12-10「全面檢查波形完整抓取」：原本的記下來（_slave_tb_user＋pending 檔），整輪跑完 _restore_timebase 改回"""
         try:
             tpl = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl")
         except Exception:  # noqa: BLE001
@@ -1537,10 +1543,15 @@ class Capture:
             td0, dl0 = _tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?"))
             if td0 and abs(td0 - std[0]) <= 1e-9 * std[0] and abs((dl0 or 0.0) - std[1]) <= 1e-6:
                 return
+            if td0:
+                # 12-10「全面檢查波形完整抓取」：標準時基只用在這個 Test ID，跑完改回原本的（_restore_timebase）——
+                # 以前留著，下一個 Test ID（3／12／13…）拿到的是上一個 Test ID 的觸發點，觸發前／後長度跟著亂跳
+                _tb_pending_save(ss.model, td0, dl0)
+                self._slave_tb_user = (td0, dl0 or 0.0)
             ss.w(f"TIME_DIV {std[0]:g}")
             ss.w(f"TRIG_DELAY {std[1]:g}")
             self.log(f"Test ID {tpl[2:]}：輔 {ss.model} 時基設成標準 {std[0]:g} s/div、Delay {std[1]:g} s"
-                     f"（原本 {td0:g} s/div、Delay {dl0 or 0:g} s）")
+                     f"（觸發點第 {5 + std[1] / std[0]:g} 格；原本 {td0:g} s/div、Delay {dl0 or 0:g} s，跑完改回）")
         except Disconnected:
             raise
         except Exception as e:  # noqa: BLE001
@@ -2245,6 +2256,48 @@ class Capture:
             self.stop_evt.set()
         return res
 
+    def _wave_edges(self, seq, waves):
+        """12-10 使用者：「全面檢查波形完整抓取」→ 兩台各通道看畫面左右邊緣，還在變 = 可能沒抓完整 → log（＋info.json edge、報告需關注）"""
+        from . import wavecheck as WC
+        try:
+            ms, ss = self.links["master"], self.links["slave"]
+            ed = WC.edges(waves, self.cfg.get("chans") or {}, self.cfg.get("units") or {},
+                          roles={ss.model: "輔", ms.model: "主"})
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 第 {seq} 次波形邊緣檢查失敗：{type(e).__name__}: {e}")
+            return []
+        if ed:
+            self.log(f"⚠ 第 {seq} 次波形可能沒抓完整（畫面邊緣還在變）：" + "、".join(WC.text(x) for x in ed)
+                     + f"（{WC.hint(ed)}）")
+        return ed
+
+    def _buspg_fall(self, seq, waves, s_ok):
+        """12-10 使用者：「Margin case2 bus pg 會拉 low … 才能看到 uvlo pg 拉 low 波形」→ Test ID 10 每個準位記 BUSPG
+        RSTn ↑ 後有沒有拉高、多久又拉低（PJ2 85／90／115 % 已知 PLP FBD 問題）。→ {high, rise_ms, fall_ms, max_v}；不是 Test ID 10 → None"""
+        from . import wavecheck as WC
+        try:
+            tpl = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") if self._arb_on() else None
+        except Exception:  # noqa: BLE001
+            tpl = None
+        if tpl != "SV10" or not s_ok:
+            return None
+        ss = self.links["slave"]
+        ch = next((c for c, nm in (self.cfg.get("chans") or {}).get(ss.model, []) if nm == "BUSPG"), None)
+        w = waves.get((ss.model, ch)) if ch is not None else None
+        if w is None:
+            return None
+        try:
+            r = WC.pg_fall(w[0], w[1])
+        except Exception:  # noqa: BLE001
+            return None
+        if not r:
+            return None
+        if r.get("fall_ms") is not None:
+            self.log(f"第 {seq} 次 BUSPG：RSTn ↑ 後 {r['fall_ms']:+.0f} ms 拉低（UVLO PG；拉高在 {r['rise_ms']:+.0f} ms）")
+        elif not r.get("high"):
+            self.log(f"第 {seq} 次 BUSPG：整段沒拉高（最高 {r['max_v']:.2f} V）")
+        return r
+
     def _vin_slew(self, seq, waves, s_ok):
         """12-07 使用者：「ramp up／ramp down 要有 VIN slew rate」→ 輔示波器 VIN 波形 10 %–90 %（前後穩定值之間）的斜率
         → {"VIN": V/ms（上升 +、下降 −）, "t1090_ms": …}；兩個交越點都要在畫面內，不然 {}（log 提醒時基太短）"""
@@ -2622,6 +2675,8 @@ class Capture:
         means = self._means_from_scope(seq, means, pm_rows, waves)
         self._dc_design_log(seq, means)
         slew = self._vin_slew(seq, waves, s_ok)
+        edge = self._wave_edges(seq, waves)                         # 12-10「全面檢查波形完整抓取」
+        buspg = self._buspg_fall(seq, waves, s_ok)                  # 12-10 Test ID 10：UVLO PG 拉低
         if self._ramp_t1(seq) is not None and s_ok:                # 12-08：Ramp VIN 放大圖（slew）＋ Ramp down VBUS 放電
             try:
                 named = {nm: waves[(m, ch)] for m in (ss.model, ms.model) for ch, nm in c["chans"].get(m, [])
@@ -2691,6 +2746,10 @@ class Capture:
                 "pmeas": pm_rows}
         if getattr(self, "_off_last_ms", None) is not None:
             info["off_hold_ms"] = self._off_last_ms             # 12-10 Test ID 11：ARB OFF → RSTn ↓（DUT PLP 撐住）
+        if edge:
+            info["edge"] = edge                                  # 12-10：畫面邊緣還在變的通道（可能沒抓完整）
+        if buspg:
+            info["buspg"] = buspg                                # 12-10 Test ID 10：BUSPG 拉高／拉低時間（相對 RSTn ↑）
         if arb_info:
             info["arb"] = arb_info
         if nvme_res is not None:

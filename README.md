@@ -9,6 +9,39 @@
 
 ## 更新紀錄
 
+## 0.112 整輪資料夾、HTML 報告檔名：TestID_SV Item_案子_容量_版本_日期（2026-12-10）
+
+- 使用者：「資料夾名改為這樣 TestID_SV Item_案子_容量_版本_日期」「HTML 也是如此 rule」→ 兩個用同一條規則（新模組 `naming.py`）：
+  - 資料夾：`TestID10_Voltage margin_PJ2_960G_A1_20261210`（原 `TestID10_Voltage margin_20261210`）
+  - HTML：`TestID10_Voltage margin_PJ2_960G_A1_20261210.html`（取代 0.108 的「PJ2 960G A1-TestID…」）
+  - 案子／容量／版本取 ④ DUT 欄位（型號、容量、PCBA 版本），空的省略；溫箱溫度點多 `_25C`（日期前）；日期 = 測試開始日；`/` 等檔名不能用的字換 `-`；同一天再跑資料夾照舊加 `_2`。
+  - 舊的 `報告.html`、舊資料夾照樣找得到、重產。GUI 提示、操作手冊同步。
+- 測試：`tests/test_run_folder_name.py`（DUT 欄位、溫度點、HTML 跟資料夾同規則）、`tests/test_report_glance.py`。
+
+## 0.111 報告摘要多 WARN 狀態（AER／SMART）＋ PCIe link 欄（2026-12-10）
+
+- 使用者（附圖 Test case 結果表）：「是否多一個 nvme 狀態值比如說 AEN (WARN)」「沒說明到 GEN5/4LANE result」：
+  - **WARN（⚠）**：認到碟、link 正常，但健康值不乾淨 → PCIe AER corr／nonfatal／fatal（本次上電後）≠ 0，或 SMART Media errors／Error log 比前一次增加（第一次跟 `nvme_開始前.json` 比）。只記錄、不判 FAIL（`TestID_結果.csv` 的 PC recognition 照舊 PASS）。SMART critical warning ≠ 0 本來就判「SMART 警告」FAIL，不變。
+    - N 輪認碟欄符號 ⚠、結果 WARN、列淡黃；計數多「WARN（AER／SMART）」；一句結論寫「WARN n：Case 05 第 2 輪（AER corr 3）」；需關注一行一個（認到的 link＋哪個計數）。
+    - 本工具量的是 PCIe AER＋SMART；NVMe AEN（非同步事件）沒有另外收。
+  - **PCIe link 欄**：每個 case 每輪認到的 link（Gen5 x4；掉碟；降速／降寬寫實際「Gen4 x4（降速）」），每輪一樣寫一次、不一樣照輪次「Gen5 x4／掉碟」；環境異常（主機沒連回）寫「—」。DUT 資訊行、圖例的 link 也改寫成 Gen5 x4（原本 32GT/s x4）。
+  - 需關注、一句結論：同一個 case 每輪同樣原因合成一行（「✗ Case 1 第 1、2、3 輪｜85 % = 2.805 V｜掉碟」，原本 3 行）。
+- 測試：`tests/test_report_glance.py`（PCIe link 欄、降速寫實際 link、WARN：AER／Error log 增加、乾淨照舊 PASS、輪次合併）；用今天早上 Test ID 10 實機 3 輪資料重產報告確認（Case 1／2／10 掉碟各一行、其他 Gen5 x4、WARN 0）。
+
+## 0.109 Test ID 10 輔時基往左移 300 ms（看得到 BUSPG 拉低）＋每次擷取檢查波形有沒有抓完整（2026-12-10）
+
+- 使用者：「Margin case2 bus pg 會拉 low 這個波形沒抓到，要往左再移 300ms 才能看到 uvlo pg 拉 low 波形」→ 實機 14:17 Case 2（90 % = 2.97 V）輔畫面 −450～+50 ms：BUSPG 在 RSTn ↑ 前 5 ms 拉高，之後的拉低在畫面外。
+  → **Test ID 10 輔 6104B 標準時基 Delay 0.2 → −0.1 s**（0.05 s/div 不變）：觸發點第 9 格 → 第 3 格，觸發前 150 ms（VIN 上電到 RSTn ↑ 實測約 18 ms）、觸發後 350 ms。主 8208HD 不動。
+  - P Mean 量測範圍跟著觸發點（觸發後 15～115 ms，VIN 穩態、在 BUSPG 拉低之前）。
+  - **新增 BUSPG 拉低時間**：Test ID 10 每次擷取找 BUSPG 先拉高、RSTn ↑ 後多久又拉低 → log「BUSPG：RSTn ↑ 後 +252 ms 拉低（UVLO PG）」、info.json `buspg`、報告摘要「關鍵實測」多寫「BUSPG ↓ +250 ms」（只記錄不判）；整段沒拉高寫「BUSPG 沒拉高」。
+- 使用者：「全面檢查波形完整抓取」：
+  - **每次擷取自動檢查波形邊緣**（新模組 `wavecheck.py`）：兩台各通道看畫面最左／最右——最後 10 % 畫面變了 > 全程擺幅 5 %、而且最後 3 % 還在同方向變 → 「右緣還在變」（觸發後不夠長，時基要往左移或加大 T/div）；左邊同理（觸發前不夠長）。轉態靠近邊緣但最後已經平了 → 算完整。200 段中位數去雜訊；平的通道、電流（IBUS）不判。
+    → log「⚠ 第 N 次波形可能沒抓完整（畫面邊緣還在變）：輔 VBUS 右緣 1.20 → 0.74 V（…往左移…）」、info.json `edge`、報告「需關注」同一個通道／邊合成一行（哪些 Case、幾次、怎麼調）。
+    用今天早上 Test ID 10 實機 10 次輔波形驗過：不誤報。限制：事件整段在畫面外（像 BUSPG +250 ms、畫面只到 +50 ms）邊緣是平的抓不到，要靠各 Test ID 的時基設計。
+  - **標準時基只用在那個 Test ID，跑完改回原本的**：以前 Test ID 10／11 套完標準時基就留著，下一個 Test ID（3／4／12／13）拿到的是上一個的觸發點。現在套之前記下來（也寫進 pending 檔，程式中途被關下次開始會改回），整輪跑完改回。
+  - **Ramp up（Test ID 3／4）也看觸發前長度**：以前只看 T/div 夠不夠，觸發點留在上一個設定（例：觸發點第 3 格只有 150 ms），165 ms 的 ramp 前段會被切掉 → 觸發前要包住 1.25 × t1 ＋ 0.5 格，不夠就同 T/div 觸發點移到第 7.5 格。
+- 測試：`tests/test_wavecheck.py`（新）、`test_slave_tb_pending.py`（Test ID 10 新標準、跑完改回）、`test_tid3_ramp_capture.py`（Ramp up 觸發前長度）。
+
 ## 0.108 HTML 報告一目了然＋檔名「案子 容量 版本-TestIDn SV item_日期」（2026-12-10）
 
 - 擁有者：「評估測報 html 重點結論排版調整，pm/rd/dqa 等都會看，要一目了然」→ 看過排版場景「這種方式呈現」「全改」「這樣一目了然」。摘要頁（All in Test 0.321 同一套 `summary_cases` 欄位）：
@@ -289,6 +322,7 @@
   開始擷取時這個檔還在 = 上次沒還原 → 先把輔時基改回去、log 註明。
 - 12-08 使用者：「我有調到 6104 水平，跑 margin 要調回來正確」→ **Test ID 10 開始前輔 6104B 時基一律設成標準 0.05 s/div、Delay 0.2 s**
   （`SLAVE_TB_STD`；觸發點第 9 格：前面 450 ms 看上電前、後面 50 ms 量穩態），手動調過也會改回，log 寫原本的值。其他 Test ID 照舊用示波器目前設定。
+  （0.109 起 Delay −0.1 s、觸發點第 3 格，跑完改回原本的。）
 - 測試：`tests/test_slave_tb_pending.py`（含 `StdTimebase`）。
 
 ## 0.073 VBUS「放電到 0 V」門檻 0.1 → 0.2 V（2026-12-08 使用者：「VBUS 現在是 100 mV」）
@@ -975,7 +1009,7 @@
 | ④ 自動認碟 | 測試主機（開程式自動連線：Windows w2agent／Linux u2agent，同 All in Test）：PCIe rescan → `nvme list`／link／SMART → OK／掉盤／降速／降寬；ARB 每個 case 後自動跑 |
 | 右欄 | 兩台 SCREEN_DUMP 上下接合（輔上主下）、**Rail 時序整理**（各 rail Rise／Fall time、Δt 對 VIN，本次＋平均）、擷取結果、NVMe 認碟表 |
 
-| HTML 報告 | 結束自動產生 HTML 報告（檔名 `案子 容量 版本-TestIDn SV item_日期.html`；All in Test 同版面：摘要頁＋完整附錄；表頭、Test ID 結果、Rail 時序整理、每個 ARB case 的實圖＋ARB 波形＋各通道波形） |
+| HTML 報告 | 結束自動產生 HTML 報告（檔名同資料夾 `TestIDn_SV item_案子_容量_版本_日期.html`；All in Test 同版面：摘要頁＋完整附錄；表頭、Test ID 結果、Rail 時序整理、每個 ARB case 的實圖＋ARB 波形＋各通道波形） |
 
 ![Rail 時序整理表](screenshots/ui_rail_table.png)
 
@@ -1082,7 +1116,7 @@ py -3 -m scope_wave_saver.gui --demo     REM 示範（模擬示波器＋N6705＋
 ├── summary.csv          序號、觸發時間、方向、觸發方式、輔觸發、檔案數、資料夾、備註、ARB 欄、NVMe 欄
 ├── TestID_結果.csv      Test ID：Case｜條件｜Point｜觸發｜PC recognition｜Notes
 ├── rail_時序整理.csv    各 rail Rise／Fall／Δt 上電／Δt 下電 的平均、最小、最大、次數（ms）
-├── PJ2 960G A1-TestID3 Voltage ramp_20261210.html   HTML 報告（u2core.htmlreport 版面；結束自動產生）
+├── TestID10_Voltage margin_PJ2_960G_A1_20261210.html   HTML 報告（同資料夾名；u2core.htmlreport 版面；結束自動產生）
 ├── run_info.json        報告用：儀器型號、中控電腦、ARB、觸發
 ├── nvme_check.log       啟用自動認碟才有
 └── 0001_<時分秒>\        畫面_上下.png、兩台實圖、每通道 .trc／CSV（／NPZ）、info.json

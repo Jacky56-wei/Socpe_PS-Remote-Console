@@ -332,7 +332,7 @@ class WaveSaverUI(tk.Tk):
                        "（擷取後照這組還原，不做 Auto scale）。按 ▶ 開始時也會先自動讀回一次，人工在示波器上調好的不會被蓋掉。")
         self.btn_html = ttk.Button(bar, text="📄 匯出 HTML", width=13, command=self.export_html)
         self.btn_html.pack(side="left", padx=(0, 6))
-        self.Tip(self.btn_html, "重產 HTML 報告（檔名「案子 容量 版本-TestIDn SV item_日期.html」，含目前加入的測試環境照片）：先選要重產的整輪資料夾（預設最近一次擷取），\n"
+        self.Tip(self.btn_html, "重產 HTML 報告（檔名同資料夾「TestIDn_SV item_案子_容量_版本_日期.html」，含目前加入的測試環境照片）：先選要重產的整輪資料夾（預設最近一次擷取），\n"
                                 "可以選搬到別處的舊資料夾（例 PJ2_EVT_test_2026\\960GB\\TestID10_…）。")
         self._last_run = ""
         self.lb_v = tk.Label(bar, text="已同步" if self.demo else "未連線", font=(self.fam, 15, "bold"),
@@ -346,7 +346,7 @@ class WaveSaverUI(tk.Tk):
         Tip(self.btn_arb, "輔 arm → 主 arm → N6705 下載 ② 的 ARB → OUTP ON → *TRG → 等主觸發 → 讀 / 存；"
                           "Test ID 逐 case 一次 ARB、自訂 ARB 每次擷取跑一次。沒觸發 → 強制擷取存波形；每次擷取後自動 Auto scale")
         Tip(self.btn_go, "不動 N6705，兩台 arm 後等 DUT 上／下電觸發；次數在 ③")
-        Tip(self.btn_html, "每次擷取結束會自動在 run 資料夾產生 HTML 報告（例「PJ2 960G A1-TestID3 Voltage ramp_20261210.html」，單一檔、圖內嵌）；"
+        Tip(self.btn_html, "每次擷取結束會自動在 run 資料夾產生 HTML 報告（例「TestID3_Voltage ramp_PJ2_960G_A1_20261210.html」，單一檔、圖內嵌）；"
                            "這顆重產最近一次的報告並用瀏覽器打開")
         bar2 = ttk.Frame(self, padding=(10, 0, 10, 2))
         bar2.pack(fill="x")
