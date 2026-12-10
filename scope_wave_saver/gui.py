@@ -65,12 +65,14 @@ def HP_LONG_S():
     return _HP.PWRSW_LONG_S
 
 
-REBOOT_HOW = ("OS 關機 → PWR_SW 開機（保險）", "PS_ON 斷電重開")   # 存值沿用，文字不改   # 12-09：每個 case 怎麼重開測試主機
+# 0.115（12-10 使用者：「明天直接改回 pwrsw 控制好了，pson 就不控制」「直接先改 code」）：每個 case 一律「OS 關機 → PWR_SW 開機」，
+# PS_ON 繼電器完全不動（拿掉 ④ PS_ON 通道／接法、💡 PS_ON、「重開主機」選單；舊設定檔的 rl_ps_*／nvme_reboot_how 不讀）
+REBOOT_TXT = "OS 關機 → PWR_SW 開機"
 # 12-09 使用者：「採用 1 方式」→ 預設改「主機開機瞬間上電」；設定鍵改 nvme_dut_on_v2（舊鍵存的是之前的預設，不沿用）
 SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv_v2", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
              "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each", "nvme_dut_on_v2",
-             "rl_ps_ch", "rl_ps_wr", "rl_sw_ch", "rl_sw_wr", "rl_sw_auto", "nvme_reboot_how",
+             "rl_sw_ch", "rl_sw_wr", "rl_sw_auto",
              "nvme_auto", "nvme_settle", "nvme_timeout", "nvme_retries", "nvme_expect", "nvme_stop_drop", "nvme_remove",
              "shot_every", "live", "ref", "ps_volt", "ps_curr", "tid10_temps",
              "dut_model", "dut_cap", "dut_rev", "operator",
@@ -98,7 +100,7 @@ class WaveSaverUI(tk.Tk):
     TRIG_RUN_STATES = ("waiting", "arb")          # 觸發燈條流水的時機：已 arm 等觸發、N6705 ARB 跑中
     STATE_SHORT = {"nvme": "認碟中", "reboot": "重開主機", "arb": "ARB 跑中", "arming": "arm", "waiting": "等觸發", "reading": "存檔中",
                    "paused": "暫停"}                    # case 表「進度」欄用的短字
-    STATE_TXT = {"nvme": "等測試主機 rescan 認盤", "reboot": "PS_ON 重開測試主機（DUT VIN 0 V）", "arb": "N6705 ARB 啟動", "arming": "arm 中（輔 → 主）",
+    STATE_TXT = {"nvme": "等測試主機 rescan 認盤", "reboot": "重開測試主機（OS 關機 → PWR_SW 開機）", "arb": "N6705 ARB 啟動", "arming": "arm 中（輔 → 主）",
                  "waiting": "已 arm，等觸發", "reading": "讀取 / 存檔中", "paused": "⏸ 暫停"}
 
     def __init__(self, demo=True, layout="", settings=None):
@@ -1111,7 +1113,7 @@ class WaveSaverUI(tk.Tk):
         if tpl == T.PWRDIS:                            # 12-09：接線／觸發提醒
             lb = ttk.Label(par, foreground="#9a6700", justify="left", text=(
                 "PWRDIS：N6705 上面選的輸出通道只接 M.2 PWRDIS（L = 0 V、H = PWRDIS High），DUT 吃主機板 M.2 槽電（N6705 不供 DUT）。\n"
-                "每個 case：主機在 Start 準位開好機 → arm → 跑 pattern（擷取第一個觸發）→ 跑完 PS_ON 重開主機（PWRDIS L）認碟 = 結果。\n"
+                "每個 case：主機在 Start 準位開好機 → arm → 跑 pattern（擷取第一個觸發）→ 跑完重開主機（OS 關機 → PWR_SW 開機，PWRDIS L）認碟 = 結果。\n"
                 "觸發：VIN 是主機板 3.3 V 不會動 → ③ 主觸發改 RSTn 或 VBUS（PWRDIS H 時掉下來）；I/O Run／Verify 本工具不跑（略過）。"))
             lb.grid(row=(len(T.FIELDS.get(tpl, [])) + 3) // 4 * 2, column=0, columnspan=4, sticky="w", pady=(2, 4))
 
@@ -1981,7 +1983,7 @@ class WaveSaverUI(tk.Tk):
                      "配對結果存在 All in Test 共用設定，兩邊程式共用")
         b3 = ttk.Button(r, text="⏻ 重開主機…", style="U.Small.TButton", command=self._host_reboot_now)
         b3.pack(side="left", padx=(6, 0))
-        self.Tip(b3, "用 PS_ON# USB 繼電器把測試主機斷電再開機（繼電器設定跟 All in Test 共用：通道／接法同 SPOR）；"
+        self.Tip(b3, "OS 關機 → PWR_SW 短按開機（主機沒連著 → PWR_SW 長按強制關機）；PS_ON 不動。"
                      "DUT 的 VIN 不動。主機回來後會自動 rescan")
         r1 = ttk.Frame(nl)
         r1.pack(fill="x", pady=(6, 0))
@@ -2020,54 +2022,42 @@ class WaveSaverUI(tk.Tk):
         cre.pack(side="left")
         self.Tip(cre, "2026-12-04 使用者：「每次完一個 test case，就重開機上下一個 arb，不然會有 VBUS 存在 1 V 問題」。"
                       "Host 開著時 PERST#／CLKREQ#／PEWAKE# 經 DUT 端 pull-up 反灌 VBUS 約 1 V，DUT 沒真的斷電。"
-                      "勾選：每個 case 結束（最後一個除外）→ PS_ON 放開、主機斷電期間 DUT VIN 放電到 0 V → 主機開機連回 → 下一個 ARB")
+                      "勾選：每個 case 結束（最後一個除外）→ OS 關機、主機關著時 DUT VIN 放電到 0 V → PWR_SW 開機連回 → 下一個 ARB")
         ttk.Label(re_, text="　DUT 上電").pack(side="left", padx=(10, 0))
         cdo = ttk.Combobox(re_, textvariable=self._sv("nvme_dut_on_v2", DUT_ON[1]), values=DUT_ON, state="readonly", width=16)
         cdo.pack(side="left", padx=4)
-        self.Tip(cdo, "M.2 槽不支援熱插拔：每個 case 都是 PS_ON 放開（主機斷電）→ DUT 放電到 0 V → …\n"
+        self.Tip(cdo, "M.2 槽不支援熱插拔：每個 case 都是 OS 關機（主機關著）→ DUT 放電到 0 V → …\n"
                       "・主機關著時上電（原本的做法）：主機還關著就 ARB 上這個 case 的電壓、擷取存檔 → DUT 先回 0 V →"
-                      " PWR_SW／PS_ON 按下開機那一刻 DUT 才回到這個 case 的電壓 → 認碟（12-10 起：主機 S5 時不放有電的 DUT）\n"
-                      "・主機開機瞬間上電（12-09 起預設）：主機關著時 DUT 只放電、示波器 arm 好；PS_ON 一拉低馬上 ARB 上電＋擷取。"
+                      " PWR_SW 按下開機那一刻 DUT 才回到這個 case 的電壓 → 認碟（12-10 起：主機 S5 時不放有電的 DUT）\n"
+                      "・主機開機瞬間上電：主機關著時 DUT 只放電、示波器 arm 好；PWR_SW 一按開機馬上 ARB 上電＋擷取。"
                       "主機斷電時不會遇到有電的 DUT（避免 DUT 經 PERST#／CLKREQ#／SMBus pull-up 倒灌已斷電的主機）；"
                       "主機到 BIOS PCIe link training 還要好幾秒，DUT 趕得上被認到。波形裡會有主機開機的動作")
-        # 12-09 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」「黑 PS_ON、白 PWR_SW」→ 預設 PS_ON CH1 NC、PWR_SW CH2 NO；可改＋點一下測試
+        # 12-09 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」「黑 PS_ON、白 PWR_SW」→ 預設 PWR_SW CH2 NO；可改＋點一下測試
+        # 0.115（12-10 使用者：「pson 就不控制」）：只留 PWR_SW；PS_ON 那顆程式完全不動（建議 PS_ON# 接回直通）
         rw = ttk.Frame(nl)
         rw.pack(fill="x", pady=(4, 0))
         self.relay_row = rw
         chs = ("1", "2", "3", "4")
-        # 12-09 使用者：「有文字太長造成錯位」→ 文字縮短、勾選移到下一列（④ 左欄不再撐寬，碟機資訊不被擠小）
-        ttk.Label(rw, text="繼電器 PS_ON").pack(side="left")
-        ttk.Combobox(rw, textvariable=self._sv("rl_ps_ch", "1"), values=chs, state="readonly", width=3).pack(side="left", padx=2)
-        ttk.Combobox(rw, textvariable=self._sv("rl_ps_wr", "NC"), values=("NC", "NO"), state="readonly", width=4).pack(side="left")
-        ttk.Label(rw, text="　PWR_SW").pack(side="left")
+        ttk.Label(rw, text="繼電器 PWR_SW").pack(side="left")
         ttk.Combobox(rw, textvariable=self._sv("rl_sw_ch", "2"), values=("無",) + chs, state="readonly", width=4).pack(side="left", padx=2)
         ttk.Combobox(rw, textvariable=self._sv("rl_sw_wr", "NO"), values=("NO", "NC"), state="readonly", width=4).pack(side="left")
-        bps = ttk.Button(rw, text="💡 PS_ON", style="U.Small.TButton", command=lambda: self._relay_blink("ps"))
-        bps.pack(side="left", padx=(8, 0))
         bsw = ttk.Button(rw, text="💡 PWR_SW", style="U.Small.TButton", command=lambda: self._relay_blink("sw"))
-        bsw.pack(side="left", padx=(4, 0))
-        for w_ in (bps, bsw):
-            self.Tip(w_, "點一下：找哪顆繼電器接哪裡：選好的 CH 切換 5 s 再回到正常狀態（PS_ON 開機、PWR_SW 沒按），"
-                         "看繼電器板的燈／聽喀一聲、看主機反應。\n"
-                         "・點到 PS_ON 那顆：PSU 斷電 5 s 再通電（主機關著不會因此開機，開機要按 PWR_SW）\n"
-                         "・點到 PWR_SW 那顆：按住電源鍵 5 s（主機開著 → 5 秒多後關機；關著 → 開機）\n"
-                         "PS_ON／PWR_SW 至少隔 5 s 才動另一路（剛動過會自動等）；擷取中不能點（暫停等主機時會叫出暫停視窗）")
+        bsw.pack(side="left", padx=(8, 0))
+        self.Tip(bsw, "點一下：確認 PWR_SW 接哪顆繼電器：選好的 CH 按住 5 s 再放開，看繼電器板的燈／聽喀一聲、看主機反應"
+                      "（主機開著 → 5 秒多後關機；關著 → 開機）。擷取中不能點（主機沒連回時會叫出「測試主機沒連回」視窗）")
+        csw = ttk.Checkbutton(rw, text="卡住 → 自動救", variable=self._bv("rl_sw_auto", True))
+        csw.pack(side="left", padx=(10, 0))
+        self.Tip(csw, f"開主機 180 s 沒連回（主機卡在 BIOS）→ DUT 先斷電、PWR_SW 長按 {HP_LONG_S():g} s 強制關機、"
+                      "等 5 s、短按開機、等連回（最多 180 s），最多 2 次；救回自動繼續，救不回才跳提示等人。PWR_SW CH = 無 → 不自動救")
         rw2 = ttk.Frame(nl)
         rw2.pack(fill="x", pady=(2, 0))
         self.reboot_how_row = rw2
-        ttk.Label(rw2, text="重開主機").pack(side="left")
-        cbh = ttk.Combobox(rw2, textvariable=self._sv("nvme_reboot_how", REBOOT_HOW[0]), values=REBOOT_HOW,
-                           state="readonly", width=26)
-        cbh.pack(side="left", padx=4)
-        csw = ttk.Checkbutton(rw2, text="卡住 → PWR_SW 自動救", variable=self._bv("rl_sw_auto", True))
-        csw.pack(side="left", padx=(10, 0))
-        self.Tip(cbh, "12-09 主機偶爾卡 Q-code 00（PS_ON 硬切 PSU，主機板電源狀態對不上）→\n"
-                      "・OS 關機 → PWR_SW 開機（保險，預設）：先叫 OS 正常關機、等關好，DUT 放電／ARB 後 PWR_SW 短按開機，"
-                      "跟人手按電源鍵一樣；PS_ON 繼電器不動。OS 關不掉 → PWR_SW 長按強制關機\n"
-                      "・PS_ON 斷電重開（原本）：PS_ON 放開 5 s 再拉低\n"
-                      "PWR_SW CH =「無」或跟 PS_ON 同一 CH → 自動改用 PS_ON")
-        self.Tip(csw, f"開主機 180 s 沒連回（主機卡在 BIOS，PS_ON 救不回來）→ DUT 先斷電、PWR_SW 長按 {HP_LONG_S():g} s 強制關機、"
-                      "等 5 s、短按開機、等連回（最多 180 s），最多 2 次；救回自動繼續，救不回才跳提示等人。PWR_SW CH = 無 → 不自動救")
+        lbh = ttk.Label(rw2, text=f"重開主機：{REBOOT_TXT}（PS_ON 不控制）")
+        lbh.pack(side="left")
+        self.Tip(lbh, "每個 case：先叫 OS 正常關機、等關好，DUT 放電／ARB 後 PWR_SW 短按開機，跟人手按電源鍵一樣；"
+                      "OS 關不掉 → PWR_SW 長按強制關機。\n"
+                      "0.115 起 PS_ON 繼電器完全不動（12-10：繼電器板會自己亂切，PS_ON 串在 PSU 線上會讓主機整台斷電）；"
+                      "PWR_SW CH =「無」→ 不能自動重開主機")
         r2 = ttk.Frame(nl)
         r2.pack(fill="x", pady=(4, 0))
         ttk.Label(r2, text="預期 link").pack(side="left")
@@ -2740,23 +2730,18 @@ class WaveSaverUI(tk.Tk):
         except tk.TclError:
             pass
 
-    # ---- 測試主機重開（PS_ON# USB 繼電器；2026-12-04 使用者：「你可以透過 PS_ON relay 去讓主機重開」）
+    # ---- 測試主機重開（0.115 起只用 PWR_SW：OS 關機 → PWR_SW 開機；PS_ON 不控制，只留給 All in Test SPOR Host Power Cycling）
     def _reboot_sw_ch(self):
-        """④「每個 case 重開」選 PWR_SW 且通道有效（不是無、跟 PS_ON 不同）→ PWR_SW 通道 int；否則 None（用 PS_ON）"""
+        """④ PWR_SW 通道有效 → int；「無」→ None（不能自動重開主機）"""
         from . import hostpower as HP
-        if self.v["nvme_reboot_how"].get() != REBOOT_HOW[0]:
-            return None
-        ch = HP.ch_override(self.v["rl_sw_ch"].get())
-        if ch is None or ch == HP.ch_override(self.v["rl_ps_ch"].get()):
-            return None
-        return ch
+        return HP.ch_override(self.v["rl_sw_ch"].get())
 
     def _host_reboot_fn(self):
         """→ fn(log, stop_evt) → (成功, 說明)；沒有測試主機連線 → None"""
         sw = self._reboot_sw_ch()
         if self.demo:
             def sim(log, stop_evt, during_off=None, retry_off=None, **_kw):
-                log("⏻（示範）OS 關機 → PWR_SW 短按開機" if sw is not None else "⏻（示範）PS_ON 重開測試主機")
+                log("⏻（示範）OS 關機 → PWR_SW 短按開機")
                 if during_off is not None:
                     m = during_off()
                     if m:
@@ -2770,30 +2755,19 @@ class WaveSaverUI(tk.Tk):
             return None
         from . import hostpower as HP
         note = (lambda: getattr(L, "autolink_note", "") or getattr(L, "err", ""))
-        if sw is not None:                              # 12-09 保險做法：OS 關機 → PWR_SW 短按開機
-            sw_wr = self.v["rl_sw_wr"].get()
-            ps = self._ps_cfg()                         # 0.113：每次短按開機前確認 PS_ON 在開機狀態
-            return lambda log, stop_evt, during_off=None, retry_off=None, **kw: HP.pwrsw_reboot(
-                L.S, L.linux_state, sw, sw_wr, link=L, log=log, stop_evt=stop_evt, during_off=during_off,
-                retry_off=retry_off, note=note, ps=ps, **kw)
-        if self.v["nvme_reboot_how"].get() == REBOOT_HOW[0]:
-            self.log("⚠ 重開方式選 PWR_SW，但 PWR_SW CH 沒設或跟 PS_ON 同一顆 → 改用 PS_ON 斷電重開")
-        ps_ch, ps_wr = self.v["rl_ps_ch"].get(), self.v["rl_ps_wr"].get()
-        return lambda log, stop_evt, during_off=None, retry_off=None, **kw: HP.reboot(
-            L.S, L.linux_state, log=log, stop_evt=stop_evt, during_off=during_off, retry_off=retry_off, **kw,
-            relay_ch=ps_ch, relay_wiring=ps_wr,
-            # 12-09 實機：先 OS 正常關機 → 主機板停在 S5，PS_ON# 強制拉起 PSU 也不會開機（開機 120 s 沒連回）
-            # → 不送 shutdown，改回硬斷電（hostpower.cycle 的 shutdown 參數保留不用）
-            note=lambda: getattr(L, "autolink_note", "") or getattr(L, "err", ""))
+        if sw is None:                                  # 0.115：PS_ON 不控制 → 沒有 PWR_SW 就不能自動重開（不再退回 PS_ON 斷電重開）
+            self.log("⚠ ④ PWR_SW 繼電器通道是「無」→ 不能自動重開測試主機（PS_ON 不控制，只留給 All in Test SPOR）")
+            return None
+        sw_wr = self.v["rl_sw_wr"].get()                # 12-09 保險做法：OS 關機 → PWR_SW 短按開機
+        return lambda log, stop_evt, during_off=None, retry_off=None, **kw: HP.pwrsw_reboot(
+            L.S, L.linux_state, sw, sw_wr, link=L, log=log, stop_evt=stop_evt, during_off=during_off,
+            retry_off=retry_off, note=note, **kw)
 
     def _pwrsw_fn(self):
         """12-09：PWR_SW 繼電器自動救主機 → fn(log, stop_evt, on_off=None) → (成功, 說明)；沒設／沒勾 → None"""
         from . import hostpower as HP
         ch = HP.ch_override(self.v["rl_sw_ch"].get())
         if ch is None or not self.v["rl_sw_auto"].get():
-            return None
-        if ch == HP.ch_override(self.v["rl_ps_ch"].get()):
-            self.log(f"⚠ PWR_SW 跟 PS_ON 都設 CH{ch} → 不自動救主機（請到 ④ 改通道）")
             return None
         if self.demo:
             def sim(log, stop_evt, on_off=None):
@@ -2808,37 +2782,30 @@ class WaveSaverUI(tk.Tk):
         if L is None:
             return None
         wr = self.v["rl_sw_wr"].get()
-        ps = self._ps_cfg()
         return lambda log, stop_evt, on_off=None: HP.pwrsw_recover(L.S, L.linux_state, ch, wr, log=log, stop_evt=stop_evt,
-                                                                    on_off=on_off, ps=ps)
-
-    def _ps_cfg(self):
-        """④ PS_ON 繼電器 (通道, 接法)；沒設、或跟 PWR_SW 同一路 → None（不檢查 PS_ON）"""
-        from . import hostpower as HP
-        ch = HP.ch_override(self.v["rl_ps_ch"].get())
-        if ch is None or ch == HP.ch_override(self.v["rl_sw_ch"].get()):
-            return None
-        return (str(ch), self.v["rl_ps_wr"].get() or "NC")
+                                                                    on_off=on_off)
 
     def _relay_health_fn(self):
-        """→ fn() → [說明]：讀回繼電器板，PS_ON 不在開機狀態／PWR_SW 一直按著等（暫停視窗、救不回的 log 用）"""
+        """→ fn() → [說明]：讀回繼電器板，PWR_SW 一直按著等（暫停視窗、救不回的 log 用）；0.115 起 PS_ON 不讀"""
         from . import hostpower as HP
         if self.demo or self.pclink is None:
             return None
         L = self.pclink
-        ps = self._ps_cfg()
         sw = HP.ch_override(self.v["rl_sw_ch"].get())
-        swc = (str(sw), self.v["rl_sw_wr"].get() or "NO") if sw is not None else None
-        return lambda: HP.relay_health(L.S, ps, swc)
+        if sw is None:
+            return None
+        swc = (str(sw), self.v["rl_sw_wr"].get() or "NO")
+        return lambda: HP.relay_health(L.S, None, swc)
 
-    def _relay_blink(self, which):
-        """💡 點一下（找哪顆繼電器接哪裡）：PS_ON／PWR_SW 都切換 BLINK_S（5 s；12-10 使用者「改到 5 秒」）再回到正常狀態"""
+    def _relay_blink(self, which="sw"):
+        """💡 PWR_SW 點一下（確認接哪顆繼電器）：按住 BLINK_S（5 s；12-10 使用者「改到 5 秒」）再放開。
+        0.115 起 PS_ON 不控制 → 只有 PWR_SW（which 保留給舊呼叫，"ps" 不做事）"""
         from tkinter import messagebox
         from . import hostpower as HP
         if self.cap is not None and self.cap.running:
             # 12-10 使用者：「按了沒跳出」→ 以前只寫在狀態列看不到；暫停等主機 → 叫出暫停視窗（裡面有 PWR_SW 長按／短按）
             # 0.114：點了也寫一行 log（「是 ui 當了?」→ log 看得出程式有收到）；自動救中一樣叫出視窗
-            nm = "PS_ON" if which == "ps" else "PWR_SW"
+            nm = "PWR_SW"
             w = getattr(self, "_hang_win", None)
             if w is not None:
                 try:
@@ -2851,39 +2818,30 @@ class WaveSaverUI(tk.Tk):
                     pass
             self.log(f"💡 擷取中點 {nm} → 不能點（會打斷開關機流程）")
             self.v_status.set("擷取中不能點繼電器")
-            messagebox.showinfo("擷取中", "擷取中不能點繼電器（會打斷 PS_ON／PWR_SW 開關機流程）。\n\n"
+            messagebox.showinfo("擷取中", "擷取中不能點繼電器（會打斷 PWR_SW 開關機流程）。\n\n"
                                 "・測試主機沒連回時擷取會暫停、跳出提示視窗，視窗裡可以按 PWR_SW 長按／短按\n"
                                 "・要找繼電器接哪裡 → 先按「■ 停止」再點", parent=self)
             return
-        key = "rl_ps_ch" if which == "ps" else "rl_sw_ch"
-        ch = HP.ch_override(self.v[key].get())
-        name = "PS_ON" if which == "ps" else "PWR_SW"
+        if which == "ps":                               # 0.115：PS_ON 不控制（只留給 All in Test SPOR Host Power Cycling）
+            self.v_status.set("PS_ON 不控制（只留給 All in Test SPOR）")
+            return
+        ch = HP.ch_override(self.v["rl_sw_ch"].get())
+        name = "PWR_SW"
         if ch is None:
             self.v_status.set(f"✗ {name} 通道沒設")
             return
-        # 12-10 使用者：「PS_ON 不能馬上 on-off-on，要有 interval，不然會停在 00」「至少是 3 秒以上」→ PS_ON 斷電 5 s
-        # 12-10 使用者：「💡 PS_ON、💡 PWR_SW 改到 5 秒」→ 兩個都 BLINK_S；測完回到正常狀態（0.113）
-        secs = max(HP.BLINK_S, HP.PSON_MIN_OFF_S)
+        # 12-10 使用者：「💡 PS_ON、💡 PWR_SW 改到 5 秒」→ BLINK_S；測完回到正常狀態（沒按，0.113）
+        secs = HP.BLINK_S
         normal = None
         try:
             from u2core import usbrelay as UR
-            normal = (UR.energize_for(True, self.v["rl_ps_wr"].get() or "NC") if which == "ps"      # PS_ON 正常 = 開機
-                      else UR.energize_for(False, self.v["rl_sw_wr"].get() or "NO"))                 # PWR_SW 正常 = 沒按
+            normal = UR.energize_for(False, self.v["rl_sw_wr"].get() or "NO")                 # PWR_SW 正常 = 沒按
         except Exception:  # noqa: BLE001
             normal = None
-        gap = f"（PS_ON／PWR_SW 至少隔 {HP.RELAY_GAP_S:g} s：剛動過另一路會自動等滿）"
-        if which == "ps":
-            txt = (f"PS_ON 設的是 CH{ch}：CH{ch} 切到斷電 {secs:g} s 再回到開機，看繼電器板哪顆燈亮、有沒有喀聲。\n\n"
-                   f"・CH{ch} 接 PS_ON → 測試主機 PSU 斷電 {secs:g} s 再通電（主機關著時不會因此開機，開機要按 PWR_SW）\n"
-                   f"・如果其實接 PWR_SW → 等於按住電源鍵 {secs:g} 秒（開著 → 5 秒多後關機；關著 → 開機）\n"
-                   f"{gap}\n\n要點嗎？")
-        else:
-            # 12-10 使用者實測：「pwr_sw 按了之後，要 5 秒以上主機才會 off」「按 ps_on 沒反應，再按 pwr_sw 就可以自動開機」
-            txt = (f"PWR_SW 設的是 CH{ch}：CH{ch} 按住 {secs:g} s 再放開，看繼電器板哪顆燈亮、有沒有喀聲。\n\n"
-                   f"・CH{ch} 接 PWR_SW → 等於按住電源鍵 {secs:g} 秒：測試主機開著 → 5 秒多後會關機；"
-                   "關著 → 會開機\n"
-                   f"・如果其實接 PS_ON → 測試主機斷電 {secs:g} s 再通電\n"
-                   f"{gap}\n\n要點嗎？")
+        # 12-10 使用者實測：「pwr_sw 按了之後，要 5 秒以上主機才會 off」「按 ps_on 沒反應，再按 pwr_sw 就可以自動開機」
+        txt = (f"PWR_SW 設的是 CH{ch}：CH{ch} 按住 {secs:g} s 再放開，看繼電器板哪顆燈亮、有沒有喀聲。\n\n"
+               f"・等於按住電源鍵 {secs:g} 秒：測試主機開著 → 5 秒多後會關機；關著 → 會開機\n"
+               "・PS_ON 那顆程式不會動（只留給 All in Test SPOR）\n\n要點嗎？")
         if not messagebox.askyesno("點一下繼電器", txt, parent=self):
             return
         if self.demo:
@@ -2950,7 +2908,7 @@ class WaveSaverUI(tk.Tk):
                      "  3. 繼電器有動作、主機還是沒反應 → 拔測試主機 AC（PSU 開關關 10 秒）再開機")
             how = "先確認繼電器（沒動作就拔插 USB），再不行拔 AC"
         else:
-            steps = ("主機可能卡在 BIOS（Q-code 31／00），PS_ON 繼電器救不回來：\n"
+            steps = ("主機可能卡在 BIOS（Q-code 31／00）：\n"
                      "  1. 長按測試主機電源鍵 5 秒關機（或按下面「PWR_SW 長按」）\n"
                      "  2. 再按一下電源鍵開機（或按「PWR_SW 短按」）\n"
                      "  3. 還是不行 → 拔 AC（PSU 開關關掉 10 秒）再開機")
@@ -3012,22 +2970,19 @@ class WaveSaverUI(tk.Tk):
         row = ttk.Frame(w)
         row.pack(pady=(0, 6))
         ch = HP.ch_override(self.v["rl_sw_ch"].get())
-        same = ch is not None and ch == HP.ch_override(self.v["rl_ps_ch"].get())
         self._hang_btns = [
             ttk.Button(row, text=f"⏻ PWR_SW 長按 {HP.PWRSW_LONG_S:g} s（強制關機）", command=lambda: self._hang_press("long")),
             ttk.Button(row, text="⏻ PWR_SW 短按（開機）", command=lambda: self._hang_press("short")),
         ]
         for b in self._hang_btns:
             b.pack(side="left", padx=4)
-            if ch is None or same:
+            if ch is None:
                 b.state(["disabled"])
         self._hang_stop_btn = ttk.Button(row, text="✋ 停止自動救", command=self._hang_stop_auto)
         self._hang_ok_btn = ttk.Button(row, text="知道了（繼續等）", command=w.withdraw)
         self._hang_ok_btn.pack(side="left", padx=(12, 4))
         if ch is None:
             self.v_hang_msg.set("④ 沒設 PWR_SW 繼電器通道 → 只能手動按測試主機電源鍵")
-        elif same:
-            self.v_hang_msg.set(f"④ PWR_SW 跟 PS_ON 都設 CH{ch} → 不能用按鈕，請到 ④ 改通道")
         tk.Label(w, textvariable=self.v_hang_msg, font=(self.fam, 10), fg="#57606a").pack(padx=24, pady=(0, 14))
         self._hang_win = w
         self._hang_auto = auto
@@ -3145,11 +3100,9 @@ class WaveSaverUI(tk.Tk):
             ui("✗ 沒有 All in Test 共用設定（繼電器裝置）", True)
             return
 
-        ps = self._ps_cfg()
-
         def job():
             try:
-                msg = "✓ " + HP.pwrsw_press(L.S, ch, wr, secs, ps=ps) + ("；主機連回後自動繼續" if kind == "short" else f"；至少等 {HP.PWRSW_MIN_OFF_S:g} s 再按短按開機（太快會自動等滿）")
+                msg = "✓ " + HP.pwrsw_press(L.S, ch, wr, secs) + ("；主機連回後自動繼續" if kind == "short" else f"；至少等 {HP.PWRSW_MIN_OFF_S:g} s 再按短按開機（太快會自動等滿）")
             except HP.RelayBusy as e:
                 msg = f"⏳ {e}"
             except Exception as e:  # noqa: BLE001
@@ -3177,10 +3130,9 @@ class WaveSaverUI(tk.Tk):
             return
         fn = self._host_reboot_fn()
         if fn is None:
-            self.v_status.set("✗ 測試主機自動連線沒有啟動，不能重開")
+            self.v_status.set("✗ 不能重開：④ PWR_SW 繼電器通道沒設，或測試主機自動連線沒有啟動")
             return
-        how = ("OS 關機 → PWR_SW 短按開機（主機沒連著 → PWR_SW 長按強制關機）" if self._reboot_sw_ch() is not None
-               else "PS_ON# USB 繼電器把測試主機斷電再開機")
+        how = "OS 關機 → PWR_SW 短按開機（主機沒連著 → PWR_SW 長按強制關機）"
         if not messagebox.askyesno("重開測試主機", f"{how}？\n"
                                    "（DUT 的 VIN 不動；主機上沒存的資料會不見）", parent=self):
             return

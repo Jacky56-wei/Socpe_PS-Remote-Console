@@ -156,7 +156,6 @@ class HangPopupGuiTest(unittest.TestCase):
 
     def test_popup_has_pwrsw_buttons_and_ac_text(self):
         a = self.app
-        a.v["rl_ps_ch"].set("1")
         a.v["rl_sw_ch"].set("2")
         a._hang_popup({"seq": 39, "why": "第 39 次開主機 180 s 沒連回", "pwrsw_tries": 2, "wait_s": 300.0})
         self.assertIn("拔 AC", a.v_status.get())                  # 狀態列也寫（示範模式連線訊息之後可能蓋掉，先看）

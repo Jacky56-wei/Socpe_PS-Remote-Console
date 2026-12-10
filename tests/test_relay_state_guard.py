@@ -290,9 +290,9 @@ class GuiTest(unittest.TestCase):
             self.time.sleep(0.02)
 
     def test_blink_5s_texts(self):
+        """💡 PWR_SW 5 s；0.115（12-10「pson 就不控制」）起沒有 💡 PS_ON：_relay_blink("ps") 不跳確認、不動繼電器"""
         from tkinter import messagebox
         a = self.app
-        a.v["rl_ps_ch"].set("1")
         a.v["rl_sw_ch"].set("2")
         seen, logs = [], []
         orig_ask, orig_log = messagebox.askyesno, a.log
@@ -303,13 +303,13 @@ class GuiTest(unittest.TestCase):
             a._relay_blink("ps")
         finally:
             messagebox.askyesno, a.log = orig_ask, orig_log
+        self.assertEqual(len(seen), 1)                                  # 只有 PWR_SW 跳確認
         self.assertIn("按住 5 s 再放開", seen[0])                      # 使用者：「💡 PWR_SW 改到 5 秒」
         self.assertIn("5 秒多後會關機", seen[0])                       # 使用者實測：要 5 秒以上才會 off
         self.assertIn("關著 → 會開機", seen[0])
-        self.assertIn("至少隔 5 s", seen[0])
-        self.assertIn("切到斷電 5 s 再回到開機", seen[1])
-        self.assertIn("開機要按 PWR_SW", seen[1])
-        self.assertTrue(any("PWR_SW CH2 反轉 5 s 再回到正常狀態" in m for m in logs), logs)
+        self.assertIn("PS_ON 那顆程式不會動", seen[0])
+        self.assertIn("PS_ON 不控制", a.v_status.get())
+        self.assertEqual([m for m in logs if "💡" in m], ["💡（示範）PWR_SW CH2 反轉 5 s 再回到正常狀態"])
 
     def test_reboot_now_no_double(self):
         a = self.app

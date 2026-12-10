@@ -155,8 +155,8 @@ class RebootEachCaseTest(unittest.TestCase):
         self.assertEqual(len(rows), 3, logs[-6:])
         self.assertEqual(calls.count("reboot"), 2)                   # 3 個 case → 中間重開 2 次（最後一個不重開）
         self.assertTrue(all("CH3 放電到" in c and "停在 0 V" in c for c in calls if c != "reboot"), calls)
-        self.assertTrue(any("PS_ON 重開測試主機" in x for x in logs))
+        self.assertTrue(any("個 case 完 → 重開測試主機" in x for x in logs))   # 0.115：不寫 PS_ON
 
     def test_off_by_default_none(self):
         cap, rows, logs = _run("ok,ok,ok", gate_s=30, cases=(0, 1))
-        self.assertFalse(any("PS_ON 重開測試主機，主機斷電期間" in x for x in logs))
+        self.assertFalse(any("重開測試主機，主機關機期間" in x for x in logs))

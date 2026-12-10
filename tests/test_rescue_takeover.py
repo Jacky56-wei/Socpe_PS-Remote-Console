@@ -151,7 +151,6 @@ class RescuePopupGuiTest(unittest.TestCase):
         self.logs = []
         self.app.log = self.logs.append
         self._spin(1.0)
-        self.app.v["rl_ps_ch"].set("1")
         self.app.v["rl_sw_ch"].set("2")
 
     def tearDown(self):
@@ -252,9 +251,9 @@ class RescuePopupGuiTest(unittest.TestCase):
         orig = messagebox.showinfo
         messagebox.showinfo = lambda *x, **k: shown.append(x)
         try:
-            a._relay_blink("ps")                                             # 擷取中、主機沒卡 → 說明視窗＋log
+            a._relay_blink("sw")                                             # 擷取中、主機沒卡 → 說明視窗＋log
             self.assertEqual(len(shown), 1)
-            self.assertTrue(any(x.startswith("💡 擷取中點 PS_ON → 不能點") for x in self.logs))
+            self.assertTrue(any(x.startswith("💡 擷取中點 PWR_SW → 不能點") for x in self.logs))
             a._hang_popup({"seq": 4, "why": "x", "auto": 1, "auto_n": 2, "wait_s": 300.0})
             a._hang_win.withdraw()
             self._spin(0.2)
