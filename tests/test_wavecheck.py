@@ -117,7 +117,8 @@ class CaptureHooksTest(unittest.TestCase):
         cap = self._cap()
         r = cap._buspg_fall(2, self._waves(), True)
         self.assertAlmostEqual(r["fall_ms"], 252, delta=0.2)
-        self.assertTrue(any("BUSPG：RSTn ↑ 後 +252 ms 拉低" in x for x in cap.logs), cap.logs)
+        self.assertAlmostEqual(r["high_ms"], 240, delta=0.3)                        # 12-10：H 維持多久（+12 → +252 ms）
+        self.assertTrue(any("+252 ms 拉低（相對 RSTn ↑；UVLO PG），H 維持 240 ms" in x for x in cap.logs), cap.logs)
         self.assertIsNone(self._cap("SV11")._buspg_fall(2, self._waves(), True))   # 其他 Test ID 不記
         self.assertIsNone(cap._buspg_fall(2, self._waves(), False))                 # 輔沒觸發不記
 
@@ -144,13 +145,13 @@ class ReportTest(unittest.TestCase):
                   ["3", "02", "100 % = 3.3 V", "OK", "PASS", ""]]
         s_rows = [["1", "掉盤", "", "觸發"], ["2", "掉盤", "", "觸發"], ["3", "OK", "", "觸發"]]
         edge = [{"role": "輔", "name": "VBUS", "side": "右", "from": 2.9, "to": 1.2}]
-        caps = [{"seq": 1, "pmeas": [{"訊號": "VIN", "參數": "MEAN", "示波器值": 2.968}], "buspg": {"high": True, "fall_ms": 251.0},
-                 "edge": edge},
-                {"seq": 2, "pmeas": [{"訊號": "VIN", "參數": "MEAN", "示波器值": 2.970}], "buspg": {"high": True, "fall_ms": 255.0},
-                 "edge": edge},
+        caps = [{"seq": 1, "pmeas": [{"訊號": "VIN", "參數": "MEAN", "示波器值": 2.968}],
+                 "buspg": {"high": True, "rise_ms": -6.0, "fall_ms": 251.0, "high_ms": 257.0}, "edge": edge},
+                {"seq": 2, "pmeas": [{"訊號": "VIN", "參數": "MEAN", "示波器值": 2.970}],
+                 "buspg": {"high": True, "rise_ms": -5.0, "fall_ms": 255.0}, "edge": edge},      # 舊 info.json 沒 high_ms → 用 fall − rise
                 {"seq": 3, "pmeas": [{"訊號": "VIN", "參數": "MEAN", "示波器值": 3.301}], "buspg": {"high": True, "fall_ms": None}}]
         sc = RP.case_summary(t_head, t_rows, s_rows, col, caps, {"test_id": 10})
-        self.assertIn("BUSPG ↓ +251–255 ms", sc["rows"][0][5])
+        self.assertIn("BUSPG ↓ +251–255 ms（H 257–260 ms）", sc["rows"][0][5])     # 12-10：H 維持多久也寫
         self.assertNotIn("BUSPG", sc["rows"][1][5])                      # 100 % 沒拉低 → 不寫
         att = [(h, t) for _k, h, t in sc["attention"]]
         hit = [x for x in att if x[0] == "! 輔 VBUS 右緣沒抓完整"]

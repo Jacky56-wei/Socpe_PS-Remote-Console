@@ -45,7 +45,9 @@ def _defaults(tpl, **kw):
 @unittest.skipUnless(HAVE_U2, "需要 Autotest_tool u2core（U2_TOOL_DIR）")
 class TestIdTemplateTest(unittest.TestCase):
     def test_case_counts(self):
-        want = {"SV3": 2 * len(SV.RAMP_T1_MS), "SV5": 2, "SV10": len(SV.MARGIN), "SV11": 6, "SV12": len(SV.ID12_PATTERNS)}
+        # 0.116：Test ID 5 多 Case 3 半掉電；Test ID 12 規範 4 個＋5–10（T.ID12_EXTRA）
+        want = {"SV3": 2 * len(SV.RAMP_T1_MS), "SV5": 3, "SV10": len(SV.MARGIN), "SV11": 6,
+                "SV12": len(SV.ID12_PATTERNS) + len(T.ID12_EXTRA)}
         for tpl, n in want.items():
             self.assertEqual(T.n_sweep(tpl, _defaults(tpl)), n, tpl)
 
@@ -103,7 +105,45 @@ class TestIdTemplateTest(unittest.TestCase):
         c = T.build("SV12", p)
         self.assertAlmostEqual(min(s[0] for s in c.steps), 6.0)
         with self.assertRaises(ValueError):
-            T.n_sweep("SV12", _defaults("SV12", pat="5"))
+            T.n_sweep("SV12", _defaults("SV12", pat="11"))                # 0.116：1–10 有，11 沒有
+
+    def test_sv12_extra_cases(self):
+        """0.116（12-10「Brown out 預計 10 個 test case」照建議）：case 5–10 的 dip 電壓／停留，3.3 V 板照寫、12 V 板照比例"""
+        p = _defaults("SV12", vin="3.3", pat="5/6/7/8/9/10")
+        want = [(5, 3.0, 0.1), (6, 2.8, 0.1), (7, 2.5, 0.003), (8, 2.5, 0.1), (9, 2.5, 0.3), (10, 0.5, 0.01)]
+        self.assertEqual(T.n_sweep("SV12", p), 6)
+        for i, (no, lo, hold) in enumerate(want):
+            c = T.build("SV12", p, idx=i)
+            self.assertTrue(c.steps[0][3].startswith(f"id12|{no}|"), c.steps[0][3])
+            self.assertAlmostEqual(min(s[0] for s in c.steps), lo)
+            h = [s for s in c.steps if str(s[3]).startswith("hold")]
+            self.assertEqual(len(h), 1)
+            self.assertAlmostEqual(h[0][1], hold)
+            self.assertAlmostEqual(c.steps[-1][0], 3.3)                   # 回到標稱
+            self.assertEqual(AM.validate(c)[0], [])
+        c12 = T.build("SV12", _defaults("SV12", pat="7"))                # 12 V 板：2.5／3.3 × 12
+        self.assertAlmostEqual(min(s[0] for s in c12.steps), round(2.5 * 12 / 3.3, 4))
+        self.assertEqual(T.FIELDS["SV12"][1][2], "1/2/3/4/5/6/7/8/9/10")   # 預設跑 10 個
+
+    def test_sv5_half_power_down(self):
+        """0.116（12-10「Reset（來自 MP5519）也用半掉電方式去試 release 和 reset 觸發電壓」）：Case 3 = 3.3 → 2.6 V 每階 20 mV、
+        底部停 1 s、再往上回 3.3 V，每階 20 ms；第一點註記 half|"""
+        p = _defaults("SV5", vin="3.3", v1="2.3", rv1="3.3", step="0.1")
+        c = T.build("SV5", p, idx=2)
+        st = c.steps
+        self.assertTrue(st[0][3].startswith("half|"))
+        lv = [s[0] for s in st]
+        self.assertAlmostEqual(min(lv), 2.6)
+        self.assertEqual(sum(1 for s in st if s[3] == "down"), 35)
+        self.assertEqual(sum(1 for s in st if s[3] == "up"), 35)
+        self.assertAlmostEqual(next(s[1] for s in st if str(s[3]).startswith("hold")), 1.0)
+        self.assertTrue(all(abs(s[1] - 0.02) < 1e-12 for s in st if s[3] in ("down", "up")))
+        self.assertAlmostEqual(lv[-1], 3.3)
+        self.assertEqual(AM.validate(c)[0], [])
+        # 12 V 板（U.2 預設底部 2.6 V）→ 步階自動放大，點數 ≤ 511
+        c12 = T.build("SV5", _defaults("SV5"), idx=2)
+        self.assertLessEqual(len(c12.steps), T.HALF_PTS_MAX)
+        self.assertEqual(AM.validate(c12)[0], [])
 
     def test_m2_vin(self):
         c = T.build("SV10", _defaults("SV10", vin="3.3"), idx=0)

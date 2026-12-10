@@ -13,6 +13,7 @@
 要靠各 Test ID 的時基設計（capture.SLAVE_TB_STD、ramp_timebase、tid11_timebase）。
 
 另：pg_fall() 找 PG 類訊號（BUSPG）先拉高再拉低的時間（Test ID 10 PJ2 90 % 已知 UVLO PG 拉低）。
+0.116：brownout() 看 Test ID 12 一次 VIN dip 的 VBUS／BUSPG；trips() 找 Test ID 5 半掉電時 BUSPG／RSTn 拉 low／拉 high 那一刻的 VIN。
 """
 from __future__ import annotations
 
@@ -96,7 +97,7 @@ def hint(es):
 
 def pg_fall(t, y, high_v=PG_HIGH_V):
     """PG 類訊號（BUSPG）→ {"high": 有沒有拉高過, "rise_ms": 第一次拉高（相對觸發）, "fall_ms": 拉高後第一次拉低（維持 ≥ 1 % 畫面）,
-    "max_v": 最高}；t 相對觸發（秒）。資料不夠 → None"""
+    "high_ms": H 維持多久（fall − rise，有拉低才有）, "max_v": 最高}；t 相對觸發（秒）。資料不夠 → None"""
     t = np.asarray(t, float)
     y = np.asarray(y, float)
     if t.size < 10 or t.size != y.size:
@@ -118,5 +119,321 @@ def pg_fall(t, y, high_v=PG_HIGH_V):
     for s0, e0 in zip(starts, ends):
         if e0 - s0 + 1 >= need or e0 == low.size - 1 and e0 - s0 + 1 >= 3:
             out["fall_ms"] = round(float(t[i0 + s0]) * 1e3, 3)
+            # 12-10 使用者：「Test ID 10 margin 有幾個 PLP UVLO 會讓 BUSPG H to L，這段時間要記錄長度」→ H 維持多久（拉高 → 被拉低）
+            out["high_ms"] = round(out["fall_ms"] - out["rise_ms"], 3)
             break
+    return out
+
+
+# ---------------------------------------------------------------- 0.116 Test ID 12 Brownout／Test ID 5 半掉電
+# 12-10 使用者：「brown out 要記錄 vbus 掉電後回來上升斜率和彈到最低的電壓、反彈回來數值，同時也要記錄 buspg 行為」
+# 「假如有開 PLP rebuck mode，可直接恢復供電就不會重開 PLP」
+# 「Reset（來自 MP5519）量測，也用半掉電方式去試 release 和 reset 觸發電壓。並記錄拉 high 觸發電壓，和拉 low 觸發電壓」
+BO_MIN_DIP_V = 0.1      # VIN 掉不到 0.1 V → 畫面內沒有 dip
+BO_SMOOTH_S = 50e-6     # 先 50 µs 移動平均去雜訊
+BO_BOUNCE_V = 0.02      # VBUS 從最低點回升超過 20 mV（且 ≥ 5 % 掉幅）才算「反彈」
+BO_REBOUND_S = 5e-3     # 反彈值 = 最低點之後 5 ms 內的最高（VIN 先回來就到 VIN 回來為止）
+BO_RUN_S = 20e-6        # BUSPG 轉態要維持 ≥ 20 µs（也至少 3 點）才算
+TRIP_PRE_S = 0.5e-3     # 拉 low／拉 high 那一刻的 VIN = 轉態起 0.5 ms 的中位數（= 讓它翻過去的那一階）
+
+
+def _smooth(t, y, win_s=BO_SMOOTH_S):
+    y = np.asarray(y, float)
+    n = y.size
+    if n < 5:
+        return y
+    dt = (float(t[-1]) - float(t[0])) / (n - 1)
+    k = int(round(win_s / dt)) if dt > 0 else 1
+    k = min(max(1, k), max(1, n // 20))
+    if k <= 1:
+        return y
+    yp = np.pad(y, (k // 2, k - 1 - k // 2), mode="edge")
+    # 0.116：累加和 O(N)（= np.convolve(yp, ones(k)/k, "valid")；MP5519 實測點每個 Test ID 都算，實機 1–10 M 點 × 視窗上千點
+    # 用 convolve 是 O(N×k)，會拖慢每次擷取；同 sequencing.movavg_valid）
+    c = np.cumsum(np.concatenate([[0.0], yp]))
+    return (c[k:] - c[:-k]) / k
+
+
+def _run_n(t, run_s=BO_RUN_S):
+    n = len(t)
+    dt = (float(t[-1]) - float(t[0])) / (n - 1) if n > 1 else 0.0
+    return max(3, int(round(run_s / dt)) if dt > 0 else 3)
+
+
+def _first_run(mask, start, need):
+    """mask 從 start 起第一段連續 True 且長度 ≥ need 的起點；沒有 → None"""
+    m = np.asarray(mask[start:], bool)
+    if not m.any():
+        return None
+    idx = np.flatnonzero(m)
+    starts = idx[np.r_[True, np.diff(idx) > 1]]
+    ends = idx[np.r_[np.diff(idx) > 1, True]]
+    for s0, e0 in zip(starts, ends):
+        if e0 - s0 + 1 >= need or e0 == m.size - 1:
+            return start + int(s0)
+    return None
+
+
+def _r(x, nd=3):
+    return None if x is None else round(float(x), nd)
+
+
+def brownout(t, vin, vbus=None, pg=None, high_v=PG_HIGH_V):
+    """一次 VIN dip（第一個；cycle 會數幾個）→ dict。t 相對觸發（秒）。
+    VIN：base（dip 前）、low（dip 中位數）、min、t_dip_ms（dip 開始，相對觸發）、dip_ms（掉到 50 % 以下多久）、
+         up_ms（開始回升，相對 dip 開始）、vin_back_ms（回到 90 %，相對 dip 開始）、dips（畫面內幾次掉到 50 % 以下）
+    VBUS：base、min（dip 後第一個最低點 = 掉到最低）、t_min_ms（相對 dip 開始）、rebound（VIN 還沒回來前，最低點後 5 ms 內
+          最高 = 反彈回來的值；沒反彈 → None）、low_all（dip 後全程最低，例：PLP 放完 VBUS 垮掉）、end（畫面最後）、
+          rise_vpms（VIN 回來後最後一次回升 10–90 % 斜率 V/ms）、rise_t1090_ms、rise_from（從多少開始回升）、
+          rise_lag_ms（VIN 開始回升 → VBUS 開始回升；直接回復很短，PLP 放完才接回會很長）
+    BUSPG：was_high、fell、fall_ms（相對 dip 開始）、rise_ms（相對 VIN 開始回升）、low_ms、back（畫面內有回 H）
+    資料不夠 → None；畫面內沒有 dip → {"dip": False, …}"""
+    t = np.asarray(t, float)
+    vin = np.asarray(vin, float)
+    if t.size < 20 or vin.size != t.size:
+        return None
+    v = _smooth(t, vin)
+    n = v.size
+    base = float(np.median(v[:max(3, n // 20)]))
+    vmin = float(np.min(v))
+    drop = base - vmin
+    out = {"vin_base": _r(base), "vin_min": _r(vmin)}
+    if drop < BO_MIN_DIP_V:
+        out["dip"] = False
+        return out
+    out["dip"] = True
+    lv10, lv50 = base - 0.1 * drop, base - 0.5 * drop
+    below10 = v < lv10
+    i_ds = int(np.argmax(below10))
+    back = np.flatnonzero(~below10[i_ds:])
+    i_de = i_ds + int(back[0]) if back.size else None
+    j1 = i_de if i_de is not None else n
+    seg = v[i_ds:j1]
+    low = seg[seg < lv50]
+    v_low = float(np.median(low)) if low.size else float(np.min(seg))
+    i_up = None                                        # VIN 開始回升：最後一次還在 dip 準位（low ＋ 10 % 回升量）以下
+    if i_de is not None:
+        lvu = v_low + 0.1 * (base - v_low)
+        under = np.flatnonzero(seg < lvu)
+        i_up = i_ds + int(under[-1]) if under.size else i_de
+    b50 = (v < lv50).astype(int)
+    t_ds = float(t[i_ds])
+    out.update({"vin_low": _r(v_low), "vin_min": _r(np.min(seg)), "t_dip_ms": _r(t_ds * 1e3),
+                "dips": int(np.sum(np.diff(np.r_[0, b50]) == 1)),
+                "dip_ms": _r((t[i_ds + int(np.flatnonzero(seg < lv50)[-1])] - t[i_ds + int(np.argmax(seg < lv50))]) * 1e3)
+                if low.size else None,
+                "up_ms": _r((t[i_up] - t_ds) * 1e3) if i_up is not None else None,
+                "vin_back_ms": _r((t[i_de] - t_ds) * 1e3) if i_de is not None else None})
+    t_up = float(t[i_up]) if i_up is not None else None
+    if vbus is not None and np.asarray(vbus).size == n:
+        b = _smooth(t, vbus)
+        b_base = float(np.median(b[:i_ds])) if i_ds >= 3 else float(np.median(b[:max(3, n // 20)]))
+        b_end = float(np.median(b[-max(3, n // 20):]))
+        rest = b[i_ds:]
+        low_all = float(np.min(rest))
+        thr = max(BO_BOUNCE_V, 0.05 * max(b_base - low_all, 0.0))
+        # 掉到最低：dip 開始後的最低點，直到第一次從最低點回升超過 thr（反彈）為止；VIN 已經開始回升後的回升不算反彈
+        k_lim = (i_up - i_ds + 1) if i_up is not None else rest.size
+        run_min = np.minimum.accumulate(rest)
+        flat = v[i_ds:] < v_low + 0.05 * (base - v_low)          # VIN 還在 dip 準位（還沒開始回升）
+        bounce = np.flatnonzero(((rest - run_min > thr) & flat)[:k_lim])
+        k_b = int(bounce[0]) if bounce.size else k_lim
+        k_min = int(np.argmin(rest[:max(1, k_b)]))
+        i_min = i_ds + k_min
+        vb = {"base": _r(b_base), "min": _r(b[i_min]), "t_min_ms": _r((t[i_min] - t_ds) * 1e3),
+              "low_all": _r(low_all), "end": _r(b_end), "rebound": None}
+        if bounce.size:
+            t_lim = t[i_min] + BO_REBOUND_S
+            if t_up is not None and t_up > t[i_min]:
+                t_lim = min(t_lim, t_up)
+            j = int(np.searchsorted(t, t_lim))
+            if j > i_min + 1:
+                vb["rebound"] = _r(np.max(b[i_min:j]))
+        # VIN 回來後最後一次回升到 end：VIN 開始回升之後的最低點當起點，倒著找最後一次低於 50 % 的點，再量 10–90 %
+        i0 = i_up if i_up is not None else i_ds
+        lo_r = float(np.min(b[i0:]))
+        if b_end - lo_r > BO_MIN_DIP_V / 4:
+            l50 = lo_r + 0.5 * (b_end - lo_r)
+            under = np.flatnonzero(b[i0:] < l50)
+            if under.size:
+                i50 = i0 + int(under[-1])
+                w = max(i0, int(np.searchsorted(t, t[i50] - 2e-3)))
+                lo = float(np.min(b[w:i50 + 1]))
+                l10, l90 = lo + 0.1 * (b_end - lo), lo + 0.9 * (b_end - lo)
+                k10 = np.flatnonzero(b[:i50 + 1] < l10)
+                i10 = int(k10[-1]) if k10.size else i50
+                k90 = np.flatnonzero(b[i50:] >= l90)
+                if k90.size:
+                    i90 = i50 + int(k90[0])
+                    dt_ms = (t[i90] - t[i10]) * 1e3
+                    if dt_ms > 0:
+                        vb["rise_vpms"] = _r(0.8 * (b_end - lo) / dt_ms, 4)
+                        vb["rise_t1090_ms"] = _r(dt_ms)
+                        vb["rise_from"] = _r(lo)
+                        if t_up is not None:
+                            vb["rise_lag_ms"] = _r((t[i10] - t_up) * 1e3)
+        out["vbus"] = vb
+    if pg is not None and np.asarray(pg).size == n:
+        g = _smooth(t, pg)
+        hi = g > high_v
+        need = _run_n(t)
+        pre = hi[:i_ds]
+        p = {"was_high": bool(pre.size and np.mean(pre) > 0.5), "fell": False, "back": False}
+        i_f = _first_run(~hi, i_ds, need) if p["was_high"] else None
+        if i_f is not None:
+            p["fell"] = True
+            p["fall_ms"] = _r((t[i_f] - t_ds) * 1e3)
+            i_r = _first_run(hi, i_f, need)
+            if i_r is not None:
+                p["back"] = True
+                p["low_ms"] = _r((t[i_r] - t[i_f]) * 1e3)
+                p["rise_ms"] = _r((t[i_r] - (t_up if t_up is not None else t_ds)) * 1e3)
+        out["buspg"] = p
+    return out
+
+
+def trips(t_sig, sig, t_vin, vin, high_v=PG_HIGH_V, pre_s=TRIP_PRE_S):
+    """Test ID 5 半掉電：sig（BUSPG／RSTn）先 H → L、再 L → H 的那一刻 VIN 是多少。
+    → {"was_high", "fall_v", "fall_ms", "rise_v", "rise_ms", "hyst_v"}（沒有的鍵 = 畫面內沒發生）；資料不夠 → None。
+    那一刻的 VIN = 轉態起 pre_s（0.5 ms）內 VIN 的中位數（= 讓它翻過去的那一階；真正門檻在上一階和這一階之間）"""
+    ts, y = np.asarray(t_sig, float), np.asarray(sig, float)
+    tv, v = np.asarray(t_vin, float), np.asarray(vin, float)
+    if ts.size < 10 or ts.size != y.size or tv.size < 10 or tv.size != v.size:
+        return None
+    g = _smooth(ts, y)
+    hi = g > high_v
+    need = _run_n(ts)
+
+    def vin_at(tx):
+        # 轉態那一刻起 pre_s 內的中位數 = 讓它翻過去的那一階（階梯一階 20 ms；轉態前那一段是上一階，會差一階）
+        a, b = int(np.searchsorted(tv, tx)), int(np.searchsorted(tv, tx + pre_s))
+        if b - a >= 3:
+            return float(np.median(v[a:b]))
+        return float(np.interp(tx, tv, v))
+    out = {"was_high": bool(hi[:max(3, ts.size // 50)].mean() > 0.5)}
+    if out["was_high"]:                          # 從 H 開始（Falling 階梯、半掉電）：先拉 low，之後拉回 high
+        i_f = _first_run(~hi, 0, need)
+        i_r = _first_run(hi, i_f, need) if i_f is not None else None
+    else:                                        # 從 L 開始（Rising 階梯 0 → 3.3 V）：先拉 high，之後有拉 low 再記
+        i_r = _first_run(hi, 0, need)
+        i_f = _first_run(~hi, i_r, need) if i_r is not None else None
+    if i_f is not None:
+        out["fall_ms"], out["fall_v"] = _r(ts[i_f] * 1e3), _r(vin_at(ts[i_f]))
+    if i_r is not None:
+        out["rise_ms"], out["rise_v"] = _r(ts[i_r] * 1e3), _r(vin_at(ts[i_r]))
+    if i_f is not None and i_r is not None:
+        out["hyst_v"] = _r(out["rise_v"] - out["fall_v"])
+    return out
+
+
+# ---------------------------------------------------------------- 0.116 MP5519 實測點（spec 對比表用）
+# 12-10 使用者：「這個可以跟 MP5519 design spec 弄一個表格實測／spec 對比」→ 輔 6104B 的 VIN／VBUS／BUSPG／IBUS 在同一台、
+# 同一條時間軸，MP5519 的 e-fuse（開啟延遲 t_TPOR、VBUS soft-start t_DVDT）、BUSPG（VDET／VFBB 門檻）、PLP 接手（VBUS_REG）
+# 都看得到，不受主／輔對不對齊影響。
+PLP_OFF_V = 0.3          # 畫面一開始 VIN、VBUS 都 < 0.3 V → 冷開機
+PLP_UVLO_V = 2.5         # VIN 過 MP5519 VIN UVLO ↑ typ（MODE 接 GND：2.4／2.5／2.6 V）當 e-fuse 開啟延遲起點
+PLP_UNDER_S = 5e-3       # PLP 接手瞬間 VBUS 最低：BUSPG ↓ 後 5 ms 內
+PLP_SETTLE_S = 2e-3      # PLP 接手穩壓：BUSPG ↓ 後 2 ms 起（先過接手瞬間的下衝）
+PLP_LEVEL_S = 1e-3       # 穩壓準位 = 起點後 1 ms 的中位數
+PLP_OUT_V = 0.15         # VBUS 離開穩壓準位 ±0.15 V = 穩壓結束（往下 = PLP 放完、往上 = VIN 接回）
+PLP_PRE_S = 10e-3        # VIN 開始掉之前 10 ms 的 VIN、IBUS 中位數 = 負載（設計 hold-up 用）
+PLP_FLAT_V = 0.01        # BUSPG 轉態前 0.5 ms VBUS 變化 < 10 mV → VBUS 早就穩了（BUSPG 晚放開，不是門檻點）
+PLP_AT_S = 5e-6          # BUSPG 轉態那一刻的 VBUS／VIN = 前後 5 µs 原始點的中位數（50 µs 平滑在轉折處會偏）
+PLP_AHEAD_S = 20e-3      # VBUS 到 90 % 之後 20 ms 內 VIN 還在往上 → VIN 慢斜坡（不是 soft-start）
+
+
+def plp_events(t, vin, vbus, pg=None, ibus=None, uvlo_v=PLP_UVLO_V, high_v=PG_HIGH_V, uvlo_span=(2.4, 2.6)):
+    """輔示波器 VIN／VBUS（＋BUSPG、IBUS）→ MP5519 相關實測點；t 相對觸發（秒）。畫面內有發生的才有鍵：
+      on：冷開機（一開始 VIN、VBUS 都 < 0.3 V）→ tpor_ms（VIN 過 uvlo_v ↑ → VBUS 到 VIN 的 10 %）、uvlo_cross_ms
+          （VIN 從 uvlo_span 下限爬到上限花多久；階梯、慢斜坡很久 → 不知道 e-fuse 在哪一刻開始算，t_TPOR 不能比）、
+          dvdt_ms（VBUS 10 → 90 %）、vin_settled（VBUS 開始上升時 VIN 已經到位 → dvdt 是 e-fuse soft-start 不是 VIN 斜坡）
+      pg_rise：BUSPG 從 L 第一次拉高那一刻的 VBUS、VIN、ms、settled（VBUS 早就穩了才拉高 → 不是門檻點）
+      pg_fall：BUSPG 從 H 第一次拉低那一刻的 VBUS、VIN、ms；接手 5 ms 內 VBUS 最低（vbus_min）；PLP 接手穩壓 reg
+               （BUSPG ↓ 後 2 ms 起 1 ms 中位數）、plp_ms（BUSPG ↓ → VBUS 離開穩壓 ±0.15 V）、plp_end
+               （"down" PLP 放完、"up" VIN 接回（VBUS 往上離開穩壓或 BUSPG 先回 H）、"end" 畫面結束還在穩壓）
+      pg_back：pg_fall 之後 BUSPG 拉回 H 那一刻的 VBUS、VIN、ms、settled
+      pre：一開始 VIN 在準位（≥ 1 V）→ VIN 開始掉之前 10 ms 的 VIN、IBUS（絕對值）中位數與功率 p_w
+    資料不夠 → None"""
+    t = np.asarray(t, float)
+    n = t.size
+    if n < 20 or np.asarray(vin).size != n or np.asarray(vbus).size != n:
+        return None
+    v, b = _smooth(t, vin), _smooth(t, vbus)
+    head = max(3, n // 50)
+    out = {}
+    v0, b0 = float(np.median(v[:head])), float(np.median(b[:head]))
+    if v0 < PLP_OFF_V and b0 < PLP_OFF_V:
+        up = np.flatnonzero(v >= uvlo_v)
+        if up.size:
+            k_u = int(up[0])
+            k10 = np.flatnonzero(b[k_u:] >= 0.1 * np.maximum(v[k_u:], uvlo_v))
+            if k10.size:
+                i10 = k_u + int(k10[0])
+                k90 = np.flatnonzero(b[i10:] >= 0.9 * v[i10:])
+                on = {"t_ms": _r(t[k_u] * 1e3), "tpor_ms": _r((t[i10] - t[k_u]) * 1e3)}
+                a_, b_ = np.flatnonzero(v >= uvlo_span[0]), np.flatnonzero(v >= uvlo_span[1])
+                if a_.size and b_.size:
+                    on["uvlo_cross_ms"] = _r((t[int(b_[0])] - t[int(a_[0])]) * 1e3, 4)
+                if k90.size:
+                    i90 = i10 + int(k90[0])
+                    on["dvdt_ms"] = _r((t[i90] - t[i10]) * 1e3)
+                    on["vin"] = _r(v[i90])
+                    # VIN 要已經到位：VBUS 上升期間 VIN 變化 ≤ 3 %，而且之後 20 ms 內 VIN 不再往上（慢斜坡 → VBUS 只是跟著 VIN）
+                    ahead = float(np.max(v[i90:max(i90 + 1, int(np.searchsorted(t, t[i90] + PLP_AHEAD_S)))]))
+                    on["vin_settled"] = bool(abs(float(v[i90]) - float(v[i10])) <= 0.03 * max(float(v[i90]), 0.1)
+                                             and float(v[i90]) >= 0.97 * ahead)
+                out["on"] = on
+    if v0 >= 1.0:
+        drop = np.flatnonzero(v < 0.97 * v0)
+        if drop.size:
+            a, z = 0, int(np.searchsorted(t, t[int(drop[0])] - 0.2e-3))
+            a = max(a, int(np.searchsorted(t, t[z] - PLP_PRE_S))) if z > 0 else 0
+            if z - a >= 5:
+                pre = {"vin": _r(np.median(v[a:z]))}
+                if ibus is not None and np.asarray(ibus).size == n:
+                    ib = abs(float(np.median(np.asarray(ibus, float)[a:z])))
+                    pre["ibus"], pre["p_w"] = _r(ib, 4), _r(ib * pre["vin"], 4)
+                out["pre"] = pre
+    if pg is None or np.asarray(pg).size != n:
+        return out
+    g = _smooth(t, pg)
+    hi = g > high_v
+    need = _run_n(t)
+
+    rb, rv = np.asarray(vbus, float), np.asarray(vin, float)
+
+    def raw(y, ys, i):
+        a, z = int(np.searchsorted(t, t[i] - PLP_AT_S)), int(np.searchsorted(t, t[i] + PLP_AT_S, side="right"))
+        return float(np.median(y[a:z])) if z - a >= 3 else float(ys[i])
+
+    def at(i):
+        k = int(np.searchsorted(t, t[i] - 0.5e-3))
+        return {"ms": _r(t[i] * 1e3), "vbus": _r(raw(rb, b, i)), "vin": _r(raw(rv, v, i)),
+                "settled": bool(i - k >= 3 and abs(float(b[i]) - float(b[k])) < PLP_FLAT_V)}
+    was_high = bool(hi[:head].mean() > 0.5)
+    i_r0 = None if was_high else _first_run(hi, 0, need)
+    if i_r0 is not None:
+        out["pg_rise"] = at(i_r0)
+    i_f = _first_run(~hi, 0 if was_high else i_r0, need) if (was_high or i_r0 is not None) else None
+    if i_f is None:
+        return out
+    f = at(i_f)
+    f.pop("settled", None)
+    j5 = max(i_f + 1, int(np.searchsorted(t, t[i_f] + PLP_UNDER_S)))
+    f["vbus_min"] = _r(np.min(b[i_f:j5]))
+    i_back = _first_run(hi, i_f, need)
+    s0 = int(np.searchsorted(t, t[i_f] + PLP_SETTLE_S))
+    s1 = int(np.searchsorted(t, t[i_f] + PLP_SETTLE_S + PLP_LEVEL_S))
+    if s1 - s0 >= 3 and s1 < n and (i_back is None or i_back > s1):
+        lvl = float(np.median(b[s0:s1]))
+        f["reg"] = _r(lvl)
+        off = np.flatnonzero(np.abs(b[s1:] - lvl) > PLP_OUT_V)
+        ends = [(s1 + int(off[0]), "up" if b[s1 + int(off[0])] > lvl else "down")] if off.size else []
+        if i_back is not None:                   # BUSPG 先回 H = VBUS 已經回到 release 以上（VIN 接回）
+            ends.append((i_back, "up"))
+        i_e, why = min(ends) if ends else (n - 1, "end")
+        f["plp_ms"], f["plp_end"] = _r((t[i_e] - t[i_f]) * 1e3), why
+    out["pg_fall"] = f
+    if i_back is not None:
+        out["pg_back"] = at(i_back)
     return out

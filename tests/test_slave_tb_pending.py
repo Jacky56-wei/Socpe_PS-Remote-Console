@@ -146,8 +146,18 @@ class StdTimebase(unittest.TestCase):
         self.assertAlmostEqual(5 + ss.dl / ss.td, 8.0)
         self.assertTrue(any("Test ID 11" in x for x in cap.logs))
 
+    def test_tid12_std(self):
+        """0.116：Test ID 12 輔改 VIN ↓ 自己觸發 → 標準時基 0.5 s/div、Delay −2 s（觸發點第 1 格：前 0.5 s、後 4.5 s 包住 3 s dip
+        ＋PLP 放完再接回），跑完改回"""
+        ss = _L(1.0, -1.0)
+        cap = self._cap(ss, "SV12")
+        cap._std_slave_timebase()
+        self.assertEqual((ss.td, ss.dl), (0.5, -2.0))
+        self.assertAlmostEqual(5 + ss.dl / ss.td, 1.0)
+        self.assertTrue(any("Test ID 12" in x for x in cap.logs))
+
     def test_other_tid_untouched(self):
-        for tpl in ("SV3", "SV12"):
+        for tpl in ("SV3", "SV4", "SV5"):
             ss = _L(1.0, -1.0)
             self._cap(ss, tpl)._std_slave_timebase()
             self.assertEqual(ss.sent, [], tpl)

@@ -9,6 +9,82 @@
 
 ## 更新紀錄
 
+## 0.116 Brownout 10 個 case＋VBUS／BUSPG 記錄、輔用 VIN ↓ 自己觸發；Test ID 5 半掉電量 BUSPG／RSTn 觸發電壓；Test ID 10 記 BUSPG H 長度；MP5519／Reset 觸發 實測／spec 對比表；Test ID 13 改 CH3 打 PWRDIS、CH1 供 M.2（2026-12-10）
+
+- **Test ID 10**：使用者「margin 有幾個 PLP UVLO 會讓 BUSPG H to L，這段時間要記錄長度」→ 每次擷取多記「H 維持多久」（BUSPG 拉高 → 被 UVLO 拉低，`wavecheck.pg_fall` 的 `high_ms`）。
+  - log 例：「BUSPG：−6 ms 拉高 → +26 ms 拉低（相對 RSTn ↑；UVLO PG），H 維持 32 ms」
+  - 報告關鍵實測：「BUSPG ↓ +26 ms（H 32 ms）」
+- **Test ID 12 Brownout 改成 10 個 case**：使用者「Brown out 預計 10 個 test case」，選「照建議做」。Pattern 預設 1–10；設定檔存的是舊預設「1/2/3/4」就換成新的，使用者改過的照舊。
+  - 1–4：規範（50 % = 1.65 V，3 ms／3 s、cycle ×10）
+  - 5：3.0 V 100 ms（高於 VBUS_DET，PLP 不該接手）
+  - 6：2.8 V 100 ms（落在 VBUS_DET 2.74–2.91 V 內，臨界）
+  - 7：2.5 V 3 ms（PLP 接手後 VIN 馬上回來，看 rebuck）
+  - 8：2.5 V 100 ms（短於 PLP 撐住約 180 ms）
+  - 9：2.5 V 300 ms（長於撐住時間）
+  - 10：0.5 V 10 ms（幾乎全掉）
+  - 電壓寫 3.3 V 板的值，其他標稱照比例（`arbtpl.ID12_EXTRA`）。
+- **Test ID 12 記錄**：使用者「brown out 要記錄 vbus 掉電後回來上升斜率和彈到最低的電壓、反彈回來數值，同時也要記錄 buspg 行為」「假如有開 PLP rebuck mode，可直接恢復供電就不會重開 PLP」→ `wavecheck.brownout`＋`capture._brownout`，寫進 log、`info.json`「brownout」、報告關鍵實測：
+  - **VIN**：dip 前、dip 準位、< 50 % 多久、cycle 幾次
+  - **VBUS**：
+    - 最低（dip 後掉到最低）
+    - 反彈（最低點後、VIN 還沒回來前回升到的值）
+    - 全程最低（PLP 放完垮掉）
+    - 回升斜率（VIN 回來後 VBUS 10–90 %，V/ms）
+    - VIN 回升後多久 VBUS 才開始回升
+  - **BUSPG**：dip 後多久拉低、VIN 回升後多久拉高、L 多久
+  - **判讀**：主 RSTn ↓ 有觸發 = DUT reset（PLP 重開）；沒觸發 = 直接回復（rebuck）；BUSPG 一直 H = PLP 沒接手。MP5519 QPOR：00 = VIN 回來 e-fuse 直接接回；01（這顆料出廠預設）= 等 PLP 放完才接回。
+  - 只記錄不判。
+- **Test ID 12 觸發**：DUT 沒 reset 時主 RSTn 不會觸發，以前抓不到 dip。使用者選「不加線，各自觸發」：
+  - 輔 6104B 改用 C1 VIN 下降（標稱 95 % = 3.135 V）自己觸發，主照舊 RSTn ↓。
+  - 主沒觸發但輔已抓到 dip → 不重跑 ARB，主強制擷取、照存。
+  - 輔時基標準 0.5 s/div、Delay −2 s：前 0.5 s、後 4.5 s，包住 3 s dip 和 PLP 放完再接回。
+  - 跑完輔觸發改回 EX10（主觸發同步），時基改回使用者設定。
+  - 兩台時間不對齊：合併波形圖標題註明；rail 時序只算輔（不算跨台 Δt）；「觸發方式」寫「輔 VIN ↓ 觸發；主 沒觸發（DUT 沒 reset）→ 強制擷取」。
+- **Test ID 5 Case 3 半掉電**：使用者「Reset（來自 MP5519）量測，也用半掉電方式去試 release 和 reset 觸發電壓。並記錄拉 high 觸發電壓，和拉 low 觸發電壓」，照預設。
+  - 3.3 V 每階 20 mV（停 20 ms）降到 2.6 V、底部停 1 s 讓 PLP 放完，再一階一階回 3.3 V。新欄位：半掉電 底部／步階／底部停留；超過 N6705 511 點時步階自動放大。
+  - 記 MP5519 BUSPG（輔）與 RSTn（主）拉 low／拉 high 那一刻的 VIN、遲滯（`wavecheck.trips`、`capture._trip_volts`）。VIN 取轉態起 0.5 ms 的中位數，也就是讓它翻過去的那一階；真正門檻在上一階和這一階之間。
+  - 對照設計 VBUS_DET／BUSPG release（只列參考）。
+  - 這個 case 輔時基 0.5 s/div、觸發點第 2 格，整段階梯在畫面內。主照使用者時基，RSTn ↑ 在畫面外就不記。
+- **spec 對比表**：使用者「這個可以跟 MP5519 design spec 弄一個表格實測／spec 對比」「Reset 觸發也要有實際量測表格跟 spec 對比」。
+  - 報告多兩張表（PJ2 M.2 才有），用 write_summary 既有的表格，不改 CSS、版面。spec 一律從 All in Test 算（單一來源）：`plpparams.calc(m2_mp_design())`、`designspec.VIN_LIMITS["M2"]`、`resetprofile.PARAMS["M2"]`，由 `designref.plp_spec` 取用。對比欄只標在不在 spec 內，不改 PASS／FAIL。
+  - **Reset 觸發 實測／spec 對比**（Test ID 5，`report.reset_trip_table`）：每個 case 分開列。
+    - BUSPG 拉 low 對 MP5519 VBUS_DET 2.737–2.910 V，拉 high 對 BUSPG release 2.962–3.146 V，遲滯對 0.052–0.410 V。
+    - RSTn 拉 low 對 RT5147 AVIN UVLO ↓ 2.4–2.6 V，拉 high 對 SYSMON 2.725–3.1 V。
+    - 「門檻範圍」把步階算進去：拉 low 在 [v, v＋步階)，拉 high 在 (v−步階, v]。
+    - RSTn 拉低前 BUSPG 已經拉低（PLP 接手撐住 VBUS）→ 量到的 VIN 不是門檻，只看有沒有 ≤ UVLO max。
+    - VIN = N6705 直接供給 M.2 的輸入（輔 C1，不經主機板）。Reset、Rail Sequence 跟 Abnormal VIN 同一套接線，可以排在同一個排程。
+  - **MP5519 實測／spec 對比**（`report.mp5519_tables`；畫面內有量到才列）。實測點由 `wavecheck.plp_events` 從輔 VIN／VBUS／BUSPG／IBUS 算，同一台示波器，不受主／輔對不對齊影響；`capture._plp_events` 每次擷取寫一行 log，存進 info.json「plp」。
+    - BUSPG 拉 low 時的 VBUS（VBUS_DET）
+    - PLP 接手瞬間 VBUS 最低（要高於 RT5147 UVLO ↓ max 2.6 V）
+    - 接手後穩壓（VBUS_REG 2.819–2.999 V）
+    - PLP 撐住（BUSPG ↓ → VBUS 掉出穩壓）對設計 hold-up（Eq.9，用 VIN 掉之前 10 ms 的 VIN × IBUS 當負載）
+    - BUSPG 拉 high 時的 VBUS（release）：VBUS 早就穩了才拉高的不比
+    - e-fuse 開啟延遲 t_TPOR（VIN 過 2.5 V → VBUS 10 %，typ 3.4 ms）
+    - VBUS soft-start t_DVDT（10→90 %，typ 1.2 ms；VIN 慢斜坡不算）
+    - t_TPOR、t_DVDT 兩項 DS 只給 typ，列偏差 %。
+  - **Brownout 各 case：MP5519 spec 預期 vs 實測**（Test ID 12，`report.brownout_case_table`）：
+    - dip 準位對 VBUS_DET → PLP 該不該接手。
+    - dip 時間對設計撐住時間 → VIN 先回來時，QPOR 00 直接接回不 reset，01（出廠預設）等 PLP 放完才接回 → reset。
+    - 實測寫「符合 QPOR 00／01」，摘要彙總一句。
+  - 一頁式總結的判定依據後面加一句 spec 對比結果（`report._spec_note`），附錄關鍵量測也有。
+- **Test ID 5 Rising 階梯也記拉 high**：`wavecheck.trips` 原本只處理從 H 開始（Falling、半掉電）。Case 2 Rising 0 → 3.3 V 從 L 開始，拉 high 的 VIN 沒記到，現在先記拉 high、之後有拉 low 再記。
+- **排程 Test ID 12 → 下一個 Test ID 一定改回 EX10**：使用者「Rail Sequence 我有打算一起排程測試」。
+  - 輔改 VIN ↓ 自己觸發的狀態同時記在連線物件（`own_trig`，連線跨 run 保留）。
+  - Test ID 12 跑完改回 EX10 失敗（例 VISA timeout）→ 下一個 Test ID 第一次擷取前再改一次，Rail Sequence 的跨台 Δt 才對得上。
+- **Test ID 13 PWRDIS：CH3 打 PWRDIS、CH1 供 M.2 3.3 V**：使用者「PWRDIS 行為會從 CH3 造 ARB，然後 M.2 由 CH1 供電 3V3 VIN」「這樣量測環境統一了，差異在 6705 ARB 行為」。原本（0.091）是 DUT 吃主機板 M.2 槽電、PWRDIS 打在上面選的輸出通道，跟現在的接線不同；排程時前一個 Test ID 用 CH1，13 也會在 CH1 打 PWRDIS。
+  - 參數多「DUT 供電通道」（預設 1；0 = 主機板供電，照舊）、「PWRDIS 通道」（預設 3）；「DUT 標稱」改「DUT VIN」（CH1 的 DC 電壓）。13 用自己的通道（`gui.pwrdis_chans`），不吃上面選的輸出通道；兩個同一通道 → 不讓跑。
+  - 開始前：PWRDIS L、CH1 DUT VIN 3.3 V 輸出 ON（`capture._pw_power`）。
+  - 每次重開主機（Start 準位、pattern 跑完）：主機關著那段 CH1 先放電到 0 V、停 off_s，PWRDIS 設準位，**按下開機那一刻 CH1 才回 3.3 V**（同 12-10「主機 S5 時 DUT 不要有電」；DUT 在 PWRDIS 準位下跟主機一起上電，同以前主機板供電）。重開函式不收 on_boot（舊版）→ 關機期間最後就回 VIN。
+  - 開機重試時「DUT 先斷電」斷的是 CH1（`_dut_zero_fn`），不是 PWRDIS 通道；結束後＝輸出 OFF → CH1 也關（`_arb_safe`）。
+- 操作手冊：Test ID 表補 4／13、更新 5（3 個 case）與 12（10 個 case）、13 的通道；註明 3～13 共用同一套接線、差別只在 N6705 ARB；§5.8 HTML 報告加 spec 對比表說明。
+- 測試：
+  - `tests/test_tid13_pwrdis.py`：DUT VIN 從 N6705 CH1（預設通道、通道檢查、重開時先放電開機瞬間上電、舊版重開函式、開始前只開一次、主機板供電照舊、重試斷 CH1、結束後關 CH1）；`gui_smoke_tid4_13.py`：兩個通道欄位真的顯示、上面選 CH1 時 PWRDIS 照樣打 CH3
+  - `tests/test_slave_tb_pending.py`：Test ID 12 標準時基 0.5 s/div、Delay −2 s
+  - `tests/test_spec_compare.py`（新，20 項）：plp_events（冷開機 t_TPOR／t_DVDT、慢斜坡不算 DVDT、Power Off 接手／穩壓／撐住、brownout VIN 接回）、Rising 階梯拉 high、spec 值跟 All in Test 一致（備用值同步）、三張表的列與對比文字、capture log、排程改回 EX10、HTML 有表格與摘要一句
+  - `tests/test_brownout_reset.py`（新）：分析（PLP 重開／rebuck／淺 dip／沒 dip／雜訊／cycle）、半掉電觸發電壓、capture 判讀與 log、輔自己觸發與改回 EX10、模擬器主沒觸發不重跑 ARB、報告關鍵實測、GUI 新欄位真的顯示、舊設定換新預設
+  - `test_testid_arb.py`：Test ID 5 三個 case、Test ID 12 十個 case、case 5–10 電壓／停留、半掉電點數
+  - `test_wavecheck.py`：BUSPG H 長度
+
 ## 0.115 PS_ON 不控制：重開主機、自動救一律用 PWR_SW（2026-12-10）
 
 - 使用者：「明天直接改回 pwrsw 控制好了，pson 就不控制」「直接先改 code」「Pson 只留給 SPOR host power on 用」。背景（12-10 log）：

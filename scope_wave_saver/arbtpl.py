@@ -21,7 +21,9 @@ Test ID（2026-11-29 使用者：「這個 UI tool 定義給 3/5/10/11/12 用即
   SV11  Instant ON/OFF：0 V OFF → VIN 維持 t → 0 V 2 s → VIN（vinsv.instant_steps；case 1–6，7–10 需 DUT UART → N/A）
   SV12  Brownout：intermediate potential 4 個 pattern（vinsv.id12_pattern_steps，6 V／3.3 V 板 1.65 V，cycle 預設 10）
   SV13  PWRDIS（12-09 使用者：「把 pwrdis 加進來這個 UI 內，會透過 6705 ARB 去控制 pwrdis，M.2 會由主板供電」）：
-        N6705 選的輸出通道只打 PWRDIS（L = 0 V 不 disable、H = 3.3 V disable），DUT 吃主機板 M.2 槽的 3.3 V。
+        N6705 的 PWRDIS 通道只打 PWRDIS（L = 0 V 不 disable、H = 3.3 V disable）。
+        0.116（12-10 使用者：「PWRDIS 行為會從 CH3 造 ARB，然後 M.2 由 CH1 供電 3V3 VIN」）→ PWRDIS 通道（pch，預設 CH3）、
+        DUT 供電通道（vch，預設 CH1，DC vin；0 = 主機板 M.2 槽供電）都是參數，不吃上面選的輸出通道（排程跟其他 Test ID 共用接線）。
         case = All in Test Test ID 13 的 PWRDIS-1～8（pwrdis.excel_io.SAMPLE_ROWS，pattern 語法同 pwrdis.pattern）；
         一個 pattern 轉成一個 User Defined ARB（L／H 準位＋停留，> 262 s 拆段）。Start＝主機已開機、DUT 有電之後的停留；
         I/O Run／I/O Verify 本工具不跑主機 I/O → 略過（ARB 裡不佔時間，報告註明）。
@@ -62,17 +64,23 @@ FIELDS = {
             ("dir", "方向", "上+下", "", False)],
     # 12-04 起預設 = u2core.resetprofile.PARAMS["M2"]（Falling 3.3 → 2.3 V、Rising 0 → 3.3 V、粗步階 0.1 V）；U.2 改 12／4／9／0.5
     "SV5": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("v1", "Falling 結束", "2.3", "V", False),
-            ("rv1", "Rising 結束", "3.3", "V", False), ("step", "步階", "0.1", "V", False), ("dwell", "每階停留", "20ms", "s", False)],
+            ("rv1", "Rising 結束", "3.3", "V", False), ("step", "步階", "0.1", "V", False), ("dwell", "每階停留", "20ms", "s", False),
+            # 0.116（12-10 使用者：「Reset（來自 MP5519）量測，也用半掉電方式去試 release 和 reset 觸發電壓」）→ Case 3：
+            # VIN 標稱往下一階一階降到「半掉電 底部」、停「底部停留」讓 PLP 放完，再一階一階回到標稱；記 BUSPG／RSTn 拉 low／拉 high 的 VIN
+            ("hlo", "半掉電 底部", "2.6", "V", False), ("hstep", "半掉電 步階", "0.02", "V", False),
+            ("hhold", "半掉電 底部停留", "1s", "s", False)],
     # 12-04 使用者人工報告：90／92.5／95／100／105／107.5／110 %，每個準位都是 0 V → 該電壓「冷開機」（Power On）
     "SV10": [("vin", "VIN 標稱", VIN_DEF, "V", False),
              ("pct", "VIN margin %", "90/92.5/95/100/105/107.5/110", "", True),
              ("dwell", "每個準位停留", "3s", "s", False)],
     "SV11": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("t", "t ON 時間（ms）", "10/20/30/40/150/250", "", True),
              ("off", "OFF 時間", "2s", "s", False)],
-    "SV12": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("pat", "Pattern", "1/2/3/4", "", True),
+    # 0.116（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」）：1–4 規範＋5–10 看 PLP 門檻／撐住時間（ID12_EXTRA）
+    "SV12": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("pat", "Pattern", "1/2/3/4/5/6/7/8/9/10", "", True),
              ("cyc", "Cycle 次數", "10", "n", False)],
-    # 12-09：PWRDIS（DUT 主機板供電；N6705 只打 PWRDIS）。vin = DUT 標稱（M.2 3.3 V，設計值對照用，不是 ARB 輸出）
-    "SV13": [("vin", "DUT 標稱（主機板供電）", VIN_DEF, "V", False), ("hv", "PWRDIS High", "3.3", "V", False),
+    # 12-09：PWRDIS（N6705 只打 PWRDIS）。0.116：DUT VIN 由 vch 通道供 vin（DC；0 = 主機板供電，vin 只當標稱）、PWRDIS 在 pch 通道
+    "SV13": [("vin", "DUT VIN", VIN_DEF, "V", False), ("vch", "DUT 供電通道（0 = 主機板）", "1", "", False),
+             ("pch", "PWRDIS 通道", "3", "", False), ("hv", "PWRDIS High", "3.3", "V", False),
              ("item", "PWRDIS item", "1/2/3/4/5/6/7/8/9", "", True), ("end", "End 沒寫時間停留", "5s", "s", False),
              ("vih", "IO level VIH min（item 9）", "2.1", "V", False), ("vil", "IO level VIL max（item 9）", "0.3", "V", False)],
 }
@@ -86,6 +94,50 @@ SV10_OFF_S = 0.1     # Test ID 10 每個 case 開頭的 0 V（之後直接上到
 #   User Defined／Constant Dwell／Sequence，與 N6705 前面板 Arb Selection 相同）編輯；一次 ARB = 一次擷取。
 FIELDS["CUSTOM"] = []
 # 主觸發斜率（12-04 起主 C8 VIN）：Ramp／Reset 階梯上下都有 → Either；其他 → Falling
+# 0.116 Test ID 12 case 5–10（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」）：
+# 規範 1–4 都是 50 %（3.3 V 板 1.65 V）；另外 6 個看 PJ2 MP5519 門檻（VBUS_DET 2.74–2.91 V = PLP 接手、BUSPG ↓；
+# BUSPG release 2.96–3.15 V）與 PLP 撐住時間（約 180 ms）。電壓寫 3.3 V 板的值，其他標稱照比例
+#   (case, 名稱, 3.3 V 板的 dip 電壓, 停多久 s, 看什麼)
+ID12_EXTRA = (
+    (5, "Shallow dip 3.0V 100ms", 3.0, 0.1, "高於 VBUS_DET：PLP 不該接手，BUSPG 要一直 H"),
+    (6, "Critical dip 2.8V 100ms", 2.8, 0.1, "VBUS_DET 範圍內：臨界，BUSPG 會不會掉／抖"),
+    (7, "Dip 2.5V 3ms", 2.5, 0.003, "PLP 接手後 VIN 馬上回來：rebuck 開 → 直接回復不 reset；沒開 → PLP 放完才重開"),
+    (8, "Dip 2.5V 100ms", 2.5, 0.1, "短於 PLP 撐住時間：撐住期間 VBUS 最低／反彈"),
+    (9, "Dip 2.5V 300ms", 2.5, 0.3, "長於 PLP 撐住時間：一定 reset，看重開後 VBUS 回升斜率、BUSPG"),
+    (10, "Deep dip 0.5V 10ms", 0.5, 0.01, "幾乎全掉的短 dip：PLP 切換最嚴苛"),
+)
+ID12_EXTRA_VREF = 3.3
+HALF_PTS_MAX = 511         # N6705 User Defined 點數上限
+
+
+def id12_extra_steps(no, name, lo, hold_s, vin):
+    """case 5–10 的 User Defined 點：同 vinsv.id12_pattern_steps（VIN 停留 → 1 ms 降到 lo → 停 hold → 1 ms 升回 → VIN），
+    lo 不是固定 50 %。第一點的註記 id12|case|名稱|1 → 標題／檔名（vinsv.arb_tag）"""
+    SV = _SV()
+    v, e = float(vin), SV.ID12_EDGE_S
+    out = [[v, SV.TOOL_DWELL_S, 0, f"id12|{int(no)}|{name}|1"]]
+    out += SV._slices(v, lo, e, note="edge 1 ms") + [[lo, float(hold_s), 0, f"hold {hold_s * 1e3:g} ms {lo:g} V"]]
+    out += SV._slices(lo, v, e, note="edge 1 ms")
+    out.append([v, SV.TOOL_DWELL_S, 0, f"ON {v:g} V"])
+    return out
+
+
+def half_steps(vin, lo, step, dwell, hold):
+    """0.116 Test ID 5 半掉電：VIN → 每階 step 往下到 lo（每階 dwell）→ 停 hold → 每階往上回到 VIN → VIN。
+    第一點註記 half|… → capture 認得是半掉電 case（輔時基包住整段）"""
+    import math
+    v0, v1 = float(vin), float(lo)
+    n = max(1, int(math.ceil((v0 - v1) / step - 1e-9)))
+    down = [round(max(v1, v0 - step * k), 4) for k in range(1, n + 1)]
+    up = [round(min(v0, v1 + step * k), 4) for k in range(1, n + 1)]
+    out = [[v0, 0.002, 0, f"half|{v0:g}|{v1:g}|{step:g}"]]
+    out += [[x, float(dwell), 0, "down"] for x in down]
+    out.append([v1, float(hold), 0, f"hold {v1:g} V"])
+    out += [[x, float(dwell), 0, "up"] for x in up]
+    out.append([v0, 0.002, 0, f"ON {v0:g} V"])
+    return out
+
+
 TID_SLOPE = {"SV3": "EITHER", "SV4": "EITHER", "SV5": "EITHER", "SV10": "POS", "SV11": "NEG", "SV12": "NEG", "SV13": "NEG"}   # 12-04：Test ID 10 改 Power On → RSTn ↑
 ID11_NA_NOTE = "N/A：case 7–10（127 s 級）要從 DUT UART 下「CAP test」，本工具沒有 DUT UART → 請用 All in Test tool 跑"
 
@@ -177,6 +229,20 @@ def tid_cases(tpl, p):
                     "make": lambda ch: stair(ch, vin, v1)})
         out.append({"case": 2, "label": f"Rising 0 → {rv1:g} V（{nr} 階）", "point": "RSTn L→H（PRST rising）",
                     "make": lambda ch: stair(ch, 0.0, rv1)})
+        hlo = num(p.get("hlo", "2.6"), "V")
+        hstep = abs(num(p.get("hstep", "0.02"), "V")) or 0.02
+        hhold = num(p.get("hhold", "1s"), "s")
+        if 0 < hlo < vin and hhold >= 0:
+            import math
+            fit = ""
+            n_max = (HALF_PTS_MAX - 3) // 2                 # 往下 n 階＋底部＋往上 n 階＋頭尾 ≤ N6705 User Defined 511 點
+            if math.ceil((vin - hlo) / hstep - 1e-9) > n_max:
+                hstep = math.ceil((vin - hlo) / n_max * 1e4) / 1e4
+                fit = f"；步階放大到 {hstep * 1e3:g} mV 才放得進 {HALF_PTS_MAX} 點"
+            pts = half_steps(vin, hlo, hstep, dwell, hhold)
+            out.append({"case": 3, "label": f"半掉電 {vin:g} → {hlo:g} → {vin:g} V（{hstep * 1e3:g} mV／階、底部停 {hhold:g} s{fit}）",
+                        "point": "MP5519 BUSPG／RSTn 拉 low、拉 high 觸發電壓",
+                        "make": lambda ch, pts=pts: SV._udef("SV5", pts, ch, vin, True)})
         return out
     if tpl == "SV10":
         dwell = num(p.get("dwell", "3s"), "s")
@@ -201,10 +267,19 @@ def tid_cases(tpl, p):
     if tpl == "SV12":
         cyc = SV.id12_cycles(p.get("cyc", ""))
         pats = {no: (nm, hold, c) for no, nm, hold, c in SV.ID12_PATTERNS}
+        extra = {no: (nm, lv, hold, why) for no, nm, lv, hold, why in ID12_EXTRA}
         for tok in values(p.get("pat", "")):
             no = int(float(tok))
+            if no in extra:                                   # 0.116：case 5–10
+                nm, lv, hold, why = extra[no]
+                lo = round(lv * vin / ID12_EXTRA_VREF, 4)
+                out.append({"case": no, "label": nm if abs(vin - ID12_EXTRA_VREF) < 1e-6 else f"{nm}（{lo:g} V）",
+                            "point": why,
+                            "make": lambda ch, no=no, nm=nm, lo=lo, hold=hold: SV._udef(
+                                "SV12", id12_extra_steps(no, nm, lo, hold, vin), ch, vin, True)})
+                continue
             if no not in pats:
-                raise ValueError(f"Test ID 12 pattern 只有 1–4：{tok}")
+                raise ValueError(f"Test ID 12 pattern 只有 1–{max(list(pats) + list(extra))}：{tok}")
             nm, hold, c = pats[no]
             out.append({"case": no, "label": nm, "point": nm,
                         "make": lambda ch, no=no, nm=nm, hold=hold, c=c: SV._udef(

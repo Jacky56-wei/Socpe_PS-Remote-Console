@@ -153,6 +153,125 @@ def vin_limits(dut):
     return rows
 
 
+# ---------------------------------------------------------------- 0.116 MP5519／Reset spec（實測對比表用）
+# 12-10 使用者：「這個可以跟 MP5519 design spec 弄一個表格實測／spec 對比」「Reset 觸發也要有實際量測表格跟 spec 對比」
+# → 數值一律從 Autotest_tool 算（單一來源）：u2core.plpparams.calc(m2_mp_design())（線路圖分壓 ±1 % R 最差組合、t_TPOR、t_DVDT、
+#   hold-up Eq.9）、designspec.VIN_LIMITS["M2"]（RT5147 AVIN UVLO）、resetprofile.PARAMS["M2"]（Test ID 5 Reset 門檻）。
+#   讀不到 Autotest_tool 用下面備用值（2026-12-10 由上述模組算出；以 Autotest_tool 為準）。設計值非正式規格，只當對比參考。
+MP_DS = "MP5519 DS Rev.1.0"
+PLP_SPEC_FALLBACK = {
+    "det": (2.736545, 2.822222, 2.910122), "reg": (2.819065, 2.907692, 2.998627), "rel": (2.962165, 3.053077, 3.146343),
+    "tpor_ms": 3.4, "dvdt_ms": 1.2, "mp_uvlo_r": (2.4, 2.5, 2.6), "mp_uvlo_f": (2.1, 2.2, 2.3),
+    "pmic_uvlo_f": (2.4, 2.5, 2.6), "rst_rise": (2.725, 2.725, 3.1), "rst_fall": (2.4, 2.5, 2.6),
+    "hold_ref": (1.5, 158.5, 114.3),          # (負載 W, typ ms, worst ms)：沒有 Autotest_tool 時照 E·η/P 等比換算
+}
+PLP_SPEC_SRC = {
+    "det": MP_DS + " p.8 VDET_REF 0.591–0.609 V × FBD 100k/27k（±1 % R）",
+    "reg": MP_DS + " p.8 VFBB_REF 0.591–0.609 V × FBR 150k/39k（±1 % R）",
+    "rel": MP_DS + " p.7 VPGB_RISING 0.621–0.639 V × FBR 150k/39k（VDET、VFBB 都要過）",
+    "tpor": MP_DS + " p.7／p.17 Eq.1：t_TPOR = 0.34 × C_TPOR（10 nF）",
+    "dvdt": MP_DS + " p.7：C_DVDT 10 nF、VBUS 10→90 %（DS 條件 MODE high；PJ2 MODE 接 GND）；p.17 Eq.2 0.14 × C = 1.4 ms",
+    "pmic": "RT5147 DS-P00 p.9 AVIN UVLO falling（AVIN 接 VBUS）",
+    "rst_rise": "RT5147 SYSMON（AVIN 過才開始上電；Autotest_tool resetprofile M2 Reset L→H）",
+    "rst_fall": "RT5147 AVIN UVLO falling（Autotest_tool resetprofile M2 Reset H→L）",
+    "hold": MP_DS + " p.25 Eq.9：t = ½·C_STR·(VSTR² − VBUS_REG²)·η ／ P；C_STR 560 µF、VSTR 31.2 V、η 88 %；"
+                    "worst = 80 % C、VSTR min、VBUS_REG max",
+    "qpor": MP_DS + " p.19 QPOR、PLP_CTRL3（13h）出廠 MTP 預設 01：VIN 回來 e-fuse 要等 PLP 放完才接回",
+}
+QPOR_DEFAULT = "01"
+PLP_MIN_LOAD_W = 0.3       # 負載 < 0.3 W（IBUS 沒接、只量到探棒零點）→ 不算設計 hold-up（不然會算出幾秒，誤判撐太短）
+TPOR_CROSS_FRAC = 0.1      # VIN 爬過 MP5519 UVLO ↑ 範圍（2.4→2.6 V）超過 t_TPOR 的 10 % → 起點不準，t_TPOR 不比
+
+
+def _tri(x):
+    return tuple(round(float(v), 6) for v in x)
+
+
+def plp_spec(vin=None, dut=None):
+    """PJ2（M.2 3.3 V，MP5519＋RT5147）的 spec → dict（det／reg／rel／hyst：(min, typ, max) V；tpor_ms、dvdt_ms：typ；
+    pmic_uvlo_f、rst_rise、rst_fall、mp_uvlo_r／f：(min, typ, max) V；hold(p_w) → (typ, worst) ms；src；fallback）。
+    不是 PJ2（EQ1 U.2 是 SGM41664）→ None"""
+    key = dut or dc_dut(vin)
+    if key != "PJ2":
+        return None
+    sp = {k: v for k, v in PLP_SPEC_FALLBACK.items()}
+    sp["fallback"] = True
+    calc = []                                  # Autotest_tool plpparams 可用 → [fn(p_w) → (typ, worst)]
+    try:
+        from u2core import plpparams as P
+        o = P.calc(P.m2_mp_design())
+        sp.update(det=_tri(o["det_w"]), reg=_tri(o["reg_w"]), rel=_tri(o["rel_w"]),
+                  tpor_ms=round(float(o["tdly"]), 3), dvdt_ms=round(float(o["tss"]), 3), fallback=False)
+        for r in P.MP_DS_ROWS:
+            if "VIN UVLO" in r[0] and "/" in r[1]:
+                lo, ty, hi = ([float(x) for x in str(c).split("/")] for c in r[1:4])
+                sp["mp_uvlo_r"], sp["mp_uvlo_f"] = (lo[0], ty[0], hi[0]), (lo[1], ty[1], hi[1])
+
+        def _hold_at(p_w):
+            d = P.m2_mp_design()
+            d.ibus_src, d.ibus = "手動", float(p_w) / P.calc_reg_typ(d)
+            oo = P.calc(d)
+            return round(float(oo["hold"]), 1), round(float(oo["hold_w"]), 1)
+        calc.append(_hold_at)
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from u2core import designspec as D
+        for nm, _k, lo, ty, hi, _src in D.VIN_LIMITS["M2"]:
+            if nm.startswith("RT5147 AVIN UVLO"):
+                sp["pmic_uvlo_f"] = (float(lo), float(ty), float(hi))
+    except Exception:  # noqa: BLE001
+        pass
+    try:
+        from u2core import resetprofile as R
+        m = R.PARAMS["M2"]
+        sp["rst_rise"] = tuple(float(m[f"Reset L→H {k} (V)"]) for k in ("min", "typ", "max"))
+        sp["rst_fall"] = tuple(float(m[f"Reset H→L {k} (V)"]) for k in ("min", "typ", "max"))
+    except Exception:  # noqa: BLE001
+        pass
+    d_, r_ = sp["det"], sp["rel"]
+    sp["hyst"] = (round(r_[0] - d_[2], 4), round(r_[1] - d_[1], 4), round(r_[2] - d_[0], 4))
+
+    def hold(p_w):
+        """負載功率 W → 設計 hold-up (typ, worst) ms；沒有負載 → None"""
+        try:
+            p = float(p_w)
+        except (TypeError, ValueError):
+            return None
+        if not p or p < PLP_MIN_LOAD_W:
+            return None
+        if calc:
+            try:
+                return calc[0](p)
+            except Exception:  # noqa: BLE001
+                pass
+        p0, ty, wo = PLP_SPEC_FALLBACK["hold_ref"]
+        return round(ty * p0 / p, 1), round(wo * p0 / p, 1)
+    sp["hold"] = hold
+    sp["qpor"] = QPOR_DEFAULT
+    sp["src"] = dict(PLP_SPEC_SRC)
+    return sp
+
+
+def tpor_ok(on, sp):
+    """冷開機實測點能不能拿來比 t_TPOR：VIN 爬過 MP5519 UVLO ↑ 範圍要夠快（≤ t_TPOR 的 10 %）；階梯、慢斜坡 → False"""
+    x = (on or {}).get("uvlo_cross_ms")
+    return x is not None and float(x) <= TPOR_CROSS_FRAC * float(sp["tpor_ms"])
+
+
+def in_spec(v, rng):
+    """v（或 (a, b) 區間）對 (min, typ, max) → "in"／"high"／"low"；沒有 → None。區間：跟 spec 有重疊就算 in"""
+    if v is None or rng is None:
+        return None
+    a, b = (v, v) if not isinstance(v, (tuple, list)) else (min(v), max(v))
+    lo, hi = rng[0], rng[2]
+    if a > hi:
+        return "high"
+    if b < lo:
+        return "low"
+    return "in"
+
+
 def vin_judge(lim, v):
     """VIN 對一個門檻 → "ok"（離門檻夠遠）／"edge"（落在 min–max 之間，看個體）／"hit"（一定越過）；v 沒有 → None"""
     if v is None:
