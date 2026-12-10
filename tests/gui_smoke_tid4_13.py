@@ -42,9 +42,29 @@ class Tid13GuiTest(unittest.TestCase):
             a.update()
             time.sleep(0.05)
         self.assertEqual(len(a.tv_case.get_children()), 9)
-        hint = [w for w in a.arb_par.winfo_children() if "主機板 M.2 槽電" in str(w.cget("text") if "text" in w.keys() else "")]
+        hint = [w for w in a.arb_par.winfo_children() if "DUT 供電通道" in str(w.cget("text") if "text" in w.keys() else "")
+                and "PWRDIS 通道" in str(w.cget("text"))]
         self.assertEqual(len(hint), 1)
         self.assertTrue(self._shown(hint[0]))
+        # 0.116（12-10「PWRDIS 行為會從 CH3 造 ARB，然後 M.2 由 CH1 供電 3V3 VIN」）：兩個通道欄位真的顯示
+        kids = a.arb_par.winfo_children()
+        for t in ("DUT 供電通道（0 = 主機板）", "PWRDIS 通道"):
+            lb = [w for w in kids if w.winfo_class() == "TLabel" and str(w.cget("text")) == t]
+            self.assertEqual(len(lb), 1, t)
+            self.assertTrue(self._shown(lb[0]), t)
+        ents = [w for w in kids if w.winfo_class() == "TEntry"
+                and str(w.cget("textvariable")) in (str(a.v["arb_SV13_vch"]), str(a.v["arb_SV13_pch"]))]
+        self.assertEqual(len(ents), 2)
+        for e in ents:
+            self.assertTrue(self._shown(e))
+            self.assertGreater(e.winfo_width(), 30)
+        self.assertEqual((a.v["arb_SV13_pch"].get(), a.v["arb_SV13_vch"].get()), ("3", "1"))
+        ch0 = a.v["arb_ch"].get()
+        a.v["arb_ch"].set("1")                                  # 上面選 CH1（其他 Test ID 的 DUT VIN）
+        try:
+            self.assertEqual(a._arb_cfg()["chans"][0]["ch"], 3)   # PWRDIS 照自己的參數打在 CH3
+        finally:
+            a.v["arb_ch"].set(ch0)
         if not getattr(a, "_trig_slope_user", False):
             self.assertEqual(a.v["trig_slope"].get(), "NEG")
         self.assertEqual(a._sched_parse("13×2, 4, 10"), [("SV13", 2), ("SV4", 1), ("SV10", 1)])

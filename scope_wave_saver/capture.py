@@ -189,9 +189,14 @@ SLAVE_TB_STD = {"SV10": (0.05, -0.1),  # 12-08：Test ID 10 輔 6104B 標準時�
                 # 前 150 ms（VIN 上電到 RSTn ↑ 只要幾十 ms）、後 350 ms（看得到 BUSPG 拉低）
                 # 12-10 使用者：「test id 11 6104 要再往左移 300 ms」（實機 Case 4：觸發 RSTn ↑ 在第 9 格，前面 450 ms 都是 0 V、
                 # VIN ON 脈衝只剩右邊 50 ms 看不到關掉）→ Delay 0.2 → −0.1 s：觸發點第 3 格，前 150 ms、後 350 ms，整段 ON（最長 250 ms）＋關掉都在畫面
+                # 0.116（12-10 使用者：brownout 要記 VBUS 最低／反彈／回升斜率、BUSPG）：輔改用 VIN ↓ 自己觸發（_slave_self_trig）
+                # → 0.5 s/div、Delay −2 s = 觸發點第 1 格：前 0.5 s 看 dip 前、後 4.5 s 包住 3 s dip、PLP 撐住約 180 ms 放完再接回
+                "SV12": (0.5, -2.0),
                 "SV11": (0.05, 0.15)}   # 12-10 再改：「test id 11：示波器要抓 arb off 那時間」→ 觸發 RSTn ↓（OFF），觸發點第 8 格；
                                          # 每個 case 再依 t ON＋PLP 撐住時間開輔時基（tid11_timebase）
 TID11_HOLD_GUESS_S = 0.2   # Test ID 11：VIN OFF 之後 DUT PLP 撐住 RSTn 的時間（第一次猜；之後每個 case 由波形量到的值更新）
+SLAVE_TRIG_FRAC = 0.95     # 0.116 Test ID 12：輔用 VIN 下降觸發，準位 = 標稱 95 %（3.3 V → 3.135 V；case 5 dip 到 3.0 V 也觸發得到）
+TID5_HALF_TB = (0.5, -1.5)  # 0.116 Test ID 5 半掉電 case：輔 0.5 s/div、觸發點（RSTn ↓）第 2 格 → 前 1 s 看往下的階梯、後 4 s 看往上回到 3.3 V
 TID11_TRIG_DIV = 8.0       # Test ID 11 輔觸發點（RSTn ↓ = ARB OFF 之後）放第 8 格：前 8 格看整段 VIN ON＋OFF、後 2 格看關掉後
 PRE_STEADY_DIV = 0.8     # Ramp down：VIN 開始掉之前至少留 0.8 格穩態（P Mean 量 VIN 下電前電壓、slew 抓起點電壓）
 RAMP_UP_PRE_K = 1.25     # Ramp up：觸發（RSTn ↑，VIN 快到頂）前至少包住 1.25 × t1
@@ -398,6 +403,7 @@ class Capture:
         self._nohot_seq = None
         self._pw = None                                      # 12-09 Test ID 13 PWRDIS：{"seq", "t_end", "end"}（ARB 跑完要等、再重開認碟）
         self._pw_booted = False                              # 主機已在 PWRDIS L（0 V）開好機、認過碟
+        self._pw_vin_up = False                              # 0.116 Test ID 13：DUT VIN（N6705 供電通道）現在是 ON
         self._hostoff = None                                 # 12-07 主機關著上電：{"seq", "done", "th", "box"}
         self._hold_output = False              # 掉盤停止：N6705 只停 ARB、不關輸出
         self.gate_fails = []                   # 認碟關卡逾時、選「繼續下一個 case」的序號
@@ -486,6 +492,10 @@ class Capture:
             self.emit("error", {"msg": str(e)})
         finally:
             self._restore_timebase()
+            try:
+                self._restore_slave_sync()
+            except Exception:  # noqa: BLE001
+                pass
             if self._host_on_release() is not None:
                 self.log("⏻ 停止時主機還關著 → 開機（背景等主機回來）")
             try:
@@ -710,6 +720,11 @@ class Capture:
                 self.psu.call(lambda d: N.abort(d, chans, output_off=True, keep=keep))
                 self.log(f"N6705 安全中止（{why}）：ABOR:TRAN → " + ("維持電壓 " + "、".join(f"CH{k} {v:g} V" for k, v in keep.items())
                                                                   if keep else "OUTP OFF") + f"（CH {chans}）")
+                vch = self._pw_vin_ch()                       # 0.116 Test ID 13：DUT VIN 通道照「結束後」：輸出 OFF 一起關
+                if vch and a.get("end") != "keep":
+                    self.psu.call(lambda d: N.set_dc(d, vch, 0.0, output=False))
+                    self._pw_vin_up = False
+                    self.log(f"Test ID 13：CH{vch} DUT VIN 輸出 OFF（結束後＝輸出 OFF）")
             else:
                 self.log(f"⚠ N6705 斷線，無法送安全中止（{why}）— 請手動確認輸出")
         except Exception as e:  # noqa: BLE001
@@ -1212,7 +1227,9 @@ class Capture:
     # ---------------------------------------------------------------- Test ID 13 PWRDIS（12-09）
     def _is_pwrdis(self):
         """12-09 使用者：「把 pwrdis 加進來這個 UI 內，會透過 6705 ARB 去控制 pwrdis，M.2 會由主板供電」
-        → N6705 選的通道只打 PWRDIS（L 0 V／H 3.3 V），DUT 吃主機板 M.2 槽電；每個 case 都 PS_ON 重開主機認碟"""
+        → N6705 選的通道只打 PWRDIS（L 0 V／H 3.3 V）；每個 case 都重開主機認碟。
+        0.116（12-10 使用者：「PWRDIS 行為會從 CH3 造 ARB，然後 M.2 由 CH1 供電 3V3 VIN」）→ PWRDIS 通道、DUT 供電通道
+        都是 Test ID 13 參數（預設 CH3／CH1；DUT 供電通道 0 = 主機板供電，照舊）"""
         from . import arbtpl as T
         try:
             return self._arb_on() and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") == T.PWRDIS
@@ -1221,6 +1238,58 @@ class Capture:
 
     def _pw_chans(self):
         return [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
+
+    def _pw_vin_ch(self):
+        """0.116 Test ID 13：DUT VIN 由 N6705 哪個通道供電（參數 vch，預設 CH1）；0／空 = 主機板供電、跟 PWRDIS 同通道 → None"""
+        if self.psu is None or not self._is_pwrdis():
+            return None
+        x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
+        try:
+            ch = int(float(str((x.get("p") or {}).get("vch") or 0)))
+        except ValueError:
+            return None
+        return ch if ch in (1, 2, 3, 4) and ch not in self._pw_chans() else None
+
+    def _pw_vin_v(self):
+        x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
+        try:
+            v = float(str((x.get("p") or {}).get("vin") or 3.3).lower().replace("v", "").strip())
+        except ValueError:
+            v = 3.3
+        return v if v > 0 else 3.3
+
+    def _pw_vin(self, on):
+        """DUT VIN 通道 ON（設 vin、輸出 ON）／OFF（放電到 0 V、停 off_s，PLP 放電）→ 說明；沒有 DUT 供電通道 → """""
+        from . import n6705 as N
+        vch = self._pw_vin_ch()
+        if not vch:
+            return ""
+        v = self._pw_vin_v()
+        try:
+            if on:
+                rb = self.psu.call(lambda d: N.set_dc(d, vch, v, output=True))
+                self._pw_vin_up = True
+                return f"CH{vch} DUT VIN {v:g} V ON" + (f"（讀回 {rb:.3f} V）" if rb is not None else "")
+            hold = float((self.cfg.get("arb") or {}).get("off_s", OFF_S_DEF))
+            vt = self.psu.call(lambda d: N.discharge(d, vch, 0.1 * v, hold_s=hold, max_s=hold + 6.0,
+                                                     stop_evt=self.stop_evt))[0]
+            self._pw_vin_up = False
+            return f"CH{vch} DUT VIN 放電到 {'—' if vt is None else f'{vt:.3f}'} V、停 {hold:g} s"
+        except Exception as e:  # noqa: BLE001
+            return f"CH{vch} DUT VIN {'ON' if on else '放電'}失敗：{e}"
+
+    def _pw_power(self, level, cycle=False, back=True):
+        """PWRDIS 準位＋DUT VIN（N6705 供電時）→ 說明。
+        cycle：DUT VIN 先放電到 0 V、停 off_s，再設 PWRDIS level（同以前主機板供電：主機關機 M.2 也斷電，碟在 PWRDIS 準位下上電）；
+               back → 馬上回 VIN；不 back → 等開機那一刻（on_boot）才上電（12-10：主機 S5 時 DUT 不要有電，免得倒灌主機）。
+        不 cycle：PWRDIS 設 level，DUT VIN 還沒開過就開"""
+        out = []
+        if cycle:
+            out.append(self._pw_vin(False))
+        out.append(self._pw_level(level))
+        if (cycle and back) or (not cycle and not getattr(self, "_pw_vin_up", False)):
+            out.append(self._pw_vin(True))
+        return "；".join(x for x in out if x)
 
     def _pw_level(self, level):
         """PWRDIS 通道設 DC：'L' → 0 V（item 9 IO level = VIL max）、'H' → PWRDIS High（item 9 = VIH min）；
@@ -1255,20 +1324,28 @@ class Capture:
                 "label": c.get("label", ""), "io_skip": c.get("io_skip", 0), "hv": c.get("hv"), "lv": lv}
 
     def _pw_reboot(self, seq, level, why, prog=None):
-        """PS_ON 重開測試主機：斷電期間 PWRDIS 設 level → 開機（最多 fail_s）→ (ok, msg)"""
+        """重開測試主機：關機期間 PWRDIS 設 level（DUT 由 N6705 供電 → 先放電到 0 V、開機那一刻才回 VIN）→ 開機（最多 fail_s）
+        → (ok, msg)"""
         fn = (self.cfg.get("nvme") or {}).get("reboot")
         if not callable(fn):
             self.log(f"⚠ 第 {seq} 次 PWRDIS：沒有重開主機（④ 沒開自動認碟、沒勾重開或 PWR_SW 通道沒設）→ 不重開，"
-                     + self._pw_level(level))
+                     + self._pw_power(level))
             return False, "沒有重開主機"
+        vch = self._pw_vin_ch()
         if prog:
             prog("reboot", msg=f"{why}：重開測試主機（關機期間 PWRDIS {level}）")
-        self.log(f"⏻ 第 {seq} 次 PWRDIS：{why} → 重開測試主機（OS 關機 → PWR_SW 開機），關機期間 PWRDIS 設 {level}")
+        self.log(f"⏻ 第 {seq} 次 PWRDIS：{why} → 重開測試主機（OS 關機 → PWR_SW 開機），關機期間 PWRDIS 設 {level}"
+                 + (f"、CH{vch} DUT VIN 先放電，按下開機那一刻才上電" if vch else ""))
         box = {}
+
+        def off():
+            return "關機期間 " + self._pw_power(level, cycle=bool(vch), back=bool(box.get("no_on_boot")))
         try:
-            ok, msg = self._call_reboot(fn, lambda: "關機期間 " + self._pw_level(level), box, limit=True)
+            ok, msg = self._call_reboot(fn, off, box, limit=True, **({"on_boot": lambda: self._pw_vin(True)} if vch else {}))
         except Exception as e:  # noqa: BLE001
             ok, msg = False, f"測試主機重開失敗：{type(e).__name__}: {e}"
+        if vch and not getattr(self, "_pw_vin_up", False) and not self.stop_evt.is_set():
+            self.log(f"⚠ 第 {seq} 次 PWRDIS：開機那一刻 DUT VIN 沒上電 → 現在補上：" + self._pw_vin(True))
         self.log(("✓ " if ok else "✗ ") + msg)
         return ok, msg
 
@@ -1308,10 +1385,10 @@ class Capture:
                 if self.stop_evt.wait(rem + 0.5):
                     return None
         if self._nv is None or not self._nv.enabled:             # 沒開自動認碟：PWRDIS 回 L 就好，不判
-            self.log(f"第 {seq} 次 PWRDIS pattern 跑完（沒開自動認碟，不判）→ " + self._pw_level("L"))
+            self.log(f"第 {seq} 次 PWRDIS pattern 跑完（沒開自動認碟，不判）→ " + self._pw_power("L"))
             return None
         if not callable((self.cfg.get("nvme") or {}).get("reboot")):   # 沒有 PS_ON 重開：PWRDIS 回 L、主機開著 rescan
-            self.log(f"⚠ 第 {seq} 次 PWRDIS：沒有重開主機 → " + self._pw_level("L") + "，主機開著 rescan 當結果")
+            self.log(f"⚠ 第 {seq} 次 PWRDIS：沒有重開主機 → " + self._pw_power("L") + "，主機開著 rescan 當結果")
             res = self._pw_rescan(seq, "PWRDIS pattern 跑完、PWRDIS L 主機開著")
             if res is not None:
                 res = dict(res)
@@ -1433,6 +1510,36 @@ class Capture:
         ss = self.links["slave"]
         t1 = self._ramp_t1(seq)
         t_on = self._tid11_t(seq)
+        if self._half_case(seq):             # 0.116 Test ID 5 半掉電：整段階梯（往下＋底部停 1 s＋往上）都在輔畫面
+            try:
+                if getattr(self, "_slave_tb0", None) is None:
+                    self._slave_tb0 = (_tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?")))
+                td0, dl0 = self._slave_tb0[0] or 0.0, self._slave_tb0[1] or 0.0
+                td, dl = TID5_HALF_TB
+                if (td, dl) != getattr(self, "_slave_tb_cur", (td0, dl0)):
+                    _tb_pending_save(ss.model, td0, dl0)
+                    ss.w(f"TIME_DIV {td:g}")
+                    ss.w(f"TRIG_DELAY {dl:g}")
+                    self._slave_tb_cur = (td, dl)
+                    self.log(f"第 {seq} 次 Test ID 5 半掉電：輔 {td:g} s/div、觸發點（RSTn ↓）第 {5 + dl / td:g} 格"
+                             "（整段往下／底部／往上的階梯都在畫面；主照使用者時基，RSTn ↑ 在畫面外就不記）")
+            except Disconnected:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.log(f"⚠ 第 {seq} 次輔時基設定失敗：{type(e).__name__}: {e}")
+        elif (getattr(self, "_slave_tb_cur", None) is not None and getattr(self, "_slave_tb0", None) is not None
+              and t_on is None and t1 is None and self._arb_on()
+              and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") == "SV5"):
+            try:                                  # 半掉電 case 跑完、下一個 Test ID 5 case → 改回使用者時基
+                td0, dl0 = self._slave_tb0
+                if td0:
+                    ss.w(f"TIME_DIV {td0:g}")
+                    ss.w(f"TRIG_DELAY {dl0 or 0:g}")
+                    self._slave_tb_cur = (td0, dl0 or 0.0)
+            except Disconnected:
+                raise
+            except Exception:  # noqa: BLE001
+                pass
         if t_on is not None:                 # 12-10：Test ID 11 觸發在 ARB OFF（RSTn ↓）→ 觸發前包住整段 VIN ON
             try:
                 if getattr(self, "_slave_tb0", None) is None:
@@ -1529,6 +1636,74 @@ class Capture:
             except Exception:  # noqa: BLE001
                 pass
         self._gate_key = None
+
+    def _slave_self_trig(self):
+        """0.116（12-10 使用者：DUT 沒 reset 的 brownout，主 RSTn 不會觸發 → 選「不加線，各自觸發」）：
+        Test ID 12 → (輔 VIN 通道, 準位)；其他 → None"""
+        if not self._arb_on():
+            return None
+        try:
+            x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
+        except Exception:  # noqa: BLE001
+            return None
+        if x.get("tpl") != "SV12":
+            return None
+        ss = self.links["slave"]
+        ch = next((int(c) for c, nm in (self.cfg.get("chans") or {}).get(ss.model, []) if nm == "VIN"), 1)
+        try:
+            vin = float((x.get("p") or {}).get("vin") or 0) or 3.3
+        except (TypeError, ValueError):
+            vin = 3.3
+        return ch, round(SLAVE_TRIG_FRAC * vin, 3)
+
+    def _apply_slave_trig(self, ss):
+        """每次 arm 前：Test ID 12 → 輔改 C<VIN> 下降觸發；不是 → 之前改過就改回 EX10（主觸發同步）"""
+        st = self._slave_self_trig()
+        sim = bool(getattr(getattr(ss, "dev", None), "sim", False))
+        if st:
+            ch, lv = st
+            if not sim:
+                from . import settings as ST
+                for cmd in ST.trigger_cmds(ch, lv, "NEG"):
+                    ss.w(cmd)
+            if getattr(self, "_slave_own", None) != st:
+                self.log(f"Test ID 12：輔 {ss.model} 改用 C{ch} VIN 下降 {lv:g} V 自己觸發（DUT 沒 reset 也抓得到 dip）；"
+                         "主照舊 RSTn ↓（有觸發 = DUT reset），兩台時間不對齊")
+            self._slave_own = st
+            # 0.116：狀態也記在連線物件上（連線跨 run 保留）→ 排程下一個 Test ID（例 Rail Sequence）開新 Capture 時，
+            # 上一輪改回 EX10 失敗也看得到、先改回，跨台 Δt 才對得上
+            try:
+                ss.own_trig = st
+            except AttributeError:
+                pass
+        elif getattr(self, "_slave_own", None) or getattr(ss, "own_trig", None):
+            self._restore_slave_sync(ss)
+
+    def _restore_slave_sync(self, ss=None):
+        """輔觸發改回 EX10（主 AUX OUT → 輔 EXT 同步）；這個 Capture 或之前的 run 改過（連線物件 own_trig）才做"""
+        ss = ss or self.links.get("slave")
+        if not (getattr(self, "_slave_own", None) or getattr(ss, "own_trig", None)):
+            return
+        self._slave_own = None
+
+        def done():
+            try:
+                ss.own_trig = None
+            except AttributeError:
+                pass
+        try:
+            if getattr(getattr(ss, "dev", None), "sim", False):
+                done()
+                return
+            from . import settings as ST
+            bad = ST.apply_sync(ss.w, ss.q, "slave")
+            if not bad:
+                done()
+            self.log(f"輔 {ss.model} 觸發改回 EX10（主觸發同步）" + (f"：⚠ {'；'.join(bad)}" if bad else ""))
+        except Disconnected:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 輔觸發改回 EX10 失敗：{type(e).__name__}: {e}（下一個 Test ID 擷取前會再改一次；重新連線也會設回）")
 
     def _restore_timebase(self):
         tb, self._slave_tb0 = getattr(self, "_slave_tb0", None), None
@@ -1718,12 +1893,16 @@ class Capture:
         停在 0 V，只開主機，確認主機本身能開機（_arb_end 不動：之後還要回到這個 case 的 VIN）。box["dut_off"] = True"""
         from . import n6705 as N
         chans = [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
+        if self._is_pwrdis():                                # 0.116：PWRDIS 通道不是 DUT 電；DUT 由 N6705 供電才有得斷
+            chans = [self._pw_vin_ch()] if self._pw_vin_ch() else []
         if self.psu is None or not chans:
             return None
         hold = float((self.cfg.get("arb") or {}).get("off_s", OFF_S_DEF))
 
         def run():
             box["dut_off"] = True
+            if self._is_pwrdis():
+                self._pw_vin_up = False
             out = []
             for ch in chans:
                 try:
@@ -2185,7 +2364,7 @@ class Capture:
         hold = float((self.cfg.get("arb") or {}).get("off_s", OFF_S_DEF))   # 12-07：PLP 放電，0 V 停滿 off_s（預設 5 s）
 
         if self._is_pwrdis():                                # 12-09 PWRDIS：重開期間 PWRDIS 停在 L（不 disable 碟）
-            return lambda: "斷電期間 " + self._pw_level("L")
+            return lambda: "斷電期間 " + self._pw_power("L", cycle=True)    # 0.116：DUT 由 N6705 供電 → 跟主機一起上下電
 
         def run():
             out = []
@@ -2217,7 +2396,7 @@ class Capture:
             return None
         prog = lambda st, **kw: self.emit("progress", dict({"n": 0, "N": n_tot, "seq": 0, "state": st}, **kw))  # noqa: E731
         if self._is_pwrdis():                                 # 12-09：PWRDIS 先設 L（0 V、輸出 ON），碟才不會被 disable
-            self.log("Test ID 13 PWRDIS：開始前 " + self._pw_level("L"))
+            self.log("Test ID 13 PWRDIS：開始前 " + self._pw_power("L"))   # 0.116：DUT 由 N6705 供電 → VIN 也開
         prog("nvme", msg="開始前先認碟（rescan）")
         self.log("開始前先認碟：rescan → 認到 NVMe 才跑第一個 case")
         self._nv.kick(0, "開始前", 0.0)
@@ -2366,9 +2545,211 @@ class Capture:
         if not r:
             return None
         if r.get("fall_ms") is not None:
-            self.log(f"第 {seq} 次 BUSPG：RSTn ↑ 後 {r['fall_ms']:+.0f} ms 拉低（UVLO PG；拉高在 {r['rise_ms']:+.0f} ms）")
+            self.log(f"第 {seq} 次 BUSPG：{r['rise_ms']:+.0f} ms 拉高 → {r['fall_ms']:+.0f} ms 拉低（相對 RSTn ↑；UVLO PG），"
+                     f"H 維持 {r['high_ms']:.0f} ms")
         elif not r.get("high"):
             self.log(f"第 {seq} 次 BUSPG：整段沒拉高（最高 {r['max_v']:.2f} V）")
+        return r
+
+    def _slave_named(self, waves, names):
+        ss = self.links["slave"]
+        out = {}
+        for c, nm in (self.cfg.get("chans") or {}).get(ss.model, []):
+            if nm in names and (ss.model, c) in waves:
+                out[nm] = waves[(ss.model, c)]
+        return out
+
+    def _brownout(self, seq, waves, s_ok):
+        """0.116 Test ID 12（12-10 使用者：「brown out 要記錄 vbus 掉電後回來上升斜率和彈到最低的電壓、反彈回來數值，
+        同時也要記錄 buspg 行為」「假如有開 PLP rebuck mode，可直接恢復供電就不會重開 PLP」）→ wavecheck.brownout ＋ DUT 有沒有 reset
+        （主 RSTn ↓ 有觸發）＋ 判讀；不是 Test ID 12 → None"""
+        from . import wavecheck as WC
+        try:
+            tpl = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") if self._arb_on() else None
+        except Exception:  # noqa: BLE001
+            tpl = None
+        if tpl != "SV12" or not s_ok:
+            return None
+        w = self._slave_named(waves, ("VIN", "VBUS", "BUSPG"))
+        if "VIN" not in w:
+            return None
+        t, vin = w["VIN"]
+        try:
+            r = WC.brownout(t, vin, w["VBUS"][1] if "VBUS" in w and len(w["VBUS"][1]) == len(vin) else None,
+                            w["BUSPG"][1] if "BUSPG" in w and len(w["BUSPG"][1]) == len(vin) else None)
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 第 {seq} 次 brownout 分析失敗：{type(e).__name__}: {e}")
+            return None
+        if not r:
+            return None
+        if not r.get("dip"):
+            self.log(f"⚠ 第 {seq} 次 brownout：輔畫面內沒有 VIN dip（VIN {r.get('vin_base')}–{r.get('vin_min')} V）→ 這次沒記到")
+            return r
+        reset = bool(getattr(self, "_m_reset", False))
+        r["reset"] = reset
+        pg, vb = r.get("buspg") or {}, r.get("vbus") or {}
+        if not pg.get("fell"):
+            r["verdict"] = "PLP 沒接手（BUSPG 一直 H）" + ("，但 DUT reset" if reset else "")
+        elif reset:
+            r["verdict"] = "PLP 重開（DUT reset）"
+        elif pg.get("back") or vb.get("rise_vpms") is not None:
+            r["verdict"] = "直接回復（PLP 沒重開，rebuck）"
+        else:
+            r["verdict"] = "BUSPG 拉低後畫面內沒回來"
+        f = lambda x, d=3: "—" if x is None else f"{x:.{d}f}"          # noqa: E731
+        self.log(f"第 {seq} 次 brownout：VIN {f(r.get('vin_base'), 2)} → {f(r.get('vin_low'), 2)} V"
+                 + (f"（< 50 % {f(r.get('dip_ms'), 1)} ms" + (f"、共 {r['dips']} 次" if r.get("dips", 1) > 1 else "") + "）"
+                    if r.get("dip_ms") is not None else "") + f" → {r['verdict']}")
+        if vb:
+            self.log(f"第 {seq} 次 VBUS：最低 {f(vb.get('min'))} V（dip 後 {f(vb.get('t_min_ms'), 2)} ms）"
+                     + (f"、反彈到 {f(vb.get('rebound'))} V" if vb.get("rebound") is not None else "、沒有反彈")
+                     + (f"、全程最低 {f(vb.get('low_all'))} V" if vb.get("low_all") is not None and vb.get("min") is not None
+                        and vb["low_all"] < vb["min"] - 0.05 else "")
+                     + (f"；回升 {f(vb.get('rise_vpms'), 2)} V/ms（{f(vb.get('rise_from'), 2)} → {f(vb.get('end'), 2)} V，"
+                        f"10–90 % {f(vb.get('rise_t1090_ms'), 2)} ms"
+                        + (f"，VIN 回升後 {f(vb.get('rise_lag_ms'), 1)} ms 才開始" if vb.get("rise_lag_ms") is not None else "")
+                        + "）" if vb.get("rise_vpms") is not None else "；畫面內沒看到回升"))
+        if pg:
+            self.log(f"第 {seq} 次 BUSPG：" + ("dip 前就是 L" if not pg.get("was_high") else
+                                              "一直 H（沒拉低）" if not pg.get("fell") else
+                                              f"dip 後 {f(pg.get('fall_ms'), 2)} ms 拉低"
+                                              + (f"、VIN 回升後 {f(pg.get('rise_ms'), 1)} ms 拉高（L {f(pg.get('low_ms'), 1)} ms）"
+                                                 if pg.get("back") else "、畫面內沒拉回 H")))
+        return r
+
+    def _half_case(self, seq):
+        """Test ID 5 半掉電 case（steps 第一點標 half|）→ True"""
+        try:
+            x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
+            if x.get("tpl") != "SV5":
+                return False
+            _i, cfg = self._arb_build(seq, x)
+            st = getattr(cfg, "steps", None) or []
+            return bool(st) and str(st[0][3] if len(st[0]) > 3 else "").startswith("half|")
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _trip_volts(self, seq, waves, s_ok):
+        """0.116 Test ID 5（12-10 使用者：「Reset（來自 MP5519）量測，也用半掉電方式去試 release 和 reset 觸發電壓。
+        並記錄拉 high 觸發電壓，和拉 low 觸發電壓」）→ BUSPG（輔，MP5519 PG）／RSTn（主）拉 low／拉 high 那一刻的 VIN（輔 VIN）。
+        → {"BUSPG": {...}, "RSTn": {...}}；不是 Test ID 5 → None"""
+        from . import wavecheck as WC
+        try:
+            tpl = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") if self._arb_on() else None
+        except Exception:  # noqa: BLE001
+            tpl = None
+        if tpl != "SV5" or not s_ok:
+            return None
+        w = self._slave_named(waves, ("VIN", "BUSPG"))
+        if "VIN" not in w:
+            return None
+        tv, vin = w["VIN"]
+        out = {}
+        ms = self.links["master"]
+        rst = next(((ms.model, c) for c, nm in (self.cfg.get("chans") or {}).get(ms.model, []) if nm == "RSTn"), None)
+        for nm, wv in (("BUSPG", w.get("BUSPG")), ("RSTn", waves.get(rst) if rst else None)):
+            if wv is None:
+                continue
+            try:
+                r = WC.trips(wv[0], wv[1], tv, vin)
+            except Exception as e:  # noqa: BLE001
+                self.log(f"⚠ 第 {seq} 次 {nm} 觸發電壓分析失敗：{type(e).__name__}: {e}")
+                continue
+            if r:
+                out[nm] = r
+        if not out:
+            return None
+        ref = {}
+        try:
+            vn = self._vin_nominal(int(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("ch", 1))) or 0
+            if 0 < vn < 6:
+                from . import designref as DR
+                for row in DR.vin_limits("PJ2"):
+                    if "VBUS_DET" in row["name"]:
+                        ref["fall"] = (row["lo"], row["hi"])
+                    elif "BUSPG release" in row["name"]:
+                        ref["rise"] = (row["lo"], row["hi"])
+        except Exception:  # noqa: BLE001
+            ref = {}
+        f = lambda x: "—" if x is None else f"{x:.3f}"          # noqa: E731
+        for nm, r in out.items():
+            parts = []
+            if r.get("fall_v") is not None:
+                rg = ref.get("fall") if nm == "BUSPG" else None
+                parts.append(f"拉 low 觸發 VIN {f(r['fall_v'])} V" + (f"（設計 VBUS_DET {rg[0]:.2f}–{rg[1]:.2f} V，參考）" if rg else ""))
+            if r.get("rise_v") is not None:
+                rg = ref.get("rise") if nm == "BUSPG" else None
+                parts.append(f"拉 high 觸發 VIN {f(r['rise_v'])} V" + (f"（設計 release {rg[0]:.2f}–{rg[1]:.2f} V，參考）" if rg else ""))
+            if r.get("hyst_v") is not None:
+                parts.append(f"遲滯 {r['hyst_v'] * 1e3:.0f} mV")
+            if not parts:
+                parts.append("畫面內沒有轉態" + ("（一直 H）" if r.get("was_high") else "（一直 L）"))
+            self.log(f"第 {seq} 次 {nm}{'（MP5519 PG）' if nm == 'BUSPG' else ''}：" + "、".join(parts))
+        if ref:
+            out["ref"] = {k: [round(a, 4), round(b, 4)] for k, (a, b) in ref.items()}
+        return out
+
+    def _plp_events(self, seq, waves, s_ok):
+        """0.116（12-10 使用者：「這個可以跟 MP5519 design spec 弄一個表格實測／spec 對比」）→ 輔 VIN／VBUS／BUSPG／IBUS 的
+        MP5519 實測點（wavecheck.plp_events；同一台示波器，不受主／輔對不對齊影響）＋ log 對 spec（designref.plp_spec）。
+        不是 PJ2（VIN 標稱 ≥ 6 V）、沒有 ARB Test ID 參數或輔沒觸發 → None"""
+        from . import designref as DR
+        from . import wavecheck as WC
+        if not s_ok or not self._arb_on():
+            return None
+        try:
+            vn = float(((((self.cfg.get("arb") or {}).get("chans") or [{}])[0]).get("p") or {}).get("vin") or 0) or None
+        except (TypeError, ValueError):
+            vn = None
+        sp = DR.plp_spec(vn) if vn else None
+        if sp is None:
+            return None
+        w = self._slave_named(waves, ("VIN", "VBUS", "BUSPG", "IBUS"))
+        if "VIN" not in w or "VBUS" not in w:
+            return None
+        t, vin = w["VIN"]
+        n = len(vin)
+
+        def same(k):
+            return w[k][1] if k in w and len(w[k][1]) == n else None
+        try:
+            r = WC.plp_events(t, vin, same("VBUS"), same("BUSPG"), same("IBUS"), uvlo_v=sp["mp_uvlo_r"][1],
+                              uvlo_span=(sp["mp_uvlo_r"][0], sp["mp_uvlo_r"][2]))
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 第 {seq} 次 MP5519 分析失敗：{type(e).__name__}: {e}")
+            return None
+        if not r:
+            return None
+        mk = {"in": "✓", "high": "⚠ 偏高", "low": "⚠ 偏低"}
+        rg = lambda x: f"{x[0]:.3f}–{x[2]:.3f} V"                  # noqa: E731
+        parts = []
+        on = r.get("on") or {}
+        if on.get("tpor_ms") is not None and DR.tpor_ok(on, sp):
+            parts.append(f"VIN 過 {sp['mp_uvlo_r'][1]:g} V → VBUS 10 % {on['tpor_ms']:.2f} ms（t_TPOR typ {sp['tpor_ms']:g} ms）")
+            if on.get("dvdt_ms") is not None:
+                parts.append(f"VBUS 10→90 % {on['dvdt_ms']:.2f} ms（t_DVDT typ {sp['dvdt_ms']:g} ms）" if on.get("vin_settled")
+                             else f"VBUS 10→90 % {on['dvdt_ms']:.2f} ms（跟著 VIN 斜坡，不是 soft-start）")
+        for k, nm in (("pg_rise", "BUSPG ↑"), ("pg_back", "BUSPG 回 H")):
+            x = r.get(k) or {}
+            if x.get("vbus") is not None:
+                parts.append(f"{nm} 時 VBUS {x['vbus']:.3f} V" + ("（VBUS 早就穩了才拉高，不是門檻點）" if x.get("settled") else
+                                                                f"（release {rg(sp['rel'])} {mk[DR.in_spec(x['vbus'], sp['rel'])]}）"))
+        f = r.get("pg_fall") or {}
+        if f.get("vbus") is not None:
+            parts.append(f"BUSPG ↓ 時 VBUS {f['vbus']:.3f} V（VBUS_DET {rg(sp['det'])} {mk[DR.in_spec(f['vbus'], sp['det'])]}）")
+            u = sp["pmic_uvlo_f"]
+            if f.get("vbus_min") is not None:
+                parts.append(f"接手最低 {f['vbus_min']:.3f} V（RT5147 UVLO ↓ max {u[2]:g} V "
+                             + ("✓" if f["vbus_min"] > u[2] else "⚠ 低於 min" if f["vbus_min"] < u[0] else "⚠ 落在範圍內") + "）")
+            if f.get("reg") is not None:
+                parts.append(f"PLP 穩壓 {f['reg']:.3f} V（VBUS_REG {rg(sp['reg'])} {mk[DR.in_spec(f['reg'], sp['reg'])]}）")
+            if f.get("plp_ms") is not None:
+                end = {"down": "PLP 放完", "up": "VIN 接回", "end": "畫面結束還在穩壓"}.get(f.get("plp_end"), "")
+                hd = sp["hold"]((r.get("pre") or {}).get("p_w")) if f.get("plp_end") == "down" else None
+                parts.append(f"{f['plp_ms']:.0f} ms 後{end}" + (f"（負載 {r['pre']['p_w']:.2f} W 設計撐住 typ {hd[0]:g}／worst {hd[1]:g} ms）"
+                                                               if hd else ""))
+        if parts:
+            self.log(f"第 {seq} 次 MP5519：" + "、".join(parts))
         return r
 
     def _vin_slew(self, seq, waves, s_ok):
@@ -2583,6 +2964,7 @@ class Capture:
             self._arb_prepare(seq)                                 # 先下電（要的話），再 arm
             self._case_timebase(seq)                               # 12-07 Ramp：輔時基包住整段 VIN ramp、Mean 依上／下電
         self._apply_trig(ms)
+        self._apply_slave_trig(ss)                                 # 0.116：Test ID 12 輔用 VIN ↓ 自己觸發
         self._pm_show()
         prog("arming")
         a_s = arm_single(ss, self.stop_evt)                        # 輔先 arm
@@ -2623,6 +3005,8 @@ class Capture:
                 hit = wait_trig(ms, tmo, self.stop_evt)
                 if hit:
                     break
+                if getattr(self, "_slave_own", None) and wait_trig(ss, 0.5, self.stop_evt):
+                    break                                           # 0.116 Test ID 12：輔已抓到 VIN dip（DUT 沒 reset）→ 不重跑 ARB
             if pwd:
                 pass                                               # 12-09 PWRDIS：pattern 跑完才重開主機認碟（_pw_collect）
             elif self._arb_off:
@@ -2637,12 +3021,18 @@ class Capture:
         if not (hit if hit is not None else wait_trig(ms, tmo, self.stop_evt)):
             if not (arb_info and c.get("force_on_miss", True)):
                 raise TriggerTimeout(f"等主觸發逾時 {tmo:g} s" + ("（ARB 跑完主都沒觸發）" if arb_info else ""))
-            self.log(f"⚠ 第 {seq} 次：ARB 跑完 {tmo:g} s 內主沒觸發（{self._arb_txt}）→ 強制擷取（FRTR）並存波形")
+            if getattr(self, "_slave_own", None):
+                self.log(f"第 {seq} 次：主 RSTn 沒觸發 = DUT 沒 reset（{self._arb_txt}）→ 主強制擷取（FRTR），輔用 VIN ↓ 觸發的波形照存")
+            else:
+                self.log(f"⚠ 第 {seq} 次：ARB 跑完 {tmo:g} s 內主沒觸發（{self._arb_txt}）→ 強制擷取（FRTR）並存波形")
             prog("waiting", msg="沒觸發 → 強制擷取")
             if not self._force(ms):
                 raise TriggerTimeout(f"等主觸發逾時 {tmo:g} s，強制擷取（FRTR）也沒完成")
             forced = True
         self._trig_how = "未觸發 → 強制擷取" if forced else "主觸發"
+        if getattr(self, "_slave_own", None):                     # 0.116 Test ID 12：輔 VIN ↓、主 RSTn ↓ 各自觸發
+            self._trig_how = "輔 VIN ↓ 觸發；主 " + ("沒觸發（DUT 沒 reset）→ 強制擷取" if forced else "RSTn ↓ 觸發（DUT reset）")
+        self._m_reset = not forced
         t_trig = _dt.datetime.now()
         s_wait = SLAVE_WAIT_S
         if not forced and self._ramp_t1(seq) is not None:          # 12-08：Ramp down 輔觸發後要收到 VBUS 放電到 0 V
@@ -2733,6 +3123,8 @@ class Capture:
         try:                                       # 12-04：主＋輔疊同一張（報告 Power On 圖）＋各通道最後 25 % 平均（Test Result 表）
             de0 = ((arb_info or {}).get("channels") or [{}])[0]
             ttl = f"#{seq}　" + (de0.get("case_label") or "") + f"　{t_trig:%H:%M:%S}"
+            if getattr(self, "_slave_own", None):
+                ttl += "　（主 RSTn／輔 VIN ↓ 各自觸發，時間不對齊）"
             if getattr(self, "_combo_lim", None) is None:     # 整輪固定刻度（12-04：「每張圖位置不一樣」）
                 self._combo_lim = self._combo_limits(ms, ss, waves)
             xl = self._combo_lim[0]
@@ -2750,6 +3142,9 @@ class Capture:
         slew = self._vin_slew(seq, waves, s_ok)
         edge = self._wave_edges(seq, waves)                         # 12-10「全面檢查波形完整抓取」
         buspg = self._buspg_fall(seq, waves, s_ok)                  # 12-10 Test ID 10：UVLO PG 拉低
+        brown = self._brownout(seq, waves, s_ok)                    # 0.116 Test ID 12：VBUS 最低／反彈／回升、BUSPG、有沒有 reset
+        trips = self._trip_volts(seq, waves, s_ok)                  # 0.116 Test ID 5：BUSPG／RSTn 拉 low／拉 high 觸發電壓
+        plp = self._plp_events(seq, waves, s_ok)                    # 0.116 MP5519 實測點（spec 對比表）
         if self._ramp_t1(seq) is not None and s_ok:                # 12-08：Ramp VIN 放大圖（slew）＋ Ramp down VBUS 放電
             try:
                 named = {nm: waves[(m, ch)] for m in (ss.model, ms.model) for ch, nm in c["chans"].get(m, [])
@@ -2785,7 +3180,10 @@ class Capture:
         # ---- 上／下電方向（決定要不要自動認碟）＋ 各 rail Rise／Fall／Δt 整理表（12-02 簡化：不再存 P 量測、時序圖、突波雜訊、規格判比）
         sq_rows = []
         try:
-            sq_rows = SQ.analyze(waves, SQ.default_rails(self._vnom(seq)), ref=c.get("ref", "VIN"), direction="auto")
+            wq = waves
+            if getattr(self, "_slave_own", None):                 # 0.116：主／輔不同步 → 跨台 Δt 沒意義，只算輔
+                wq = {k: v for k, v in waves.items() if k[0] == ss.model}
+            sq_rows = SQ.analyze(wq, SQ.default_rails(self._vnom(seq)), ref=c.get("ref", "VIN"), direction="auto")
             dirn = SQ.direction_of(sq_rows)
         except Exception as e:  # noqa: BLE001
             dirn = ""
@@ -2823,6 +3221,14 @@ class Capture:
             info["edge"] = edge                                  # 12-10：畫面邊緣還在變的通道（可能沒抓完整）
         if buspg:
             info["buspg"] = buspg                                # 12-10 Test ID 10：BUSPG 拉高／拉低時間（相對 RSTn ↑）
+        if brown:
+            info["brownout"] = brown                             # 0.116 Test ID 12
+        if trips:
+            info["trips"] = trips                                # 0.116 Test ID 5
+        if plp:
+            info["plp"] = plp                                    # 0.116 MP5519 實測點（報告 spec 對比表）
+        if getattr(self, "_slave_own", None):
+            info["sync"] = False                                 # 0.116：主／輔各自觸發，時間不對齊
         if arb_info:
             info["arb"] = arb_info
         if nvme_res is not None:

@@ -68,6 +68,8 @@ def HP_LONG_S():
 # 0.115（12-10 使用者：「明天直接改回 pwrsw 控制好了，pson 就不控制」「直接先改 code」）：每個 case 一律「OS 關機 → PWR_SW 開機」，
 # PS_ON 繼電器完全不動（拿掉 ④ PS_ON 通道／接法、💡 PS_ON、「重開主機」選單；舊設定檔的 rl_ps_*／nvme_reboot_how 不讀）
 REBOOT_TXT = "OS 關機 → PWR_SW 開機"
+# 0.116（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」→ Pattern 預設改 1–10）：設定檔存的是舊預設 → 換新預設
+ARB_OLD_DEFAULTS = {"arb_SV12_pat": "1/2/3/4"}
 # 12-09 使用者：「採用 1 方式」→ 預設改「主機開機瞬間上電」；設定鍵改 nvme_dut_on_v2（舊鍵存的是之前的預設，不沿用）
 SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv_v2", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
@@ -78,6 +80,23 @@ SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level"
              "dut_model", "dut_cap", "dut_rev", "operator",
              "sched")                                                     # 12-08：Test ID 排程            # 12-07：型號／容量／PCBA 版本／測試人員（同 All in Test）
 
+
+def pwrdis_chans(p):
+    """0.116 Test ID 13 參數 → (PWRDIS 通道, DUT 供電通道 或 None＝主機板供電)；不合法 → ValueError（12-10 使用者：
+    「PWRDIS 行為會從 CH3 造 ARB，然後 M.2 由 CH1 供電 3V3 VIN」）"""
+    def one(k, dflt):
+        try:
+            return int(float(str(p.get(k) if p.get(k) not in (None, "") else dflt)))
+        except ValueError:
+            raise ValueError(f"Test ID 13 {k}：通道要填 1–4") from None
+    pch, vch = one("pch", 3), one("vch", 1)
+    if pch not in (1, 2, 3, 4):
+        raise ValueError("Test ID 13 PWRDIS 通道只能 1–4")
+    if vch not in (0, 1, 2, 3, 4):
+        raise ValueError("Test ID 13 DUT 供電通道只能 0（主機板）或 1–4")
+    if vch == pch:
+        raise ValueError(f"Test ID 13 PWRDIS 通道跟 DUT 供電通道不能都是 CH{pch}")
+    return pch, (vch or None)
 
 class _HostS:
     """給 u2core.osswitch.row 用的 S：其他都交給 All in Test 共用的 shared S，只有
@@ -249,6 +268,8 @@ class WaveSaverUI(tk.Tk):
                     pass
         for k, val in (d.get("arb_params") or {}).items():
             if k in self.v:
+                if str(val).strip() == ARB_OLD_DEFAULTS.get(k):    # 0.116：存的是舊預設 → 用新預設（使用者沒改過）
+                    continue
                 try:
                     self.v[k].set(val)
                 except (tk.TclError, ValueError):
@@ -573,7 +594,7 @@ class WaveSaverUI(tk.Tk):
         ("SV10", "Test ID 10", "Voltage margin", "≡", "#0969da"),
         ("SV11", "Test ID 11", "Instant ON/OFF", "⚡", "#0550ae"),
         ("SV12", "Test ID 12", "Brownout", "▼", "#bc4c00"),
-        ("SV13", "Test ID 13", "PWRDIS", "⏻", "#cf222e"),     # 12-09：N6705 只打 PWRDIS，DUT 主機板供電
+        ("SV13", "Test ID 13", "PWRDIS", "⏻", "#cf222e"),     # 12-09：N6705 打 PWRDIS；0.116：PWRDIS CH3、DUT VIN CH1
         ("CUSTOM", "自訂 ARB", "N6705 全部形狀", "✎", "#0077B3"),
     )
 
@@ -1112,9 +1133,11 @@ class WaveSaverUI(tk.Tk):
             self._cham_rows(par, (len(T.FIELDS.get(tpl, [])) + 3) // 4 * 2)
         if tpl == T.PWRDIS:                            # 12-09：接線／觸發提醒
             lb = ttk.Label(par, foreground="#9a6700", justify="left", text=(
-                "PWRDIS：N6705 上面選的輸出通道只接 M.2 PWRDIS（L = 0 V、H = PWRDIS High），DUT 吃主機板 M.2 槽電（N6705 不供 DUT）。\n"
-                "每個 case：主機在 Start 準位開好機 → arm → 跑 pattern（擷取第一個觸發）→ 跑完重開主機（OS 關機 → PWR_SW 開機，PWRDIS L）認碟 = 結果。\n"
-                "觸發：VIN 是主機板 3.3 V 不會動 → ③ 主觸發改 RSTn 或 VBUS（PWRDIS H 時掉下來）；I/O Run／Verify 本工具不跑（略過）。"))
+                "PWRDIS：「PWRDIS 通道」（預設 CH3）只接 M.2 PWRDIS（L = 0 V、H = PWRDIS High）；M.2 VIN 由「DUT 供電通道」"
+                "（預設 CH1）供 DUT VIN（3.3 V），填 0 = 主機板 M.2 槽供電。兩個都用這裡的參數，不用上面選的輸出通道。\n"
+                "每個 case：主機在 Start 準位開好機 → arm → 跑 pattern（擷取第一個觸發）→ 跑完重開主機（OS 關機 → PWR_SW 開機，PWRDIS L）"
+                "認碟 = 結果；重開時主機關著那段 DUT VIN 先放電到 0 V，按下開機那一刻才上電。\n"
+                "觸發：pattern 期間 VIN 不會動 → ③ 主觸發改 RSTn 或 VBUS（PWRDIS H 時掉下來）；I/O Run／Verify 本工具不跑（略過）。"))
             lb.grid(row=(len(T.FIELDS.get(tpl, [])) + 3) // 4 * 2, column=0, columnspan=4, sticky="w", pady=(2, 4))
 
     # ---- 溫箱 SU-221（12-07 使用者：「在 DC margin 加入 SU-221 0/25/50 degree 控制，會量三種溫度下的 DC margin」）
@@ -1536,6 +1559,8 @@ class WaveSaverUI(tk.Tk):
         T = self._T
         ch = self._arb_sel_ch()
         tpl, p = self._arb_params()
+        if tpl == T.PWRDIS:                       # 0.116：PWRDIS 用自己的通道（預設 CH3），DUT VIN 另一個通道（預設 CH1）
+            ch, _vch = pwrdis_chans(p)
         ns = T.n_sweep(tpl, p)
         run = self._case_selected(ns) if tpl != "CUSTOM" else [0]
         if not run:
@@ -1557,6 +1582,8 @@ class WaveSaverUI(tk.Tk):
                 except Exception:  # noqa: BLE001
                     pass
         lb = self.v["arb_lb"].get().strip() or self.ARB_CH_LABEL.get(ch, f"CH{ch}")
+        if tpl == T.PWRDIS:
+            lb = "PWRDIS"
         return {"chans": [{"ch": ch, "label": lb, "tpl": tpl, "p": p, "keep_v": keep}], "sweep_mode": "each",
                 "nsweep": len(run), "cases": run if len(run) < ns else [],
                 "end": "keep" if self.v["arb_end"].get().startswith("維持") else "off"}

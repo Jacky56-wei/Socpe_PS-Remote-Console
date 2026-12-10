@@ -180,5 +180,117 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(called, [])
 
 
+class FakePsuAll:
+    """記下全部 SCPI（含通道）；MEAS 讀回 0 V（放電馬上到）"""
+    up = True
+
+    def __init__(self):
+        self.cmds = []
+
+    def call(self, f):
+        outer = self
+
+        class D:
+            def w(_s, c):
+                outer.cmds.append(c)
+
+            def q(_s, c):
+                return "0.0"
+        return f(D())
+
+    def volts(self):
+        return [c for c in self.cmds if c.startswith("VOLT ")]
+
+
+def _cap_vin(reboot, item="2", **p):
+    from scope_wave_saver.capture import Capture
+    cfg = {"nvme": {"reboot": reboot, "gate": True, "fail_s": 180},
+           "arb": {"chans": [{"ch": 3, "tpl": "SV13", "p": dict(P, item=item, **p)}], "off_s": 0.05, "end": "off"}}
+    cap = Capture({}, cfg, log=lambda *_: None, psu=FakePsuAll())
+    cap.run_dir = tempfile.mkdtemp()
+    cap._nv = FakeNv()
+    logs = []
+    cap.log = logs.append
+    return cap, logs
+
+
+class DutVinFromN6705Test(unittest.TestCase):
+    """0.116（12-10 使用者：「PWRDIS 行為會從 CH3 造 ARB，然後 M.2 由 CH1 供電 3V3 VIN」）"""
+
+    def test_defaults_and_gui_channels(self):
+        self.assertEqual((P["pch"], P["vch"], P["vin"]), ("3", "1", "3.3"))
+        from scope_wave_saver.gui import pwrdis_chans
+        self.assertEqual(pwrdis_chans(P), (3, 1))
+        self.assertEqual(pwrdis_chans(dict(P, vch="0")), (3, None))            # 0 = 主機板供電（照舊）
+        with self.assertRaises(ValueError):
+            pwrdis_chans(dict(P, vch="3"))                                     # 同一個通道不行
+        with self.assertRaises(ValueError):
+            pwrdis_chans(dict(P, pch="5"))
+
+    def test_reboot_vin_off_then_on_at_boot(self):
+        order = []
+
+        def reboot(log, stop_evt, during_off=None, on_boot=None, **kw):
+            order.append(("off", during_off()))
+            order.append(("boot", on_boot()))                                  # PWR_SW 按下那一刻
+            return True, "主機已連回"
+        cap, logs = _cap_vin(reboot, item="4")                                  # PWRDIS-4 = H:Start
+        self.assertEqual(cap._pw_vin_ch(), 1)
+        cap._pw_begin(1)
+        off, boot = order[0][1], order[1][1]
+        self.assertIn("CH1 DUT VIN 放電到 0.000 V、停 0.05 s", off)            # 主機關著：DUT 先斷電
+        self.assertIn("CH3 PWRDIS H", off)                                    # 斷電期間設 Start 準位
+        self.assertNotIn("DUT VIN 3.3 V ON", off)                             # 主機 S5 時 DUT 不上電
+        self.assertEqual(boot, "CH1 DUT VIN 3.3 V ON（讀回 0.000 V）")          # 開機那一刻才上電
+        self.assertEqual(cap.psu.volts(), ["VOLT 0,(@1)", "VOLT 3.3,(@3)", "VOLT 3.3,(@1)"])
+        self.assertTrue(cap._pw_vin_up)
+        self.assertTrue(any("CH1 DUT VIN 先放電，按下開機那一刻才上電" in x for x in logs))
+
+    def test_old_reboot_without_on_boot(self):
+        def reboot(log, stop_evt, during_off=None, boot_s=None, retries=None):   # 舊版：不收 on_boot
+            return True, during_off()
+        cap, _l = _cap_vin(reboot)
+        ok, msg = cap._pw_reboot(1, "L", "test")
+        self.assertTrue(ok)
+        self.assertIn("CH1 DUT VIN 3.3 V ON", msg)                             # 關機期間最後就回 VIN
+        self.assertEqual(cap.psu.volts(), ["VOLT 0,(@1)", "VOLT 0,(@3)", "VOLT 3.3,(@1)"])
+
+    def test_precheck_turns_vin_on_once(self):
+        cap, _l = _cap_vin(lambda *a, **k: (True, ""))
+        t1 = cap._pw_power("L")
+        self.assertIn("CH3 PWRDIS L", t1)
+        self.assertIn("CH1 DUT VIN 3.3 V ON", t1)
+        t2 = cap._pw_power("L")
+        self.assertNotIn("DUT VIN", t2)                                        # 已經開著 → 不再送
+        self.assertEqual(cap.psu.volts(), ["VOLT 0,(@3)", "VOLT 3.3,(@1)", "VOLT 0,(@3)"])
+
+    def test_motherboard_power_unchanged(self):
+        seen = []
+
+        def reboot(log, stop_evt, during_off=None, **kw):
+            seen.append(during_off())
+            self.assertNotIn("on_boot", kw)
+            return True, "主機已連回"
+        cap, _l = _cap_vin(reboot, vch="0")
+        self.assertIsNone(cap._pw_vin_ch())
+        cap._pw_reboot(1, "H", "test")
+        self.assertEqual(seen, ["關機期間 CH3 PWRDIS H（3.3 V，讀回 0.000 V）"])
+        self.assertEqual(cap.psu.volts(), ["VOLT 3.3,(@3)"])
+        self.assertIsNone(cap._dut_zero_fn({}))                                 # 主機板供電：沒有 DUT 電可斷
+
+    def test_dut_zero_and_end_off(self):
+        cap, logs = _cap_vin(lambda *a, **k: (True, ""))
+        fn = cap._dut_zero_fn({})
+        self.assertIn("CH1 放電到", fn())                                       # 重試時斷的是 DUT VIN（CH1），不是 PWRDIS
+        cap.psu.cmds.clear()
+        cap._arb_safe("結束")
+        self.assertIn("OUTP OFF,(@1)", cap.psu.cmds)                            # 結束後＝輸出 OFF → DUT VIN 也關
+        self.assertTrue(any("CH1 DUT VIN 輸出 OFF" in x for x in logs))
+        cap.cfg["arb"]["end"] = "keep"
+        cap.psu.cmds.clear()
+        cap._arb_safe("結束")
+        self.assertNotIn("OUTP OFF,(@1)", cap.psu.cmds)
+
+
 if __name__ == "__main__":
     unittest.main()
