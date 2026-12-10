@@ -63,8 +63,14 @@ FIXED_RISE_CH = (9, 10)               # CH9 VIN、CH10 VBUS
 FIXED_DT = (9, 10, "90,90")           # Δ Time：CH9 → CH10
 
 
-def fixed_rows(model, nch=None):
-    """這台示波器固定要開的 P 列（12 CH 編號換成這台的 C 編號）：先 Mean，再 Rise，再 Δ Time；不在這台的通道跳過"""
+# 2026-12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ Test ID 11（Instant ON/OFF）多一列
+# CH9 VIN Width（50 % 上升 → 50 % 下降 = VIN ON 時間，對 ARB 的 t ON 10/20/30/40/150/250 ms）
+TPL_EXTRA = {"SV11": [(9, "WID")]}
+
+
+def fixed_rows(model, nch=None, tpl=None):
+    """這台示波器固定要開的 P 列（12 CH 編號換成這台的 C 編號）：先 Mean，再 Rise，再 Δ Time；
+    tpl 有給 → 再加這個 Test ID 的額外列（TPL_EXTRA，例 Test ID 11 VIN Width）；不在這台的通道跳過"""
     base = CH_BASE.get(model, 0)
     n = nch or {"8208HD": 8, "6104B": 4}.get(model, 8)
     loc = lambda g: g - base if 1 <= g - base <= n else None   # noqa: E731
@@ -75,6 +81,8 @@ def fixed_rows(model, nch=None):
     a, b, lv = FIXED_DT
     if loc(a) and loc(b):
         rows.append({"on": True, "src1": f"C{loc(a)}", "src2": f"C{loc(b)}", "level": lv, "param": "DTLEV"})
+    rows += [{"on": True, "src1": f"C{loc(g)}", "src2": NONE, "level": "", "param": prm}
+             for g, prm in TPL_EXTRA.get(tpl or "", []) if loc(g)]
     return rows
 
 

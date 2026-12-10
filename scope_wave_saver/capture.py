@@ -183,7 +183,10 @@ PLP_HOLD_GUESS_S = 0.5   # Ramp down：VIN 掉到 0 之後 DUT PLP 撐住 RSTn �
 VBUS_DIS_GUESS_S = 2.0   # Ramp down：RSTn ↓ 之後 VBUS 放電到 0 V 的時間（第一次猜；之後由波形量到的值更新）
 VBUS_DIS_MAX_S = 20.0    # 上限（輔時基不會開到超過約 30 s 的畫面）
 VBUS_ZERO_V = 0.2        # VBUS ≤ 這個電壓算「放電到 0 V」（12-08 使用者：主機板漏電改善後 VBUS 殘留約 100 mV → 門檻 0.1 → 0.2 V）
-SLAVE_TB_STD = {"SV10": (0.05, 0.2)}   # 12-08：Test ID 10 輔 6104B 標準時基（s/div, Delay s）
+SLAVE_TB_STD = {"SV10": (0.05, 0.2),   # 12-08：Test ID 10 輔 6104B 標準時基（s/div, Delay s）
+                # 12-10 使用者：「test id 11 6104 要再往左移 300 ms」（實機 Case 4：觸發 RSTn ↑ 在第 9 格，前面 450 ms 都是 0 V、
+                # VIN ON 脈衝只剩右邊 50 ms 看不到關掉）→ Delay 0.2 → −0.1 s：觸發點第 3 格，前 150 ms、後 350 ms，整段 ON（最長 250 ms）＋關掉都在畫面
+                "SV11": (0.05, -0.1)}
 PRE_STEADY_DIV = 0.8     # Ramp down：VIN 開始掉之前至少留 0.8 格穩態（P Mean 量 VIN 下電前電壓、slew 抓起點電壓）
 
 
@@ -493,10 +496,13 @@ class Capture:
         if not self.cfg.get("pmeas", True):
             return
         slope = str((self.cfg.get("trig") or {}).get("slope") or "POS")
+        tpl = (((self.cfg.get("arb") or {}).get("chans") or [{}])[0] or {}).get("tpl") if self.cfg.get("arb") else None
         for ln in self.links.values():
             m = ln.model
             try:
-                slots = PM.parse(PM.fixed_rows(m), m, NCH.get(m, 8))
+                slots = PM.parse(PM.fixed_rows(m, tpl=tpl), m, NCH.get(m, 8))   # 12-10：Test ID 11 加 VIN Width（ON 時間）
+                if any(s_["param"] == "WID" for s_ in slots):
+                    self.log(f"{m}：Test ID 11 加量 VIN ON 時間（Width 50 %）")
                 # 12-07：Mean 只算穩定段（觸發 ↑ → 觸發後到右緣；↓ → 左緣到觸發前），用這台目前的 T/div／Delay
                 gate = ln.call(lambda d, s=slope: PM.mean_gate(_tnum(d.q("TIME_DIV?")), _tnum(d.q("TRIG_DELAY?")), s))
                 PM.apply_gate(slots, gate)
@@ -514,7 +520,7 @@ class Capture:
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ {m} P 量測設定失敗（擷取照常、改 PC 計算）：{type(e).__name__}: {e}")
                 try:
-                    self._pm_slots[m] = PM.parse(PM.fixed_rows(m), m, NCH.get(m, 8))
+                    self._pm_slots[m] = PM.parse(PM.fixed_rows(m, tpl=tpl), m, NCH.get(m, 8))
                 except Exception:  # noqa: BLE001
                     pass
 
@@ -578,7 +584,8 @@ class Capture:
             if sig not in NAMES.get(m, []):
                 continue
             v = r["示波器值"] if r["示波器值"] is not None else r["PC 計算"]
-            name = {"MEAN": "Mean", "RISE": "Rise", "DELTA_TIME": "Δt→" + r["訊號"].split(" → ")[-1]}.get(r["參數"], r["參數"])
+            name = {"MEAN": "Mean", "RISE": "Rise", "WID": "ON 時間",
+                    "DELTA_TIME": "Δt→" + r["訊號"].split(" → ")[-1]}.get(r["參數"], r["參數"])
             out.setdefault((m, NAMES[m].index(sig) + 1), []).append(f"{r['P']} {name} {FG.pm_text(v, r['單位'])}")
         return out
 
@@ -614,7 +621,7 @@ class Capture:
         def fmt(r):
             from . import figs as FG
             return FG.pm_text(r["示波器值"] if r["示波器值"] is not None else r["PC 計算"], r["單位"])
-        tm = [f"{r['訊號']} {'Rise' if r['參數'] == 'RISE' else 'Δt'} {fmt(r)}" for r in rows if r["參數"] != "MEAN"]
+        tm = [f"{r['訊號']} {({'RISE': 'Rise', 'WID': 'ON 時間'}).get(r['參數'], 'Δt')} {fmt(r)}" for r in rows if r["參數"] != "MEAN"]
         if tm:
             self.log(f"第 {seq} 次 P 量測：" + "、".join(tm))
         cols = list(rows[0])
@@ -1398,7 +1405,8 @@ class Capture:
 
     def _std_slave_timebase(self):
         """12-08 使用者：「我有調到 6104 水平，跑 margin 要調回來正確」→ Test ID 10 開始前輔 6104B 時基一律設成標準值
-        （SLAVE_TB_STD：0.05 s/div、Delay 0.2 s = 觸發點第 9 格，前面 450 ms 看上電前、後面 50 ms 量穩態）；不一樣才送、log 註明原本的"""
+        （SLAVE_TB_STD：0.05 s/div、Delay 0.2 s = 觸發點第 9 格，前面 450 ms 看上電前、後面 50 ms 量穩態）；不一樣才送、log 註明原本的。
+        12-10：Test ID 11 也設（0.05 s/div、Delay −0.1 s = 觸發點第 3 格，看得到整段 VIN ON 與關掉）"""
         try:
             tpl = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl")
         except Exception:  # noqa: BLE001

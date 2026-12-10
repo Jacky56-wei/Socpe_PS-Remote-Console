@@ -33,6 +33,30 @@ class FixedRowsTest(unittest.TestCase):
         self.assertEqual((sl[5]["lv1"], sl[5]["lv2"]), (90.0, 90.0))
         self.assertNotIn(4, [s["ch1"] for s in sl])                        # CH12 IBUS 不量
 
+    def test_tid11_vin_width(self):
+        """12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ 6104B P7 = Width C1 VIN；其他 Test ID、主機不加"""
+        sl = PM.parse(PM.fixed_rows("6104B", tpl="SV11"), "6104B", 4)
+        self.assertEqual((sl[6]["p"], sl[6]["param"], sl[6]["ch1"], sl[6]["where"]), (7, "WID", 1, "scope"))
+        self.assertEqual(len(sl), 7)
+        cmds = PM.setup_cmds(sl, PM.inst_max("6104B"))
+        self.assertIn('VBS \'app.Measure.P7.ParamEngine = "Width"\'', cmds)
+        self.assertIn("VBS 'app.Measure.P7.View = True'", cmds)
+        self.assertEqual(len(PM.fixed_rows("6104B", tpl="SV3")), 6)
+        self.assertEqual(PM.fixed_rows("8208HD", tpl="SV11"), PM.fixed_rows("8208HD"))
+        # Mean Gate 不套到 Width（整段 ON 脈衝都要在量測範圍）
+        PM.apply_gate(sl, PM.mean_gate(0.05, 0.2, "NEG"))
+        self.assertIsNone(sl[6].get("gate"))
+
+    def test_tid11_width_pc(self):
+        """PC 計算：VIN 0 → 3.3 V 維持 150 ms → 0 V，Width = 150 ms"""
+        import numpy as np
+        t = np.linspace(-0.4, 0.05, 45001)
+        y = np.where((t >= -0.3) & (t < -0.15), 3.3, 0.0)
+        sl = PM.parse(PM.fixed_rows("6104B", tpl="SV11"), "6104B", 4)
+        r = PM.measure(sl, {1: (t, y)}, {})
+        self.assertAlmostEqual(r[6]["pc"], 0.15, delta=2e-5)
+        self.assertEqual(r[6]["unit"], "s")
+
     def test_cmds(self):
         sl = PM.parse(PM.fixed_rows("6104B"), "6104B", 4)
         cmds = PM.setup_cmds(sl, PM.inst_max("6104B"))
