@@ -91,7 +91,7 @@ class GracefulOffTest(unittest.TestCase):
             def run(self, cmd, timeout=30):
                 self.cmds.append(cmd)
                 if "/sys/class/nvme" in cmd:            # 0.102：關機前移除沒電的 NVMe → 印出 BDF
-                    return 0, "0000:01:00.0 live ffff\n", ""
+                    return 0, "0000:01:00.0 live ffff removed\n0000:02:00.0 live 1e0f keep\n", ""
                 return 0, "", ""
 
         class L:
@@ -103,7 +103,8 @@ class GracefulOffTest(unittest.TestCase):
         h = H(False)
         how = HP.os_shutdown(L(h))
         self.assertIn("Linux", how)
-        self.assertIn("移除沒電的 NVMe 0000:01:00.0", how)
+        self.assertIn("0000:01:00.0 live／沒電 → 已移除", how)
+        self.assertIn("0000:02:00.0 live／1e0f → 保留", how)
         self.assertEqual(len(h.cmds), 2)
         self.assertIn("/sys/class/nvme", h.cmds[0])               # 先移除沒電的 DUT，再關機
         self.assertIn("ffff", h.cmds[0])
@@ -140,8 +141,9 @@ class GracefulOffTest(unittest.TestCase):
         cmd = HP.LINUX_DROP_DEAD_NVME.replace("/sys/", sysd + "/")
         r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, env={**os.environ, "PATH": bind + ":" + os.environ["PATH"]})
         self.assertEqual(r.returncode, 0, r.stderr)
-        got = sorted(ln.split()[0] for ln in r.stdout.splitlines())
-        self.assertEqual(got, ["0000:01:00.0", "0000:03:00.0"])
+        got = sorted(tuple(ln.split()) for ln in r.stdout.splitlines())
+        self.assertEqual(got, [("0000:01:00.0", "dead", "1e0f", "removed"), ("0000:02:00.0", "live", "1e0f", "keep"),
+                               ("0000:03:00.0", "live", "ffff", "removed")])
         self.assertEqual(open(os.path.join(sysd, "bus/pci/devices/0000:01:00.0/remove")).read().strip(), "1")
         self.assertEqual(open(os.path.join(sysd, "bus/pci/devices/0000:02:00.0/remove")).read().strip(), "")
 
