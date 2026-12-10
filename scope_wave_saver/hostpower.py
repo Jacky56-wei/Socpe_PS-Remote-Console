@@ -16,6 +16,12 @@ from __future__ import annotations
 import time
 
 OFF_S = 5.0           # PS_ON# 放開多久就開機（12-04 使用者：「USB relay … 改為 5 秒開機」）
+# 12-10 使用者：「PS_ON 不能馬上 on-off-on，要有 interval，不然會停在 00」「SPOR ps on 至少是 3 秒以上」「PWR_SW 也要有」
+# （12:04 點 💡 PS_ON 斷電 0.6 s 就開 → Q-code 00）→ 主機斷電後，任何路徑（正常開機、按停止、出錯、💡、暫停視窗手動按鈕）
+# 都至少停這麼久才再開機：PS_ON# 放開 → 拉低、PWR_SW 長按（強制關機）放開 → 短按
+PSON_MIN_OFF_S = 3.0
+PWRSW_MIN_OFF_S = 3.0
+_PWRSW_LAST_OFF = {"t": None}   # pwrsw_press 長按放開的時間（暫停視窗手動按：長按完馬上按短按也要等滿）
 DROP_S = 5.0          # 不等 pclink 偵測斷線（實機要 1 分多鐘）：放開 OFF_S 就拉低開機；開機後再等「斷線 → 連上」
 BOOT_S = 240.0        # 開機到 agent 重新連上最多多久
 RETRY_AFTER_S = 120.0 # 12-08 實機：主機偶爾開機後一直沒回來（平常 50 s；沒接螢幕看不到卡在哪）→ 120 s 還沒回來就 PS_ON 再重開一次
@@ -147,8 +153,9 @@ def pwrsw_cycle(relay, state, log=print, stop_evt=None, long_s=PWRSW_LONG_S, gap
         except Exception as e:  # noqa: BLE001
             log(f"⚠ 關機期間的動作失敗：{type(e).__name__}: {e}")
     t0 = now()
-    while now() - t0 < gap_s and not stopped():
-        sleep(min(POLL_S, gap_s))
+    gap = max(gap_s, PWRSW_MIN_OFF_S)                 # 12-10：長按關機到短按開機至少 3 s
+    while now() - t0 < gap and not stopped():
+        sleep(min(POLL_S, gap))
     if stopped():
         return False, "已停止"
     press(short_s, "短按：開機")
@@ -247,7 +254,7 @@ def pwrsw_reboot_cycle(relay, state, log=print, stop_evt=None, shutdown=None, du
             press(long_s, "長按：強制關機")
         t_off = now()
         run_hook(during_off, "主機關機期間 DUT 上下電")
-        while now() - t_off < off_s:
+        while now() - t_off < max(off_s, PWRSW_MIN_OFF_S):    # 12-10：關機到短按開機至少 3 s
             if stopped():
                 return False, "使用者停止"
             sleep(poll_s)
@@ -271,7 +278,7 @@ def pwrsw_reboot_cycle(relay, state, log=print, stop_evt=None, shutdown=None, du
                 press(long_s, "長按：強制關機")
                 t_off = now()
                 run_hook(retry_off, "重開前 DUT 斷電")
-                while now() - t_off < off_s:
+                while now() - t_off < max(off_s, PWRSW_MIN_OFF_S):
                     if stopped():
                         return False, "使用者停止"
                     sleep(poll_s)
@@ -323,9 +330,44 @@ def pwrsw_reboot(S, state, ch, wiring="NO", link=None, log=print, stop_evt=None,
             pass
 
 
+def pwrsw_press(S, ch, wiring="NO", secs=PWRSW_SHORT_S, sleep=time.sleep, now=time.monotonic):
+    """12-10 使用者：「下了 pwr_sw 也沒反應」「按了沒跳出」→ 暫停等主機的提示視窗可以手動按 PWR_SW：
+    PWR_SW 那顆繼電器按住 secs 秒再放開（長按 PWRSW_LONG_S = 強制關機；短按 PWRSW_SHORT_S = 開機）。→ 說明
+    「PWR_SW 也要有」interval：長按放開未滿 PWRSW_MIN_OFF_S 就按短按 → 先等滿"""
+    if ch_override(ch) is None:
+        raise ValueError("沒設 PWR_SW 繼電器通道")
+    long_ = secs >= 2.0
+    waited = 0.0
+    t_l = _PWRSW_LAST_OFF.get("t")
+    if not long_ and t_l is not None:
+        waited = PWRSW_MIN_OFF_S - (now() - t_l)
+        if waited > 0:
+            sleep(waited)
+    r = open_relay(S, ch, wiring or "NO")
+    try:
+        r.host(True)
+        try:
+            sleep(secs)
+        finally:
+            r.host(False)
+            if long_:
+                _PWRSW_LAST_OFF["t"] = now()
+            else:
+                _PWRSW_LAST_OFF["t"] = None
+        return (f"PWR_SW CH{r.channel} 按住 {secs:g} s 已放開"
+                + (f"（長按關機才 {PWRSW_MIN_OFF_S - waited:.1f} s → 先等 {waited:.1f} s 才按，至少間隔 {PWRSW_MIN_OFF_S:g} s）"
+                   if waited > 0 else ""))
+    finally:
+        try:
+            r.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
 def relay_blink(S, ch, secs=0.6, sleep=time.sleep):
     """找哪顆繼電器接哪裡：CHn 反轉 secs 秒再回原狀（看繼電器板的燈／聽喀聲）→ 說明。
-    注意：PS_ON 那顆反轉 = 主機斷電；PWR_SW 那顆 = 按一下電源鍵"""
+    注意：PS_ON 那顆反轉 = 主機斷電；PWR_SW 那顆 = 按一下電源鍵。
+    12-10「PS_ON 不能馬上 on-off-on」→ gui 點 PS_ON 用 secs = PSON_MIN_OFF_S"""
     if ch_override(ch) is None:
         raise ValueError(f"通道要 1–8：{ch}")
     r = open_relay(S, ch, "NO")
@@ -345,6 +387,16 @@ def relay_blink(S, ch, secs=0.6, sleep=time.sleep):
             pass
 
 
+def pson_on(relay, t_off, log=print, sleep=time.sleep, now=time.monotonic, min_off=PSON_MIN_OFF_S):
+    """PS_ON# 拉低開機前確認放開已滿 min_off 秒（不滿 → 等到滿；停止、出錯也一樣等，不會 on-off-on）。→ 實際斷電秒數"""
+    left = min_off - (now() - t_off)
+    if left > 0.05:
+        log(f"⏻ PS_ON# 放開才 {now() - t_off:.1f} s → 再等 {left:.1f} s 才拉低開機（斷電太短主機會卡 Q-code 00）")
+        sleep(left)
+    relay.host(True)
+    return now() - t_off
+
+
 def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, boot_s=BOOT_S, settle_s=SETTLE_S,
           poll_s=POLL_S, sleep=time.sleep, now=time.monotonic, during_off=None, note=None,
           retry_after_s=RETRY_AFTER_S, retries=RETRIES, retry_off=None, shutdown=None,
@@ -362,7 +414,7 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
 
     if hasattr(relay, "on_note"):                     # 12-09：USB 繼電器掉線→重新連上的經過也寫進 log
         relay.on_note = log
-    t0 = now()
+    t0 = t_rel = now()
     try:
         if shutdown is not None and state() == "ok":
             try:
@@ -383,6 +435,7 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
             t0 = now()
         log(f"⏻ 測試主機重開：PS_ON# 放開（{relay.desc() if hasattr(relay, 'desc') else 'USB 繼電器'}）")
         relay.host(False)
+        t_rel = now()
         if during_off is not None:
             try:
                 msg = during_off()
@@ -390,15 +443,16 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
                     log(msg)
             except Exception as e:  # noqa: BLE001
                 log(f"⚠ 主機斷電期間 DUT 上下電失敗：{type(e).__name__}: {e}")
-        while True:                                   # 停 off_s（看到斷線也至少停 off_s）
+        off_need = max(off_s, PSON_MIN_OFF_S)
+        while True:                                   # 停 off_s（看到斷線也至少停 off_s；12-10 起至少 PSON_MIN_OFF_S）
             dt = now() - t0
             if stopped():
                 return False, "使用者停止"
-            if dt >= off_s and (state() != "ok" or dt >= drop_s):
+            if dt >= off_need and (state() != "ok" or dt >= drop_s):
                 break
             sleep(poll_s)
         gone = state() != "ok"
-        relay.host(True)
+        pson_on(relay, t_rel, log, sleep, now)
         t_on = now()
         if on_boot is not None:                      # 12-09：PS_ON 一拉低馬上做（「主機開機瞬間 DUT 上電」）
             try:
@@ -429,7 +483,7 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
                 log(f"⏻ 開機 {now() - t_on:.0f} s 還沒連回（平常約 50 s）" + (f"（自動連線：{w}）" if w else "")
                     + f" → PS_ON 再重開一次（第 {n_retry} 次" + ("，DUT 先斷電" if retry_off is not None else "") + "）")
                 relay.host(False)
-                t_off = now()
+                t_off = t_rel = now()
                 if retry_off is not None:
                     try:
                         msg = retry_off()
@@ -437,11 +491,11 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
                             log(msg)
                     except Exception as e:  # noqa: BLE001
                         log(f"⚠ 重開前 DUT 斷電失敗：{type(e).__name__}: {e}")
-                while now() - t_off < off_s:
+                while now() - t_off < max(off_s, PSON_MIN_OFF_S):
                     if stopped():
                         return False, "使用者停止"
                     sleep(poll_s)
-                relay.host(True)
+                pson_on(relay, t_rel, log, sleep, now)
                 t_on = t_note = now()
                 seen_lost = True
                 continue
@@ -470,7 +524,8 @@ def cycle(relay, state, log=print, stop_evt=None, off_s=OFF_S, drop_s=DROP_S, bo
     finally:
         try:
             if getattr(relay, "host_state", True) is False:
-                relay.host(True)
+                # 12-10：按停止／出錯也不能馬上 on-off-on → 放開未滿 PSON_MIN_OFF_S 先等滿再開機
+                pson_on(relay, t_rel, log, sleep, now)
         except Exception:  # noqa: BLE001
             pass
 

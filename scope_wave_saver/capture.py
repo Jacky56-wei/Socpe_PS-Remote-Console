@@ -1595,6 +1595,7 @@ class Capture:
         ev_off, ev_done, box = threading.Event(), threading.Event(), {}
         boot = self._dut_on_boot()
         ev_armed, ev_on = threading.Event(), threading.Event()
+        park = None if boot else self._dut_park_chans()           # 12-10：擷取完 DUT 先回 0 V，開機那一刻才上電
 
         def during_off():
             ev_off.set()
@@ -1602,12 +1603,18 @@ class Capture:
                 ev_armed.wait(600.0)
                 return "主機關著：DUT 放電到 0 V、示波器 arm 好（DUT 不上電）→ 開主機，PS_ON 拉低瞬間 DUT 上電"
             ev_done.wait(600.0)                                   # 擷取（含重試、存檔）最多 10 分鐘
-            return "主機關著：DUT 上電、示波器擷取完成 → 開主機"
+            if park and not box.get("no_on_boot") and not self.stop_evt.is_set():
+                return "主機關著：示波器擷取完成 → " + self._dut_park(park, box)
+            back = self._dut_unpark(box) if box.get("park") else ""   # 重開函式不收 on_boot（退回舊流程）→ DUT 先回電
+            return "主機關著：DUT 上電、示波器擷取完成 → 開主機" + (f"（{back}）" if back else "")
+
+        def on_boot_back():
+            return self._dut_unpark(box)
 
         def run():
             try:
-                box["r"] = self._call_reboot(fn, during_off, box, limit=True,
-                                             **({"on_boot": ev_on.set} if boot else {}))
+                extra = {"on_boot": ev_on.set} if boot else ({"on_boot": on_boot_back} if park else {})
+                box["r"] = self._call_reboot(fn, during_off, box, limit=True, **extra)
             except Exception as e:  # noqa: BLE001
                 box["r"] = (False, f"測試主機重開失敗：{type(e).__name__}: {e}")
             ev_off.set()
@@ -1623,8 +1630,55 @@ class Capture:
         self._hostoff = {"seq": seq, "done": ev_done, "th": th, "box": box, "boot": boot, "armed": ev_armed, "on": ev_on}
         self._arb_end.clear()                                     # 主機關著 → 一定先把 DUT 放電到 0 V
         self.log(f"⏻ 第 {seq} 次：PS_ON 放開（主機關著）→ DUT 放電到 0 V → "
-                 + ("示波器 arm → PS_ON 拉低開機瞬間 ARB 上電＋觸發 → 認碟" if boot else "ARB 上電＋示波器觸發 → 開主機認碟"))
+                 + ("示波器 arm → PS_ON 拉低開機瞬間 ARB 上電＋觸發 → 認碟" if boot else
+                    ("ARB 上電＋示波器觸發 → DUT 先回 0 V → 按下開機那一刻 DUT 才上電 → 認碟" if park else
+                     "ARB 上電＋示波器觸發 → 開主機認碟")))
         return True
+
+    PARK_MIN_V = 0.3           # ARB 跑完停在這以上才算 DUT 有電（Ramp down 停 0 V 的不用動）
+
+    def _dut_park_chans(self):
+        """12-10 使用者：「改這個擷取完 DUT 先回 0 V，PWR_SW 按下開機那一刻才上電」（今天 3 次主機卡 Q-code 31，
+        每次都是主機 S5 時 DUT 已由 N6705 供電 → 懷疑 DUT pull-up 倒灌沒電的主機）→ 主機關著時上電的流程用：
+        要停 0 V 的 ARB 通道 list；PWRDIS（M.2 由主機板供電）／沒有 N6705／nvme["dut_park"] = False → None（照舊）"""
+        if self.psu is None or self._is_pwrdis() or not (self.cfg.get("nvme") or {}).get("dut_park", True):
+            return None
+        chans = [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
+        return chans or None
+
+    def _dut_park(self, chans, box):
+        """擷取完：ARB 停在有電的通道 → 設 0 V（N6705 主動下拉，等讀回降下來）；要回到的電壓記在 box["park"]。→ 說明"""
+        from . import n6705 as N
+        out, park = [], {}
+        for ch in chans:
+            back = self._arb_end.get(ch)
+            if back is None or back < self.PARK_MIN_V:
+                continue
+            try:
+                v, _t = self.psu.call(lambda d, ch=ch, back=back: N.discharge(d, ch, 0.1 * back, hold_s=0.0, max_s=6.0,
+                                                                            stop_evt=self.stop_evt))
+                park[ch] = back
+                out.append(f"CH{ch} {back:g} V → 0 V（讀回 {'—' if v is None else f'{v:.3f}'} V）")
+            except Exception as e:  # noqa: BLE001
+                out.append(f"CH{ch} 回 0 V 失敗：{e}")
+        box["park"] = park
+        if not park:
+            return "DUT 已是 0 V（ARB 停在 0 V）→ 開主機" + (("；" + "；".join(out)) if out else "")
+        return "DUT 先回 0 V：" + "、".join(out) + " → 按下開機那一刻 DUT 才上電"
+
+    def _dut_unpark(self, box):
+        """開機那一刻（PWR_SW 短按放開／PS_ON 拉低後馬上）：_dut_park 停 0 V 的通道回到 ARB 結束的電壓。→ 說明"""
+        from . import n6705 as N
+        park = box.pop("park", None) or {}
+        out = []
+        for ch, back in park.items():
+            try:
+                rb = self.psu.call(lambda d, ch=ch, back=back: N.set_dc(d, ch, back, output=True))
+                self._arb_end[ch] = back
+                out.append(f"CH{ch} → {back:g} V" + (f"（讀回 {rb:.3f} V）" if rb is not None else ""))
+            except Exception as e:  # noqa: BLE001
+                out.append(f"CH{ch} 上電失敗：{e}")
+        return ("⚡ 開機瞬間 DUT 上電：" + "、".join(out)) if out else ""
 
     def _dut_zero_fn(self, box):
         """12-08 使用者：「重試時 DUT 先斷電」→ 開機 120 s 沒回來、PS_ON 再重開那次：主機斷電期間 DUT VIN 放電到 0 V、
@@ -1665,9 +1719,17 @@ class Capture:
         if not callable(alive):
             return False
         t0 = time.monotonic()
-        self.log(f"⏸ 第 {seq} 次後暫停：{why} → 測試主機可能卡在 BIOS（Q-code 00），PS_ON 救不回來。"
-                 "請長按測試主機電源鍵 5 秒關機、再按一下開機；連回後自動繼續下一個 case")
-        self.emit("host_hang", {"seq": seq, "why": why})
+        tried = self.PWRSW_TRIES if callable((self.cfg.get("nvme") or {}).get("pwrsw")) else 0
+        mins = f"{self.HANG_WAIT_S / 60:g}"
+        if tried:
+            # 12-10 實機（Test ID 3 Case 17、Test ID 11 Case 14／19）：主機卡 Q-code 31，PWR_SW 長按＋DUT 0 V 都救不回，只有拔 AC 才好
+            self.log(f"⏸ 第 {seq} 次後暫停：{why}，PWR_SW 自動救 {tried} 次也沒連回 → 主機板可能卡死（Q-code 31／00），"
+                     f"請拔測試主機 AC（PSU 開關關 10 秒）再開、按電源鍵開機；連回後自動繼續下一個 case（最多等 {mins} 分）")
+        else:
+            self.log(f"⏸ 第 {seq} 次後暫停：{why} → 測試主機可能卡在 BIOS（Q-code 31／00），PS_ON 救不回來。"
+                     f"請長按測試主機電源鍵 5 秒關機、再按一下開機（還是不行 → 拔 AC 10 秒）；"
+                     f"連回後自動繼續下一個 case（最多等 {mins} 分）")
+        self.emit("host_hang", {"seq": seq, "why": why, "pwrsw_tries": tried, "wait_s": self.HANG_WAIT_S})
         while not self.stop_evt.is_set() and time.monotonic() - t0 < self.HANG_WAIT_S:
             try:
                 ok = bool(alive())

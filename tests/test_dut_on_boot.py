@@ -62,16 +62,37 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(rec, "PASS")
         self.assertIn("開機瞬間", note)
 
-    def test_off_mode_unchanged(self):
+    def test_off_mode_parks_dut_until_boot(self):
+        # 0.107（12-10 使用者：「改這個擷取完 DUT 先回 0 V，PWR_SW 按下開機那一刻才上電」）
         cap, order = self._cap("off")
         self.assertFalse(cap._dut_on_boot())
         self.assertTrue(cap._host_off_begin(6))
         self.assertFalse(cap._wait_boot_edge(6))                 # 原本模式：不等開機，主機關著就跑 ARB
         self.assertNotIn("relay_on", order)
+        cap._arb_end[1] = 3.3                                    # ARB 跑完停在 3.3 V（DUT 有電）
         ho = cap._host_on_release()                              # 擷取完才開主機
         ho["th"].join(2)
         self.assertIn("relay_on", order)
-        self.assertIn("DUT 上電、示波器擷取完成", order[1])
+        self.assertIn("示波器擷取完成", order[1])
+        self.assertIn("DUT 先回 0 V", order[1])                  # 主機 S5 時 DUT 0 V
+        self.assertIn("按下開機那一刻 DUT 才上電", order[1])
+        self.assertEqual(cap._arb_end[1], 3.3)                   # 開機瞬間回到 3.3 V
+        self.assertNotIn("park", ho["box"])
+
+    def test_off_mode_dut_already_zero(self):
+        cap, order = self._cap("off")
+        self.assertTrue(cap._host_off_begin(8))
+        cap._arb_end[1] = 0.0                                    # Ramp down：ARB 停在 0 V → 不用動
+        cap._host_on_release()["th"].join(2)
+        self.assertIn("DUT 已是 0 V", order[1])
+
+    def test_off_mode_park_disabled(self):
+        cap, order = self._cap("off")
+        cap.cfg["nvme"]["dut_park"] = False
+        self.assertTrue(cap._host_off_begin(9))
+        cap._arb_end[1] = 3.3
+        cap._host_on_release()["th"].join(2)
+        self.assertIn("DUT 上電、示波器擷取完成", order[1])      # 關掉 → 照舊
 
     def test_old_reboot_without_on_boot_falls_back(self):
         def reboot(log, stop_evt, during_off=None, **kw):
