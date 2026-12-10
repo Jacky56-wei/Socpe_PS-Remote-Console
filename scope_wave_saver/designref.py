@@ -207,18 +207,20 @@ PLP_SPEC_SRC_EQ1 = {
             "VSTR 31.6 V、η 88 %；worst = 80 % C、VSTR min、VBUS_REG max",
     "qpor": SGM_DS + " REG0x10 SYS[5] 預設 0：VIN 回來繼續 Buck 到 VSTR < VBUCK_OFF 才 POR；1 = 離開 Buck、由 VIN 充 CBUS",
 }
-# 表格／log 用的名稱（PJ2 照 0.116 的字，不改）
+# 表格／log 用的名稱（PJ2 照 0.116 的字，不改）。0.119：rst_ic／rst_fall_s／rst_rise_s = Reset 觸發表「看 VBUS」的說明用字
 SPEC_NAMES = {
     "PJ2": {"ic": "MP5519", "dut": "PJ2 M.2", "tpor": "e-fuse 開啟延遲 t_TPOR", "tpor_sym": "t_TPOR",
             "dvdt": "VBUS soft-start t_DVDT", "dvdt_sym": "t_DVDT", "uvlo_r": "MP5519 UVLO ↑",
             "floor": "RT5147 UVLO ↓", "floor_long": "RT5147 AVIN UVLO", "det": "MP5519 VBUS_DET", "rel": "MP5519 BUSPG release",
             "rst_fall": "RT5147 AVIN UVLO ↓", "rst_rise": "RT5147 SYSMON（Reset L→H）",
-            "rst_title": "MP5519 BUSPG、RT5147 nRESET", "pg": "MP5519 PG"},
+            "rst_title": "MP5519 BUSPG、RT5147 nRESET", "pg": "MP5519 PG",
+            "rst_ic": "RT5147（AVIN 接 VBUS）", "rst_fall_s": "AVIN UVLO", "rst_rise_s": "SYSMON"},
     "EQ1": {"ic": "SGM41664", "dut": "EQ1 U.2", "tpor": "BLKFET 開啟延遲 t_DLY", "tpor_sym": "t_DLY",
             "dvdt": "VBUS soft-start t_SS（10→90 %）", "dvdt_sym": "t_SS 10→90 %", "uvlo_r": "SGM41664 VPORR ↑",
             "floor": "R3150 −VDET", "floor_long": "R3150 Reset IC −VDET", "det": "SGM41664 VBUS_DET",
             "rel": "SGM41664 BUSPG release", "rst_fall": "R3150 −VDET（VBUS ↓）", "rst_rise": "R3150 +VDET（VBUS ↑）",
-            "rst_title": "SGM41664 BUSPG、R3150 Reset IC", "pg": "SGM41664 PG"},
+            "rst_title": "SGM41664 BUSPG、R3150 Reset IC", "pg": "SGM41664 PG",
+            "rst_ic": "R3150", "rst_fall_s": "−VDET", "rst_rise_s": "+VDET"},
 }
 # VIN 在撐住時間內回來時 PLP IC 怎麼接回（PJ2：MP5519 QPOR；EQ1：SGM41664 SYS[5]）
 RECOVER = {
@@ -285,7 +287,8 @@ def uvlo_span(sp):
 
 def plp_spec(vin=None, dut=None):
     """PLP／Reset spec → dict（det／reg／rel／hyst：(min, typ, max) V；tpor_ms、dvdt_ms：typ；uvlo_r／uvlo_f、floor、
-    rst_rise、rst_fall：(min, typ, max) V（DS 沒給的是 None）；rst_node：RSTn 門檻看哪個點（PJ2 VIN、EQ1 VBUS）；
+    rst_rise、rst_fall：(min, typ, max) V（DS 沒給的是 None）；rst_node：RSTn 門檻看哪個點（0.119 起 PJ2、EQ1 都是 VBUS：
+    RT5147 AVIN 接 VBUS、R3150 看 VBUS）；rst_delay_ms：VBUS 過拉 high 門檻 typ → RSTn ↑ 的設計延遲（只有 EQ1 R3150 有）；
     hold(p_w) → (typ, worst) ms；names（表格名稱）；recover（VIN 回來怎麼接回）；src；fallback）。
     PJ2 = M.2 3.3 V（MP5519＋RT5147 nRESET）；EQ1 = U.2 12 V（SGM41664＋R3150N018A，0.117）；其他 → None"""
     key = dut or dc_dut(vin)
@@ -329,7 +332,11 @@ def plp_spec(vin=None, dut=None):
     except Exception:  # noqa: BLE001
         pass
     sp["uvlo_r"], sp["uvlo_f"], sp["floor"] = sp["mp_uvlo_r"], sp["mp_uvlo_f"], sp["pmic_uvlo_f"]
-    sp["rst_node"], sp["rst_delay_ms"] = "VIN", None
+    # 0.119（12-11 使用者：「Reset 量測 eq1 是跟著 vbus」）：PJ2 的 nRESET 也一樣 —— RT5147 AVIN 接 VBUS（P_VIN_3V3 = MP5519 BUS）。
+    #   VIN 往下會先過 MP5519 VBUS_DET（2.74–2.91 V）→ PLP 接手撐住 VBUS，RSTn 要等 VBUS 掉到 AVIN UVLO 才拉 low，
+    #   那一刻的 VIN 不是門檻（0.116 用 VIN 比，PLP 先接手時只能看 ≤ UVLO max，常常誤標 ⚠）→ 改用那一刻的 VBUS 比。
+    #   拉 high 不比延遲：SYSMON 範圍寬（2.725–3.1 V），nRESET 是上電完（CORE POK）後再等 8 ms，不是固定從某個電壓算起。
+    sp["rst_node"], sp["rst_delay_ms"] = "VBUS", None
     sp["hold"] = _hold_fn(calc, PLP_SPEC_FALLBACK["hold_ref"])
     sp["src"] = dict(PLP_SPEC_SRC)
     return _finish(sp, "PJ2")

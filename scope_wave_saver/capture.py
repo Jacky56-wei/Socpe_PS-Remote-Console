@@ -2805,7 +2805,7 @@ class Capture:
                         ref["rise"] = (row["lo"], row["hi"])
         except Exception:  # noqa: BLE001
             ref = {}
-        if "VBUS" in w:                    # 0.117：轉態那一刻的 VBUS（EQ1 R3150 看 VBUS → Reset 觸發表用 VBUS 比）
+        if "VBUS" in w:                    # 轉態那一刻的 VBUS（Reset IC 看 VBUS：0.117 EQ1 R3150、0.119 PJ2 RT5147 AVIN → Reset 觸發表用 VBUS 比）
             tb, vb = w["VBUS"]
             for nm, r in out.items():
                 for k in ("fall", "rise"):
@@ -2814,8 +2814,8 @@ class Capture:
                         if x is not None:
                             r[f"{k}_vbus"] = x
             rs = out.get("RSTn") or {}
-            if sp and sp.get("rst_node") == "VBUS" and rs.get("rise_ms") is not None:
-                tc = WC.last_cross_up(tb, vb, sp["rst_rise"][1], rs["rise_ms"] / 1e3)   # VBUS 過 +VDET typ → RSTn ↑
+            if sp and sp.get("rst_node") == "VBUS" and sp.get("rst_delay_ms") and rs.get("rise_ms") is not None:
+                tc = WC.last_cross_up(tb, vb, sp["rst_rise"][1], rs["rise_ms"] / 1e3)   # EQ1：VBUS 過 +VDET typ → RSTn ↑
                 if tc is not None:
                     rs["rise_delay_ms"] = round(rs["rise_ms"] - tc * 1e3, 3)
         f = lambda x: "—" if x is None else f"{x:.3f}"          # noqa: E731
@@ -2829,7 +2829,7 @@ class Capture:
                 parts.append(f"拉 high 觸發 VIN {f(r['rise_v'])} V" + (f"（設計 release {rg[0]:.2f}–{rg[1]:.2f} V，參考）" if rg else ""))
             if r.get("hyst_v") is not None:
                 parts.append(f"遲滯 {r['hyst_v'] * 1e3:.0f} mV")
-            if nm == "RSTn" and sp and sp.get("rst_node") == "VBUS":            # 0.117 EQ1：R3150 看 VBUS
+            if nm == "RSTn" and sp and sp.get("rst_node") == "VBUS":            # 0.117 EQ1 R3150、0.119 PJ2 RT5147 AVIN 看 VBUS
                 if r.get("fall_vbus") is not None:
                     parts.append(f"拉 low 時 VBUS {f(r['fall_vbus'])} V（{sp['names']['rst_fall']} {sp['rst_fall'][0]:g}–{sp['rst_fall'][2]:g} V）")
                 if r.get("rise_vbus") is not None:

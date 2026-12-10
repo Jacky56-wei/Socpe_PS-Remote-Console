@@ -123,6 +123,22 @@ def _stair():
     return ts, vs, pg, rst
 
 
+def _stair_vbus(ts, vs, pg, rst):
+    """0.119：PJ2 半掉電時的 VBUS。e-fuse 導通時 VBUS = VIN − 20 mV；BUSPG 拉低（PLP 接手）後 VBUS 撐在 2.91 V，
+    VSTR 放完以 ~1 V/ms 垮掉、剛好在 RSTn ↓ 那一刻過 2.5 V（RT5147 AVIN UVLO）；VIN 回到 2.62 V 以上 e-fuse 重新接上"""
+    vb = vs - 0.02
+    i_f = int(np.argmax(pg < 1.0))
+    j_f = int(np.argmax(rst < 0.9))
+    t_x = ts[j_f]                                                            # RSTn ↓ 那一刻 VBUS = 2.5 V
+    hold = (ts >= ts[i_f]) & (ts < t_x - 0.41e-3)
+    vb[hold] = 2.91
+    dec = ts >= t_x - 0.41e-3
+    vb[dec] = np.clip(2.5 - (ts[dec] - t_x) * 1000.0, 0.0, None)
+    k_up = int(np.argmax((ts > t_x) & (vs >= 2.62 - 1e-9)))
+    vb[k_up:] = vs[k_up:] - 0.02
+    return vb
+
+
 class TripVoltageTest(unittest.TestCase):
     def test_half_power_down(self):
         ts, vs, pg, _rst = _stair()
@@ -209,6 +225,31 @@ class CaptureHooksTest(unittest.TestCase):
         self.assertIn("拉 high 觸發 VIN 3.060 V（設計 release", txt)
         self.assertIn("遲滯 260 mV", txt)
         self.assertIsNone(_cap("SV12")._trip_volts(3, w, True))
+
+    def test_trip_volts_pj2_rstn_on_vbus(self):
+        """0.119（12-11「Reset 量測 eq1 是跟著 vbus」）：PJ2 也記 RSTn 轉態那一刻的 VBUS（RT5147 AVIN 接 VBUS）；
+        PLP 撐 180 ms 才 reset → 那一刻 VIN 還在 2.62 V（> UVLO max），VBUS 才是 2.5 V；PJ2 不量 release delay"""
+        ts, vs, pg, rst = _stair()
+        vb = _stair_vbus(ts, vs, pg, rst)
+        cap = _cap("SV5")
+        w = {("6104B", 1): (ts, vs), ("6104B", 2): (ts, vb), ("6104B", 3): (ts, pg), ("8208HD", 8): (ts, rst)}
+        r = cap._trip_volts(3, w, True)
+        rs = r["RSTn"]
+        self.assertAlmostEqual(rs["fall_v"], 2.62, delta=0.005)
+        self.assertAlmostEqual(rs["fall_vbus"], 2.5, delta=0.05)
+        self.assertGreater(rs["rise_vbus"], 2.725)
+        self.assertNotIn("rise_delay_ms", rs)
+        txt = "\n".join(cap.logs)
+        self.assertIn("拉 low 時 VBUS 2.", txt)
+        self.assertIn("（RT5147 AVIN UVLO ↓ 2.4–2.6 V）", txt)
+        self.assertNotIn("設計 delay", txt)
+        from scope_wave_saver import report as RP
+        js = {"seq": 3, "trips": r, "arb": {"channels": [{"test_id": 5, "case": 3, "case_label": "半掉電", "vin": "3.3",
+                                                         "step": "0.02", "cyc": "1"}]}}
+        tb, _kp = RP.reset_trip_table([js])
+        got = {x[0]: x for x in tb[2]}
+        self.assertEqual(got["RSTn 拉 low（VBUS）"][5], "✓ 在 spec 內（1/1）")
+        self.assertNotIn("RSTn 拉 low", got)
 
     def test_slave_self_trigger_and_restore(self):
         cap = _cap("SV12")
@@ -310,7 +351,13 @@ class ReportKeyTest(unittest.TestCase):
         tr = {"BUSPG": WC.trips(ts, pg, ts, vs), "RSTn": WC.trips(ts, rst, ts, vs)}
         sc = self._sc(5, [{"seq": 1, "trips": tr}])
         self.assertIn("BUSPG ↓ 2.800 V／↑ 3.060 V", sc["rows"][0][5])
+        self.assertIn("RSTn ↓", sc["rows"][0][5])                                # 舊資料沒有 VBUS → 照列 VIN
         self.assertIn("半掉電", sc["criteria"])
+        self.assertIn("RSTn 由 Reset IC 看 VBUS", sc["criteria"])
+        tr["RSTn"] = dict(tr["RSTn"], fall_vbus=2.512, rise_vbus=3.06)          # 0.119：有 VBUS → RSTn 列 VBUS（標明）
+        k = self._sc(5, [{"seq": 1, "trips": tr}])["rows"][0][5]
+        self.assertIn("RSTn（VBUS） ↓ 2.512 V／↑ 3.060 V", k)
+        self.assertIn("BUSPG ↓ 2.800 V", k)
 
 
 @unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")

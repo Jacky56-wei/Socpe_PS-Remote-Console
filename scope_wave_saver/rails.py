@@ -72,8 +72,10 @@ def kind(name):
 
 
 def all_names():
-    """列表用通道名：輔機 VIN / VBUS / IBUS / BUSPG，再主機 CORE … RSTn。"""
-    return list(SIGNAL_ORDER)
+    """列表用通道名：輔機 VIN / VBUS / IBUS / BUSPG，再主機 CORE … RSTn。
+    0.119：PWRDIS 只在 Test ID 13 換掉 IBUS（PWRDIS_SWAP），SIGNAL_ORDER 裡留著給 name_rank 排序用，預設清單不列"""
+    swap = {v for per in PWRDIS_SWAP.values() for sw in per.values() for v in sw.values()}
+    return [n for n in SIGNAL_ORDER if n not in swap]
 
 
 def name_rank(name):

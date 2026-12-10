@@ -9,6 +9,27 @@
 
 ## 更新紀錄
 
+## 0.119 Test ID 5 Reset 觸發：M.2（PJ2）的 RSTn 也改用 VBUS 比，跟 U.2（EQ1）一樣（2026-12-11）
+
+使用者：「Reset 量測 eq1 是跟著 vbus」。
+
+- PJ2 的 nRESET 來自 RT5147，它的 AVIN 接在 VBUS（P_VIN_3V3 = MP5519 BUS）上，所以跟 EQ1 的 R3150 一樣是看 VBUS。
+  - VIN 往下會先過 MP5519 VBUS_DET（2.74–2.91 V），PLP 接手把 VBUS 撐住；要等 PLP 放完、VBUS 掉到 AVIN UVLO（2.4–2.6 V）才 reset。
+  - 0.116 用那一刻的 VIN 比，PLP 先接手時只能看「≤ UVLO max」；PLP 撐得比較久時 VIN 還在 2.6 V 以上，會誤標「⚠ VIN 還在 UVLO 以上就 reset」。
+- 改法（`designref.plp_spec` PJ2 `rst_node = "VBUS"`；`report.reset_trip_table` 兩個 DUT 共用）：
+  - RSTn 拉 low 用轉態那一刻的 VBUS 比 AVIN UVLO ↓；拉 high 看 VBUS 有沒有過 SYSMON min。
+  - PJ2 不比 release delay：SYSMON 範圍寬（2.725–3.1 V），nRESET 是上電完（CORE POK）再等 8 ms，不是從固定電壓算起。
+  - 實測欄多列「當時 VIN」（兩個 DUT 都是），12-10 要的 VIN 紀錄還在。
+  - 一頁式關鍵實測：有 VBUS 時寫「RSTn（VBUS） ↓ …／↑ …」。
+  - 0.116 以前沒有 VBUS 的資料，退回用 VIN 舊比法，量法欄註明「退回用 VIN」。
+  - Case 3 量測重點改寫成「BUSPG／RSTn（VBUS）拉 low、拉 high 觸發電壓」，U.2 寫 SGM41664（原本 U.2 也寫 MP5519）。
+- capture 本來就每次記 `fall_vbus`／`rise_vbus`（0.117 起），0.117／0.118 的資料重產報告就會用 VBUS 比。
+- 測試：`test_spec_compare.py` 新增 `test_pj2_rstn_on_vbus`；`test_brownout_reset.py` 新增 `test_trip_volts_pj2_rstn_on_vbus`、關鍵實測 VBUS。
+- 順手把一直沒過的舊測試修好，全套測試 0 失敗：
+  - `test_slave_first.py`：0.117 把 PWRDIS 加進 `SIGNAL_ORDER`（排序用），`rails.all_names()` 預設清單改成不列只在 Test ID 13 換上的 PWRDIS。
+  - `test_summary_case_table.py`：期望值還是 0.083 的「認碟」一欄，改成 12-10 現行版面（N 輪認碟符號／PCIe link／關鍵實測）。
+  - `gui_smoke_simple.py`、`gui_dut_fields.py`、`gui_tid10_chamber.py`：直接 `python tests/xxx.py` 跑時找不到 `scope_wave_saver`，補 repo 路徑（同 `gui_wiring_report.py`）。
+
 ## 0.118 Test ID 3 Ramp：量 10–90 %、另給換算 0–100 % 跟設定 t1 直接比（2026-12-11）
 
 使用者：「Ramp 打出來跟量測有差異 正常嗎」「所以要取 0-100？」。

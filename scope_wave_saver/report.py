@@ -675,7 +675,8 @@ def seq_order_tables(r_head, r_rows):
 #   對比欄只標在不在 spec 內，不改 PASS／FAIL（同 Test ID 5／10 的設計值：只當參考）。
 SPEC_HEAD = ["項目", "Spec（min／typ／max）", "實測", "對比（參考，不判）", "量法／出處"]
 RESET_HEAD = ["項目", "Case", "Spec V（min／typ／max）", "實測 VIN（每輪）", "門檻範圍（含步階）", "對比（參考，不判）", "量法／出處"]
-RESET_HEAD_EQ1 = RESET_HEAD[:3] + ["實測（每輪；BUSPG 看 VIN、RSTn 看 VBUS）"] + RESET_HEAD[4:]   # 0.117 U.2：R3150 看 VBUS
+RESET_HEAD_VBUS = RESET_HEAD[:3] + ["實測（每輪；BUSPG 看 VIN、RSTn 看 VBUS）"] + RESET_HEAD[4:]   # 0.117 U.2 R3150、0.119 M.2 RT5147 都看 VBUS
+RESET_HEAD_EQ1 = RESET_HEAD_VBUS                                                                  # 0.117 的名字（相容）
 BO_HEAD = ["Case", "Dip", "Spec 預期", "實測（每輪）", "對比（參考，不判）"]
 
 
@@ -934,10 +935,12 @@ def _step_of(ch):
 def reset_trip_table(caps, sp=None):
     """Test ID 5（trips：BUSPG／RSTn 拉 low／拉 high 那一刻的 VIN）→ Reset 觸發 實測／spec 對比表（每個 case 分開）。
     階梯量到的是「讓它翻過去的那一階」：拉 low 真正門檻在 [v, v + 步階)、拉 high 在 (v − 步階, v]、遲滯在 (h − 2 步階, h]，
-    跟 spec 範圍有重疊就算在 spec 內。RSTn 拉 low 前 BUSPG 先拉低（PLP 接手撐住 VBUS）→ 要等 PLP 放完才 reset，
-    量到的 VIN 不是門檻 → 只看有沒有 ≤ UVLO max。
-    0.117 EQ1（U.2）：Reset IC R3150 看 VBUS → RSTn 用轉態那一刻的 VBUS（fall_vbus／rise_vbus）比 −VDET／+VDET；
-    拉 high 要等 release delay → 另列 VBUS 過 +VDET typ 到 RSTn ↑ 的時間（rise_delay_ms）。→ (table, key_point) 或 None"""
+    跟 spec 範圍有重疊就算在 spec 內。
+    RSTn：Reset IC 看 VBUS（0.117 EQ1 R3150；0.119 PJ2 也一樣，RT5147 AVIN 接 VBUS）→ 用轉態那一刻的 VBUS（fall_vbus／rise_vbus）
+    比拉 low／拉 high 門檻，當時的 VIN 一起列在實測欄（只記錄）；EQ1 拉 high 要等 release delay → 另列 VBUS 過 +VDET typ
+    到 RSTn ↑ 的時間（rise_delay_ms）。這個 case 沒有 VBUS（0.116 以前的資料、VBUS 沒接）→ 退回用 VIN：
+    RSTn 拉 low 前 BUSPG 先拉低（PLP 接手撐住 VBUS）→ 要等 PLP 放完才 reset，量到的 VIN 不是門檻 → 只看有沒有 ≤ UVLO max。
+    → (table, key_point) 或 None"""
     from . import designref as DR
     jss = [js for js in caps if js.get("trips")]
     if not jss:
@@ -948,38 +951,54 @@ def reset_trip_table(caps, sp=None):
     src = sp["src"]
     nm = sp.get("names") or DR.SPEC_NAMES["PJ2"]
     on_vbus = sp.get("rst_node") == "VBUS"
-    items = [("BUSPG 拉 low", "BUSPG", "fall_v", "det", "fall", nm["det"]),
-             ("BUSPG 拉 high", "BUSPG", "rise_v", "rel", "rise", nm["rel"]),
-             ("BUSPG 遲滯", "BUSPG", "hyst_v", "hyst", "hyst", "release − VBUS_DET")]
+    eq1 = sp.get("dut") == "EQ1" or nm.get("ic") == "SGM41664"
+    # (列名, 訊號, 鍵, spec 鍵, 比法, spec 名稱, 有這一列就不列（VBUS 列有值時，VIN 備援列不列）)
+    items = [("BUSPG 拉 low", "BUSPG", "fall_v", "det", "fall", nm["det"], None),
+             ("BUSPG 拉 high", "BUSPG", "rise_v", "rel", "rise", nm["rel"], None),
+             ("BUSPG 遲滯", "BUSPG", "hyst_v", "hyst", "hyst", "release − VBUS_DET", None)]
     if on_vbus:
-        items += [("RSTn 拉 low（VBUS）", "RSTn", "fall_vbus", "rst_fall", "vfall", nm["rst_fall"]),
-                  ("RSTn 拉 high（VBUS）", "RSTn", "rise_vbus", "rst_rise", "vrise", nm["rst_rise"])]
+        items += [("RSTn 拉 low（VBUS）", "RSTn", "fall_vbus", "rst_fall", "vfall", nm["rst_fall"], None),
+                  ("RSTn 拉 high（VBUS）", "RSTn", "rise_vbus", "rst_rise", "vrise", nm["rst_rise"], None),
+                  ("RSTn 拉 low", "RSTn", "fall_v", "rst_fall", "fall", nm["rst_fall"], "RSTn 拉 low（VBUS）"),
+                  ("RSTn 拉 high", "RSTn", "rise_v", "rst_rise", "rise", nm["rst_rise"], "RSTn 拉 high（VBUS）")]
     else:
-        items += [("RSTn 拉 low", "RSTn", "fall_v", "rst_fall", "fall", nm["rst_fall"]),
-                  ("RSTn 拉 high", "RSTn", "rise_v", "rst_rise", "rise", nm["rst_rise"])]
+        items += [("RSTn 拉 low", "RSTn", "fall_v", "rst_fall", "fall", nm["rst_fall"], None),
+                  ("RSTn 拉 high", "RSTn", "rise_v", "rst_rise", "rise", nm["rst_rise"], None)]
     vin_ = f"VIN = N6705 直接供給 {sp.get('ff', 'M.2')} 的輸入（輔 C1，不經主機板）"
-    how = {"det": f"BUSPG 拉 low 那一刻的 {vin_}；" + ("MP5519 e-fuse 導通時 VBUS ≈ VIN − 20 mΩ 壓降；" if not on_vbus else
-                                                     "SGM41664 BLKFET 導通時 VBUS ≈ VIN；") + src["det"],
+    how = {"det": f"BUSPG 拉 low 那一刻的 {vin_}；" + ("SGM41664 BLKFET 導通時 VBUS ≈ VIN；" if eq1 else
+                                                     "MP5519 e-fuse 導通時 VBUS ≈ VIN − 20 mΩ 壓降；") + src["det"],
            "rel": f"BUSPG 拉 high 那一刻的 {vin_}；" + src["rel"],
            "hyst": "拉 high − 拉 low；spec = release min − DET max ～ release max − DET min",
            "rst_fall": f"RSTn（主 C8）拉 low 那一刻的 {vin_}；" + src["rst_fall"],
            "rst_rise": f"RSTn（主 C8）拉 high 那一刻的 {vin_}；" + src["rst_rise"]}
+    how_vin = dict(how)                                  # VBUS 備援：這個 case 沒有 VBUS 波形 → 用 VIN
     if on_vbus:
-        how["rst_fall"] = ("RSTn（主 C8）拉 low 那一刻的 VBUS（輔 C2，前後 5 µs 中位數）；R3150 看 VBUS：PLP 接手時 VIN 已經掉了、"
-                           "VBUS 還撐著，VIN 不是門檻；" + src["rst_fall"])
-        how["rst_rise"] = (f"RSTn（主 C8）拉 high 那一刻的 VBUS；R3150 過 +VDET 後要等 release delay（設計 "
-                           f"{sp.get('rst_delay_ms') or 0:g} ms）才拉高 → 另量 VBUS 過 +VDET typ {sp['rst_rise'][1]:g} V 到 RSTn ↑ 的時間；"
-                           + src["rst_rise"])
+        ic, rs = nm.get("rst_ic") or "Reset IC", nm.get("rst_rise_s") or "拉 high 門檻"
+        sep = "" if ic.endswith("）") else " "
+        how["rst_fall"] = (f"RSTn（主 C8）拉 low 那一刻的 VBUS（輔 C2，前後 5 µs 中位數）；{ic}{sep}看的是 VBUS：PLP 接手時 VIN 已經掉了、"
+                           "VBUS 還撐著，VIN 不是門檻（當時 VIN 一起列在實測欄，只記錄）；" + src["rst_fall"])
+        if sp.get("rst_delay_ms"):
+            how["rst_rise"] = (f"RSTn（主 C8）拉 high 那一刻的 VBUS；{ic} 過 {rs} 後要等 release delay（設計 "
+                               f"{sp.get('rst_delay_ms') or 0:g} ms）才拉高 → 另量 VBUS 過 {rs} typ {sp['rst_rise'][1]:g} V 到 RSTn ↑ 的時間；"
+                               + src["rst_rise"])
+        else:
+            how["rst_rise"] = (f"RSTn（主 C8）拉 high 那一刻的 VBUS；{ic}：VBUS 過 {rs} 才開始上電，上電完（CORE POK）"
+                               "再等 nRESET delay 才拉高 → 那一刻 VBUS 會比門檻高，只看有沒有過 min；" + src["rst_rise"])
+        for k in ("rst_fall", "rst_rise"):
+            how_vin[k] = how_vin[k].replace("；", "；這幾輪沒有 VBUS 波形（0.116 以前的資料或 VBUS 沒接），退回用 VIN；", 1)
     by = {}
     for js in jss:
         ch = _cap_ch(js)
         by.setdefault((ch.get("case"), str(ch.get("case_label") or "")), []).append(js)
-    rows, bad, ok = [], 0, 0
+    rows, bad, ok, any_vbus = [], 0, 0, False
     for (case, lab), its in by.items():
         step = _step_of(_cap_ch(its[0]))
         cname = " ".join(x for x in ((f"Case {case}" if case not in (None, "") else ""), lab) if x)
-        for name, sig, key, sk, kind, sname in items:
-            vals, ivs, judges, plp_first, dly = [], [], [], False, []
+        done = set()
+        for name, sig, key, sk, kind, sname, alt in items:
+            if alt and alt in done:
+                continue
+            vals, ivs, judges, plp_first, dly, vins = [], [], [], False, [], []
             for js in its:
                 tr = js.get("trips") or {}
                 x = tr.get(sig) or {}
@@ -987,7 +1006,11 @@ def reset_trip_table(caps, sp=None):
                     continue
                 v = float(x[key])
                 vals.append(v)
-                if kind == "vfall":                              # 0.117 EQ1：VBUS 連續變化，量的就是轉態那一刻
+                if kind in ("vfall", "vrise"):                   # VBUS 連續變化，量的就是轉態那一刻；當時 VIN 只記錄
+                    vk = "fall_v" if kind == "vfall" else "rise_v"
+                    if x.get(vk) is not None:
+                        vins.append(float(x[vk]))
+                if kind == "vfall":
                     ivs.append((v, v))
                     judges.append(DR.in_spec(v, sp[sk]))
                     continue
@@ -1009,6 +1032,7 @@ def reset_trip_table(caps, sp=None):
                     judges.append(DR.in_spec(iv, sp[sk]))
             if not vals:
                 continue
+            done.add(name)
             spec = f"{sname} {_tri_txt(sp[sk])}"
             if plp_first:
                 spec = f"≤ {sp[sk][2]:.3f} V（{sname} {_tri_txt(sp[sk])}；PLP 先接手，要等 PLP 放完才 reset）"
@@ -1016,24 +1040,32 @@ def reset_trip_table(caps, sp=None):
             if plp_first:
                 words = {"in": "✓ ≤ UVLO max（PLP 放完才 reset）", "high": "⚠ VIN 還在 UVLO 以上就 reset"}
             elif kind == "vrise":
-                spec += f"；release delay 設計 {sp.get('rst_delay_ms') or 0:g} ms"
-                words = {"in": "✓ VBUS 已過 +VDET min（release delay 後才拉高）", "low": "⚠ VBUS 還沒到 +VDET 就放開"}
+                rs = nm.get("rst_rise_s") or "門檻"
+                if sp.get("rst_delay_ms"):
+                    spec += f"；release delay 設計 {sp.get('rst_delay_ms') or 0:g} ms"
+                    words = {"in": f"✓ VBUS 已過 {rs} min（release delay 後才拉高）", "low": f"⚠ VBUS 還沒到 {rs} 就放開"}
+                else:
+                    words = {"in": f"✓ VBUS 已過 {rs} min（上電完 nRESET delay 後才拉高）", "low": f"⚠ VBUS 還沒到 {rs} 就放開"}
             c = _cmp_txt(judges, words)
             if dly and sp.get("rst_delay_ms"):
                 c += f"；VBUS 過 {sp[sk][1]:g} V → RSTn ↑ {'、'.join(f'{d:.1f}' for d in dly)} ms（" \
                      + _dev_txt(dly, float(sp["rst_delay_ms"])).replace("DS 只給 typ", "C_D 設計值") + "）"
             bad += "⚠" in c
             ok += c.startswith("✓")
+            on_v = kind in ("vfall", "vrise")
+            any_vbus = any_vbus or on_v
             lo, hi = min(a for a, _b in ivs), max(b for _a, b in ivs)
-            rng = (f"{lo:.3f}–{hi:.3f} V" + (f"（步階 {step * 1e3:g} mV）" if step else "")) if kind not in ("vfall", "vrise") \
+            rng = (f"{lo:.3f}–{hi:.3f} V" + (f"（步階 {step * 1e3:g} mV）" if step else "")) if not on_v \
                 else "—（VBUS 連續變化，量轉態那一刻）"
-            rows.append([name, cname, spec, "、".join(f"{v:.3f}" for v in vals) + (" V（VBUS）" if kind in ("vfall", "vrise") else " V"),
-                         rng, c, how[sk]])
+            got = "、".join(f"{v:.3f}" for v in vals) + (" V（VBUS）" if on_v else " V")
+            if on_v and vins:
+                got += "；當時 VIN " + "、".join(f"{v:.3f}" for v in vins) + " V"
+            rows.append([name, cname, spec, got, rng, c, (how_vin if alt else how)[sk]])
     if not rows:
         return None
     kp = ("", "Reset 觸發 spec 對比", f"{ok} 項在 spec 內" + (f"、{bad} 項有超出（見 Reset 觸發 實測／spec 對比表）" if bad else ""))
-    return (f"Reset 觸發 實測／spec 對比（{nm['rst_title']}；spec = 設計值，只當參考）", RESET_HEAD_EQ1 if on_vbus else RESET_HEAD, rows,
-            {"wrap": {2, 3, 4, 5, 6}}), kp
+    return (f"Reset 觸發 實測／spec 對比（{nm['rst_title']}；spec = 設計值，只當參考）", RESET_HEAD_VBUS if any_vbus else RESET_HEAD,
+            rows, {"wrap": {2, 3, 4, 5, 6}}), kp
 
 
 RAIL_V_HEAD = ["rail", "來源", "Spec V（min／typ／max）", "實測 V（平均（最小～最大））", "對比（參考，不判）"]
@@ -1520,10 +1552,14 @@ def _key_of(tid, label, jss):
         parts = []
         for nm in ("BUSPG", "RSTn"):
             x = [t.get(nm) or {} for t in tr]
-            f = _rng([y.get("fall_v") for y in x], "{:.3f}", "V")
-            r = _rng([y.get("rise_v") for y in x], "{:.3f}", "V")
+            # 0.119：RSTn 由 Reset IC 看 VBUS（PJ2 RT5147 AVIN、EQ1 R3150）→ 有 VBUS 就列 VBUS（標明），舊資料沒有才列 VIN
+            vb = nm == "RSTn" and any(y.get("fall_vbus") is not None or y.get("rise_vbus") is not None for y in x)
+            fk, rk = ("fall_vbus", "rise_vbus") if vb else ("fall_v", "rise_v")
+            f = _rng([y.get(fk) for y in x], "{:.3f}", "V")
+            r = _rng([y.get(rk) for y in x], "{:.3f}", "V")
             if f or r:
-                parts.append(f"{nm} " + "／".join(z for z in ((f"↓ {f}" if f else ""), (f"↑ {r}" if r else "")) if z))
+                parts.append(f"{nm}{'（VBUS）' if vb else ''} "
+                             + "／".join(z for z in ((f"↓ {f}" if f else ""), (f"↑ {r}" if r else "")) if z))
         return "｜".join(parts)
     if down:
         r = _rng([((x.get("falls") or {}).get("VIN") or {}).get("fall_ms") for x in sl], "{:.3g}", "ms")
@@ -1540,8 +1576,9 @@ _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝
              "VBUS 最低 = dip 後掉到最低、反彈 = 最低點後（VIN 還沒回來）回升到的值、回升 = VIN 回來後 VBUS 10–90 % 斜率；"
              "BUSPG L = 拉低到拉回 H 多久；主 RSTn ↓ 有觸發 = DUT reset（PLP 重開），沒觸發 = 直接回復（rebuck）。只記錄不判；"
              "輔用 VIN ↓、主用 RSTn ↓ 各自觸發，兩台時間不對齊。",
-         5: "Reset 階梯：RSTn／BUSPG（PLP IC PG：M.2 MP5519、U.2 SGM41664）轉態那一刻的 VIN = 觸發電壓（↓ 拉 low、↑ 拉 high；"
-            "階梯一階內，真正門檻在上一階和這一階之間；U.2 的 RSTn 由 R3150 Reset IC 看 VBUS → 用轉態那一刻的 VBUS 比）；"
+         5: "Reset 階梯：BUSPG（PLP IC PG：M.2 MP5519、U.2 SGM41664）轉態那一刻的 VIN = 觸發電壓（↓ 拉 low、↑ 拉 high；"
+            "階梯一階內，真正門檻在上一階和這一階之間）；RSTn 由 Reset IC 看 VBUS（M.2 RT5147 AVIN 接 VBUS、U.2 R3150）"
+            "→ 用轉態那一刻的 VBUS 比，當時 VIN 一起記；"
             "Case 3 半掉電（標稱往下降到底部、停住讓 PLP 放完、再往上回標稱）。設計 VBUS_DET／BUSPG release／Reset 門檻只列參考、不判。",
          4: "Power On／Off 後主機重開認到碟、link 不低於開始前＝PASS；rail 順序與 Δt 見附錄 Power Sequence 總表。",
          13: "PWRDIS 每個項目後認到碟、link 不低於開始前＝PASS。"}
