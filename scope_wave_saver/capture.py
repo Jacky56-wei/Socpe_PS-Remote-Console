@@ -1733,9 +1733,19 @@ class Capture:
         tried = self.PWRSW_TRIES if callable((self.cfg.get("nvme") or {}).get("pwrsw")) else 0
         mins = f"{self.HANG_WAIT_S / 60:g}"
         if tried:
-            # 12-10 實機（Test ID 3 Case 17、Test ID 11 Case 14／19）：主機卡 Q-code 31，PWR_SW 長按＋DUT 0 V 都救不回，只有拔 AC 才好
-            self.log(f"⏸ 第 {seq} 次後暫停：{why}，PWR_SW 自動救 {tried} 次也沒連回 → 主機板可能卡死（Q-code 31／00），"
-                     f"請拔測試主機 AC（PSU 開關關 10 秒）再開、按電源鍵開機；連回後自動繼續下一個 case（最多等 {mins} 分）")
+            # 0.113（12-10 16:10 實機）：救不回的那幾次繼電器板其實卡住了（程式「已按」、板子也回報已切換，但接點沒動作），
+            # 拔插繼電器 USB 就恢復；09:08、09:15 繼電器正常時 PWR_SW 長按 1 分鐘內就救回 → 先確認繼電器，再拔 AC
+            hf = (self.cfg.get("nvme") or {}).get("relay_health")
+            if callable(hf):
+                try:
+                    bad = hf()
+                except Exception as e:  # noqa: BLE001
+                    bad = [f"讀不到繼電器：{e}"]
+                if bad:
+                    self.log("⚠ 繼電器板讀回不正常：" + "；".join(bad) + " → 繼電器板可能卡住，請拔插繼電器 USB")
+            self.log(f"⏸ 第 {seq} 次後暫停：{why}，PWR_SW 自動救 {tried} 次也沒連回（主機可能卡在 Q-code 31／00）→ 先確認繼電器有沒有動作"
+                     "（按 PWR_SW 時有沒有喀一聲、燈有沒有亮）：沒動作 → 拔插繼電器 USB（不用關程式）再按 PWR_SW；"
+                     f"有動作主機還是沒反應 → 拔測試主機 AC（PSU 開關關 10 秒）再開；連回後自動繼續下一個 case（最多等 {mins} 分）")
         else:
             self.log(f"⏸ 第 {seq} 次後暫停：{why} → 測試主機可能卡在 BIOS（Q-code 31／00），PS_ON 救不回來。"
                      f"請長按測試主機電源鍵 5 秒關機、再按一下開機（還是不行 → 拔 AC 10 秒）；"
@@ -1780,7 +1790,7 @@ class Capture:
 
     def _pwrsw_recover(self, seq, why):
         """12-09 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」→ 主機開機沒連回時，
-        先用 PWR_SW 繼電器自動救（DUT 先斷電 → 長按電源鍵 6 s 強制關機 → 等 5 s → 短按開機 → 等連回），最多 2 次；
+        先用 PWR_SW 繼電器自動救（DUT 先斷電 → 長按電源鍵 PWRSW_LONG_S（12-10 起 10 s）強制關機 → 等 5 s → 短按開機 → 等連回），最多 2 次；
         救回 → True（不用人）；沒設 PWR_SW／救不回 → False（再跳提示等人）"""
         fn = (self.cfg.get("nvme") or {}).get("pwrsw")
         if not callable(fn):
