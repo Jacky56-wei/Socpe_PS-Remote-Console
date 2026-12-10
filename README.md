@@ -9,6 +9,39 @@
 
 ## 更新紀錄
 
+## 0.119 Test ID 5 Reset 觸發：M.2（PJ2）的 RSTn 也改用 VBUS 比，跟 U.2（EQ1）一樣（2026-12-11）
+
+使用者：「Reset 量測 eq1 是跟著 vbus」。
+
+- PJ2 的 nRESET 來自 RT5147，它的 AVIN 接在 VBUS（P_VIN_3V3 = MP5519 BUS）上，所以跟 EQ1 的 R3150 一樣是看 VBUS。
+  - VIN 往下會先過 MP5519 VBUS_DET（2.74–2.91 V），PLP 接手把 VBUS 撐住；要等 PLP 放完、VBUS 掉到 AVIN UVLO（2.4–2.6 V）才 reset。
+  - 0.116 用那一刻的 VIN 比，PLP 先接手時只能看「≤ UVLO max」；PLP 撐得比較久時 VIN 還在 2.6 V 以上，會誤標「⚠ VIN 還在 UVLO 以上就 reset」。
+- 改法（`designref.plp_spec` PJ2 `rst_node = "VBUS"`；`report.reset_trip_table` 兩個 DUT 共用）：
+  - RSTn 拉 low 用轉態那一刻的 VBUS 比 AVIN UVLO ↓；拉 high 看 VBUS 有沒有過 SYSMON min。
+  - PJ2 不比 release delay：SYSMON 範圍寬（2.725–3.1 V），nRESET 是上電完（CORE POK）再等 8 ms，不是從固定電壓算起。
+  - 實測欄多列「當時 VIN」（兩個 DUT 都是），12-10 要的 VIN 紀錄還在。
+  - 一頁式關鍵實測：有 VBUS 時寫「RSTn（VBUS） ↓ …／↑ …」。
+  - **Reset 觸發放大圖**（使用者：「會有 VBus reset 觸發電壓說明嗎」→「要」；`figs.reset_zoom_png`、`capture._reset_zoom`）：
+    - Test ID 5 每個 case 一張 `<序號>_Reset觸發_VBUS.png`，RSTn ↓／↑ 各一格（上下排；Falling／Rising case 只有一格）。
+    - 圖最上面是結論（使用者：「圖上方要結論：VBus-reset 觸發說明」）：「結論：Reset 跟著 VBUS 觸發（RT5147 AVIN 接 VBUS／R3150 看 VBUS）」，每個轉態一行寫 VBUS 值在不在門檻內、當時 VIN（VIN 還在門檻以上就註明觸發點是 VBUS）；全部在範圍內綠框，有超出橘框（只記錄，不判 FAIL）。
+    - VBUS（＋VIN 淡色）疊 RSTn（右軸），圓點標 RSTn 轉態那一刻的 VBUS 與當時 VIN，色帶＋虛線是 Reset IC 門檻（AVIN UVLO／SYSMON、−VDET／+VDET），標題寫 ✓／⚠。
+    - 拉 low 自動放大到 VBUS 從 PLP 穩壓垮下來那一段。
+    - 圖上寫資料來源（使用者：「所以可以說明使用示波器 csv 畫出來」）：「資料：示波器存下的波形 CSV（輔 6104B C1 VIN／C2 VBUS、主 8208HD C8 RSTn），PC 繪圖（不是示波器實圖）」。
+    - **delay 兩段都標時間**（使用者：「EQ1 reset ic 有 release delay time／reset delay time，那段也要標記時間出來」「PJ2 reset 輸出不確定有無 release/reset delay」）：
+      - reset delay = VBUS 過拉 low 門檻 typ → RSTn ↓；release delay = VBUS 過拉 high 門檻 typ → RSTn ↑（RSTn 時間取邊的 50 %）。
+      - EQ1（R3150，DesignSpec_MD 線路圖 CR = C491 沒上件、CD = C492 2.2 nF）：reset delay 只記錄（沒有外加延遲）；release delay 對設計 22 ms（14.3–30.8 ms，`plpparams.delay_lim`）標 ✓／⚠。
+      - PJ2：不確定有沒有 delay → 兩段都只記錄、不比。VIN 階梯往上時從「VBUS 最後一階」算到 RSTn ↑（`wavecheck.last_step_up`；從 SYSMON typ 算會把等下一階的時間也算進去）。
+    - **RSTn rise／fall time**（使用者：「Reset rise/fall time 也要標記」；`wavecheck.edge_time`）：每一列右邊一格 RSTn 邊放大，標 10 %／90 % 與時間；邊只跨不到 2 個取樣時寫「≤ 2 個取樣間隔（量不出更細）」。
+    - 報告 Test Result Waveform 每格在合併圖下面多這張；每一次擷取的附圖也有。
+  - 0.116 以前沒有 VBUS 的資料，退回用 VIN 舊比法，量法欄註明「退回用 VIN」。
+  - Case 3 量測重點改寫成「BUSPG／RSTn（VBUS）拉 low、拉 high 觸發電壓」，U.2 寫 SGM41664（原本 U.2 也寫 MP5519）。
+- capture 本來就每次記 `fall_vbus`／`rise_vbus`（0.117 起），0.117／0.118 的資料重產報告就會用 VBUS 比。
+- 測試：`test_spec_compare.py` 新增 `test_pj2_rstn_on_vbus`；`test_brownout_reset.py` 新增 `test_trip_volts_pj2_rstn_on_vbus`、關鍵實測 VBUS、`test_reset_zoom_png`（一格／兩格、沒 VBUS 不畫、報告兩處都有）、`test_reset_zoom_conclusion`（圖上方結論）、`test_edge_time`（RSTn rise／fall time）、`test_eq1_reset_delay`（EQ1 reset delay）、`test_reset_zoom_png_eq1_delay`；PJ2 階梯 release delay（最後一階 → RSTn ↑ 10 ms）。
+- 順手把一直沒過的舊測試修好，全套測試 0 失敗：
+  - `test_slave_first.py`：0.117 把 PWRDIS 加進 `SIGNAL_ORDER`（排序用），`rails.all_names()` 預設清單改成不列只在 Test ID 13 換上的 PWRDIS。
+  - `test_summary_case_table.py`：期望值還是 0.083 的「認碟」一欄，改成 12-10 現行版面（N 輪認碟符號／PCIe link／關鍵實測）。
+  - `gui_smoke_simple.py`、`gui_dut_fields.py`、`gui_tid10_chamber.py`：直接 `python tests/xxx.py` 跑時找不到 `scope_wave_saver`，補 repo 路徑（同 `gui_wiring_report.py`）。
+
 ## 0.118 Test ID 3 Ramp：量 10–90 %、另給換算 0–100 % 跟設定 t1 直接比（2026-12-11）
 
 使用者：「Ramp 打出來跟量測有差異 正常嗎」「所以要取 0-100？」。

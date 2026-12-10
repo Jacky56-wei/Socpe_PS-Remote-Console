@@ -142,7 +142,8 @@ class PlpSpecTest(unittest.TestCase):
         self.assertIsNone(sp["hold"](0))
         self.assertIsNone(sp["hold"](0.1))                                     # IBUS 沒接（探棒零點）→ 不算
         self.assertEqual(sp["qpor"], "01")
-        self.assertEqual((sp["dut"], sp["names"]["ic"], sp["rst_node"]), ("PJ2", "MP5519", "VIN"))
+        # 0.119（12-11「Reset 量測 eq1 是跟著 vbus」）：RT5147 AVIN 接 VBUS → PJ2 也看 VBUS；SYSMON 範圍寬 → 不比延遲
+        self.assertEqual((sp["dut"], sp["names"]["ic"], sp["rst_node"], sp["rst_delay_ms"]), ("PJ2", "MP5519", "VBUS", None))
 
     def test_eq1_values(self):
         """0.117（12-10「spec U2 對比 EQ1」「Brown out 也要針對 SGM PLP spec 做調整」）：EQ1 = SGM41664＋R3150"""
@@ -211,6 +212,7 @@ class ResetTableTest(unittest.TestCase):
         r = got[("RSTn 拉 low", "1")]                                          # BUSPG 先拉低（PLP 接手）→ 只看 ≤ UVLO max
         self.assertTrue(r[2].startswith("≤ 2.600 V"))
         self.assertEqual(r[5], "✓ ≤ UVLO max（PLP 放完才 reset）（2/2）")
+        self.assertIn("退回用 VIN", r[6])                                       # 0.119：沒有 VBUS 的舊資料才用 VIN
         self.assertEqual(got[("BUSPG 拉 high", "2")][4], "3.000–3.100 V（步階 100 mV）")
         self.assertEqual(got[("BUSPG 拉 high", "2")][5], "✓ 在 spec 內（1/1）")
         r = got[("RSTn 拉 high", "2")]
@@ -248,14 +250,52 @@ class ResetTableTest(unittest.TestCase):
         self.assertIn("N6705 直接供給 U.2", x[6])
         x = got[("RSTn 拉 low（VBUS）", "1")]
         self.assertIn("R3150 −VDET（VBUS ↓） 5.910／6.000／6.090 V", x[2])
-        self.assertEqual(x[3], "6.020 V（VBUS）")
+        self.assertEqual(x[3], "6.020 V（VBUS）；當時 VIN 5.000 V")                 # 0.119：當時 VIN 一起記
         self.assertEqual(x[5], "✓ 在 spec 內（1/1）")
         self.assertIn("VIN 不是門檻", x[6])
         self.assertNotIn(("RSTn 拉 low", "1"), got)                                 # U.2 不用 VIN 比 RSTn
         x = got[("RSTn 拉 high（VBUS）", "2")]
         self.assertIn("release delay 設計 22 ms", x[2])
-        self.assertEqual(x[5], "✓ VBUS 已過 +VDET min（release delay 後才拉高）（1/1）；VBUS 過 7.2 V → RSTn ↑ 21.4 ms（Δ −3 %（C_D 設計值））")
+        self.assertEqual(x[5], "✓ VBUS 已過 +VDET min（release delay 後才拉高）（1/1）；"
+                               "release delay：VBUS 過 7.2 V → RSTn ↑ 21.4 ms（設計 22 ms，14.3–30.8 ms 內 ✓）")   # 0.119：範圍
         self.assertEqual(kp[2], "4 項在 spec 內")
+
+    def test_pj2_rstn_on_vbus(self):
+        """0.119（12-11「Reset 量測 eq1 是跟著 vbus」）：PJ2 RT5147 AVIN 接 VBUS → RSTn 也用轉態那一刻的 VBUS 比；
+        PLP 先接手時 VIN 還在 2.70 V（0.116 用 VIN 比會標「⚠ VIN 還在 UVLO 以上就 reset」），VBUS 2.51 V 才是 AVIN UVLO；
+        拉 high 比 SYSMON min、不比延遲；同一份報告裡沒有 VBUS 的舊資料 case 退回用 VIN"""
+        f = {"BUSPG": {"was_high": True, "fall_v": 2.8, "fall_ms": 100.0},
+             "RSTn": {"was_high": True, "fall_v": 2.7, "fall_ms": 260.0, "fall_vbus": 2.51}}
+        r = {"BUSPG": {"was_high": False, "rise_v": 3.1, "rise_ms": 600.0},
+             "RSTn": {"was_high": False, "rise_v": 2.9, "rise_ms": 560.0, "rise_vbus": 2.88}}
+        old = {"BUSPG": {"was_high": True, "fall_v": 2.8, "fall_ms": -200.0},
+               "RSTn": {"was_high": True, "fall_v": 2.56, "fall_ms": 20.0}}            # 0.116 資料：沒有 VBUS
+        caps = [_js(1, 5, 1, FALL1, trips=f), _js(2, 5, 2, RISE2, trips=r), _js(3, 5, 3, HALF3, trips=old)]
+        tb, kp = RP.reset_trip_table(caps)
+        title, head, rows, _o = tb
+        self.assertIn("MP5519 BUSPG、RT5147 nRESET", title)
+        self.assertEqual(head, RP.RESET_HEAD_VBUS)
+        got = {(x[0], x[1].split(" ")[1]): x for x in rows}
+        x = got[("RSTn 拉 low（VBUS）", "1")]
+        self.assertIn("RT5147 AVIN UVLO ↓ 2.400／2.500／2.600 V", x[2])
+        self.assertEqual(x[3], "2.510 V（VBUS）；當時 VIN 2.700 V")
+        self.assertEqual(x[4], "—（VBUS 連續變化，量轉態那一刻）")
+        self.assertEqual(x[5], "✓ 在 spec 內（1/1）")
+        self.assertIn("RT5147（AVIN 接 VBUS）看的是 VBUS", x[6])
+        self.assertIn("VIN 不是門檻", x[6])
+        self.assertNotIn(("RSTn 拉 low", "1"), got)                                 # 有 VBUS → 不另列 VIN
+        self.assertFalse(any("UVLO 以上就 reset" in y[5] for y in rows))
+        x = got[("RSTn 拉 high（VBUS）", "2")]
+        self.assertIn("RT5147 SYSMON（Reset L→H） 2.725／2.725／3.100 V", x[2])
+        self.assertNotIn("release delay", x[2])
+        self.assertEqual(x[3], "2.880 V（VBUS）；當時 VIN 2.900 V")
+        self.assertEqual(x[5], "✓ VBUS 已過 SYSMON min（上電完 nRESET delay 後才拉高）（1/1）")
+        self.assertIn("CORE POK", x[6])
+        x = got[("RSTn 拉 low", "3")]                                               # 舊資料 → 退回 VIN（PLP 先接手）
+        self.assertEqual(x[5], "✓ ≤ UVLO max（PLP 放完才 reset）（1/1）")
+        self.assertIn("退回用 VIN", x[6])
+        self.assertNotIn(("RSTn 拉 low（VBUS）", "3"), got)
+        self.assertEqual(kp[2], "6 項在 spec 內")
 
     def test_vbus_helpers(self):
         from scope_wave_saver import wavecheck as WC

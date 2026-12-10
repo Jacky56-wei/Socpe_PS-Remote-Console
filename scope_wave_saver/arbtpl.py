@@ -316,7 +316,8 @@ def tid_cases(tpl, p):
                 fit = f"；步階放大到 {hstep * 1e3:g} mV 才放得進 {HALF_PTS_MAX} 點"
             pts = half_steps(vin, hlo, hstep, dwell, hhold)
             out.append({"case": 3, "label": f"半掉電 {vin:g} → {hlo:g} → {vin:g} V（{hstep * 1e3:g} mV／階、底部停 {hhold:g} s{fit}）",
-                        "point": "MP5519 BUSPG／RSTn 拉 low、拉 high 觸發電壓",
+                        "point": ("SGM41664" if ff_of_vin(vin) == "U2" else "MP5519")    # 0.119：U.2 不寫 MP5519
+                                 + " BUSPG／RSTn（VBUS）拉 low、拉 high 觸發電壓",
                         "make": lambda ch, pts=pts: SV._udef("SV5", pts, ch, vin, True)})
         return out
     if tpl == "SV10":

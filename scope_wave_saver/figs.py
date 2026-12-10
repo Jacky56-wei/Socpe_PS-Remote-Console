@@ -365,6 +365,315 @@ def ramp_zoom_png(named, r, path, title="", down=False, vbus=None):
     return path
 
 
+RST_COLOR = "#BC4C00"
+RST_WIN_MIN_S = 0.3e-3                          # Reset 觸發放大圖：轉態前「VBUS 開始垮／過門檻」到轉態的時間，最少 0.3 ms
+RST_WIN_MAX_S = {"fall": 0.05, "rise": 0.5}     # 最多（拉 low 50 ms：PLP 垮掉很快；拉 high 0.5 s：階梯慢慢爬）
+
+
+def _rst_window(t, y, t0, v0, kind, thr=None, plat=None):
+    """Reset 觸發放大圖的時間窗 (x0, x1)（秒）：
+    fall：往前找 VBUS 開始垮的那一刻（最後一次還在 v0 與「垮之前的準位 plat（PLP 穩壓 VBUS_REG min）」之間 95 % 以上）
+          → 前留 3 倍、後留 2 倍；沒有 plat → 用轉態前 200 ms 內的最高點
+    rise：往前找 VBUS 最後一次往上穿過門檻 typ（thr）→ 前留 1.6 倍、後留 0.5 倍；找不到 → 前後幾 ms"""
+    from . import wavecheck as WC
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    span = None
+    if kind == "fall":
+        a = int(np.searchsorted(t, t0 - 0.2))
+        k = int(np.searchsorted(t, t0))
+        if k - a > 10:
+            seg = y[a:k]
+            top = float(plat) if plat is not None and float(plat) > v0 + 0.05 else float(np.percentile(seg, 99))
+            if top - v0 > 0.05:
+                idx = np.flatnonzero(seg >= v0 + 0.95 * (top - v0))
+                if idx.size:
+                    span = t0 - float(t[a + int(idx[-1])])
+        span = min(max(span if span else 2e-3, RST_WIN_MIN_S), RST_WIN_MAX_S["fall"])
+        return t0 - 3.0 * span, t0 + 2.0 * span
+    tc = WC.last_cross_up(t, y, thr, t0) if thr is not None else None
+    span = (t0 - tc) if tc is not None and t0 > tc else None
+    span = min(max(span if span else 5e-3, RST_WIN_MIN_S), RST_WIN_MAX_S["rise"])
+    return t0 - 1.6 * span, t0 + 0.5 * span
+
+
+def _wunits(text):
+    """顯示寬度：全形（中日韓、全形標點）算 2，其他算 1"""
+    return sum(2 if ord(ch) >= 0x2E80 else 1 for ch in str(text))
+
+
+def _wrap_units(text, maxu=100, indent="　　"):
+    """結論文字換行：先在「；」斷開（後面的段縮排），太長再在「，」／空白斷，最後才硬斷"""
+    segs = str(text).split("；")
+    out = []
+    for i, seg in enumerate(segs):
+        cur = (indent if i else "") + seg
+        while _wunits(cur) > maxu:
+            cut, w = 0, 0
+            for j, ch in enumerate(cur):
+                w += 2 if ord(ch) >= 0x2E80 else 1
+                if w > maxu:
+                    break
+                if ch in "，、 →":
+                    cut = j + 1
+            if cut <= len(indent):
+                cut = max(j, len(indent) + 1)
+            out.append(cur[:cut].rstrip())
+            cur = indent + cur[cut:].lstrip()
+        out.append(cur)
+    return out
+
+
+def _rst_conclusion(kinds, sp):
+    """Reset 觸發放大圖上方的結論（12-11 使用者：「圖上方要結論：VBus-reset 觸發說明」）→ (行清單, 全部 OK)。
+    kinds = [(kind, t0, v0, vin0, delay_ms, edge[, step])]；edge = wavecheck.edge_time（RSTn rise／fall time）或 None；
+    step = (最後一階 → RSTn ↑ ms, 跳多少 V)（PJ2 VIN 階梯）或 None"""
+    from . import designref as DR
+    from . import wavecheck as WC
+    nm = sp.get("names") or {}
+    ic = nm.get("rst_ic") or "Reset IC"
+    ic = ic.replace("（", " ").rstrip("）") if ic.endswith("）") else f"{ic} 看 VBUS"   # RT5147 AVIN 接 VBUS／R3150 看 VBUS
+    lines, all_ok = [], True
+    for item in kinds:
+        kind, _t0, v0, vin0, d_ms, edge = item[:6]
+        step = item[6] if len(item) > 6 else None
+        spec = sp["rst_fall"] if kind == "fall" else sp["rst_rise"]
+        lo, ty, hi = (None if x is None else float(x) for x in spec)
+        if kind == "fall":
+            ok = DR.in_spec(v0, (lo, ty, hi)) == "in"
+            short = nm.get("rst_fall_s") or "拉 low 門檻"
+            rng = f"{lo:g}–{hi:g} V" if lo is not None and hi is not None else f"typ {ty:g} V"
+            txt = f"RSTn ↓ 拉 low：VBUS {v0:.3f} V，{'在' if ok else '不在'} {short} {rng} {'內 ✓' if ok else '範圍內 ⚠'}"
+            if d_ms is not None and ty is not None:                      # reset（detect）delay（EQ1 CR 沒上件；PJ2 不確定）
+                txt += f"；reset delay：VBUS 過 {ty:g} V → RSTn ↓ {WC.delay_txt(d_ms)}（{sp.get('rst_det_note') or DR.EQ1_RST_DET_NOTE}）"
+            if vin0 is not None:
+                txt += f"；當時 VIN {vin0:.3f} V"
+                if hi is not None and vin0 > hi:
+                    txt += "（高於門檻 → 觸發點是 VBUS：PLP 撐住 VBUS，放完才 reset）"
+        else:
+            ok = lo is None or v0 >= lo
+            short = nm.get("rst_rise_s") or "拉 high 門檻"
+            txt = f"RSTn ↑ 拉 high：VBUS {v0:.3f} V，{'已過' if ok else '還沒到'} {short} min {lo:g} V {'✓' if ok else '⚠'}" \
+                if lo is not None else f"RSTn ↑ 拉 high：VBUS {v0:.3f} V"
+            if d_ms is not None and sp.get("rst_delay_ms"):
+                lim = sp.get("rst_delay_lim")
+                txt += f"；release delay：VBUS 過 {ty:g} V → RSTn ↑ {d_ms:.1f} ms（設計 {float(sp['rst_delay_ms']):g} ms"
+                if lim and lim[0] is not None and lim[2] is not None:
+                    dok = lim[0] <= d_ms <= lim[2]
+                    ok = ok and dok
+                    txt += f"，{lim[0]:g}–{lim[2]:g} ms {'內 ✓' if dok else '外 ⚠'}"
+                txt += "）"
+            elif step is not None:                                       # PJ2 階梯：最後一階 → RSTn ↑（只記錄）
+                txt += (f"；release delay：VBUS 最後一階（+{step[1]:.3f} V）→ RSTn ↑ {step[0]:.3g} ms"
+                        f"（{sp.get('rst_rel_note') or '只記錄'}）")
+            elif d_ms is not None and ty is not None:                    # PJ2：不確定有沒有 release delay → 只記錄
+                txt += (f"；release delay：VBUS 過 {ty:g} V → RSTn ↑ {d_ms:.3g} ms"
+                        f"（{sp.get('rst_rel_note') or '只記錄'}；VIN 階梯時含等下一階的時間）")
+        if edge:                                                         # 12-11「Reset rise/fall time 也要標記」
+            txt += f"；RSTn {WC.edge_txt(edge, kind)}"
+        all_ok = all_ok and ok
+        lines += _wrap_units(txt)
+    head = f"結論：Reset 跟著 VBUS 觸發（{ic}）" + ("，觸發電壓都在設計範圍內" if all_ok else "，有超出設計範圍 ⚠（只記錄，不判 FAIL）")
+    return _wrap_units(head) + lines, all_ok
+
+
+RST_SRC_DEF = "示波器存下的波形 CSV"
+
+
+def _edge_panel(ax, rw, t0, kind, e):
+    """右邊小格：RSTn 邊放大（取樣點＋10 %／90 % 準位＋↔ 時間）"""
+    from . import wavecheck as WC
+    t, y = np.asarray(rw[0], float), np.asarray(rw[1], float)
+    span = max(e["t_b"] - e["t_a"], 2 * e["dt_us"] * 1e-6)
+    x0, x1 = e["t_a"] - 2.5 * span - 3 * e["dt_us"] * 1e-6, e["t_b"] + 2.5 * span + 3 * e["dt_us"] * 1e-6
+    k, u = _tscale(x1 - x0)
+    sel = (t >= x0) & (t <= x1)
+    if np.count_nonzero(sel) >= 2:
+        tt, yy = _decimate(t[sel], y[sel], n=800)
+        ax.plot((tt - t0) * k, yy, lw=1.0, color=RST_COLOR, marker="o" if tt.size <= 80 else None, ms=2.5)
+    l10, l90 = e["v_lo"] + 0.1 * (e["v_hi"] - e["v_lo"]), e["v_lo"] + 0.9 * (e["v_hi"] - e["v_lo"])
+    for lv, lab in ((l10, "10 %"), (l90, "90 %")):
+        ax.axhline(lv, color="#9A6700", lw=0.6, ls="--")
+        ax.text(1.0, lv, f"{lab} ", transform=ax.get_yaxis_transform(), ha="right", va="bottom", fontsize=6, color="#9A6700")
+    xa, xb = (e["t_a"] - t0) * k, (e["t_b"] - t0) * k
+    ax.axvline(xa, color="#8250DF", lw=0.6, ls=":")
+    ax.axvline(xb, color="#8250DF", lw=0.6, ls=":")
+    ym = 0.5 * (e["v_lo"] + e["v_hi"])
+    ax.annotate("", xy=(xb, ym), xytext=(xa, ym), arrowprops={"arrowstyle": "<->", "color": "#8250DF", "lw": 0.9})
+    ax.set_xlim((x0 - t0) * k, (x1 - t0) * k)
+    ax.set_xlabel(f"時間 ({u})", fontsize=7)
+    ax.tick_params(labelsize=6)
+    ax.grid(alpha=0.25)
+    txt = WC.edge_txt(e, kind)
+    ax.set_title("RSTn " + txt.replace("（取樣", "\n（取樣").replace("time（", "time\n（", 1), fontsize=7.5, color="#8250DF")
+
+
+def reset_zoom_png(named, trips, sp, path, title="", src=""):
+    """0.119 Test ID 5 Reset 觸發放大圖（12-11 使用者：「會有 VBus reset 觸發電壓說明嗎」→「要」→「圖上方要結論：VBus-reset 觸發說明」
+    →「EQ1 reset ic 有 release delay time／reset delay time，那段也要標記時間出來」→「Reset rise/fall time 也要標記」
+    →「所以可以說明使用示波器 csv 畫出來」）：
+      · 最上面：case 名稱、資料來源（示波器存下的波形 CSV，PC 繪圖，不是示波器實圖）、結論框
+        （Reset 跟著 VBUS 觸發、每個轉態的 VBUS 值在不在 Reset IC 門檻內、delay、RSTn rise／fall time、當時 VIN；
+        全部 OK 綠框、有超出橘框）
+      · 下面 RSTn 每個轉態（↓ 拉 low、↑ 拉 high）一列（上下排）：
+        左：VBUS（＋VIN 淡色）疊 RSTn（右軸），圓點標 RSTn 轉態那一刻的 VBUS（數值、當時 VIN）、Reset IC 門檻（色帶＋typ 虛線）；
+            EQ1 另標 reset delay（VBUS 過 −VDET typ → RSTn ↓）、release delay（VBUS 過 +VDET typ → RSTn ↑）
+        右：RSTn 邊放大，標 10 %／90 % 與 rise／fall time
+    named {"VIN": (t, y), "VBUS": …, "RSTn": …}（t：秒，觸發 = 0）；trips = capture._trip_volts 的結果；
+    sp = designref.plp_spec；src = 資料來源說明（哪一台示波器的哪個通道）。一列都畫不出來 → None"""
+    from matplotlib.gridspec import GridSpec
+    from . import designref as DR
+    from . import wavecheck as WC
+    vb_w = named.get("VBUS")
+    rs = (trips or {}).get("RSTn") or {}
+    if vb_w is None or not sp:
+        return None
+    tv, yv = np.asarray(vb_w[0], float), np.asarray(vb_w[1], float)
+    rw = named.get("RSTn")
+    kinds = []
+    for kind in ("fall", "rise"):
+        if rs.get(f"{kind}_ms") is None:
+            continue
+        t0 = float(rs[f"{kind}_ms"]) / 1e3
+        v0 = rs.get(f"{kind}_vbus")
+        v0 = float(v0) if v0 is not None else WC.level_at(tv, yv, t0)
+        if v0 is None:
+            continue
+        vin0 = rs.get(f"{kind}_v")
+        edge = WC.edge_time(rw[0], rw[1], t0, kind) if rw is not None else None       # RSTn rise／fall time
+        tref = WC.edge_mid(edge) if edge else t0                             # delay 算到 RSTn 邊 50 %
+        lv = sp[f"rst_{kind}"][1]
+        dly = WC.rst_delay(tv, yv, float(lv), tref, kind) if lv is not None else None   # reset／release delay
+        d_ms = None if dly is None else dly * 1e3
+        step = None
+        if kind == "rise" and not sp.get("rst_delay_ms"):                   # PJ2 階梯：最後一階 → RSTn ↑
+            st = WC.last_step_up(tv, yv, tref)
+            step = ((tref - st[0]) * 1e3, st[1]) if st and tref > st[0] else None
+        kinds.append((kind, t0, float(v0), None if vin0 is None else float(vin0), d_ms, edge, step))
+    if not kinds:
+        return None
+    nm = sp.get("names") or {}
+    concl, all_ok = _rst_conclusion(kinds, sp)
+    n = len(kinds)
+    head_in = 0.5 + 0.2 * len(concl) + (0.22 if title else 0.0)      # 上方：case 名稱＋資料來源＋結論框
+    h_in = head_in + 2.35 * n + 0.15
+    fig = _fig(8.2, h_in)
+    y_top = 1.0 - 0.08 / h_in
+    if title:
+        fig.text(0.01, y_top, title, fontsize=9, ha="left", va="top", color="#1F2328")
+        y_top -= 0.24 / h_in
+    fig.text(0.01, y_top, f"資料：{src or RST_SRC_DEF}，PC 繪圖（不是示波器實圖）", fontsize=7.5, ha="left", va="top",
+             color="#57606A")
+    y_top -= 0.22 / h_in
+    fig.text(0.012, y_top - 0.04 / h_in, "\n".join(concl), fontsize=8.5, ha="left", va="top", linespacing=1.45,
+             color="#1A7F37" if all_ok else "#9A3412",
+             bbox={"facecolor": "#DAFBE1" if all_ok else "#FFF1E5", "edgecolor": "#1A7F37" if all_ok else "#BC4C00",
+                   "boxstyle": "round,pad=0.45", "lw": 1.0})
+    gs = GridSpec(n, 2, figure=fig, width_ratios=[3.0, 1.05], left=0.075, right=0.985,
+                  top=1.0 - (head_in + 0.28) / h_in, bottom=0.55 / h_in, hspace=0.62 if n > 1 else 0.2, wspace=0.42)
+    for row, (kind, t0, v0, vin0, d_ms, edge, step) in enumerate(kinds):
+        ax = fig.add_subplot(gs[row, 0])
+        spec = sp["rst_fall"] if kind == "fall" else sp["rst_rise"]
+        lo, ty, hi = (None if x is None else float(x) for x in spec)
+        sname = nm.get("rst_fall" if kind == "fall" else "rst_rise") or ("Reset H→L" if kind == "fall" else "Reset L→H")
+        plat = (sp.get("reg") or (None,))[0] if kind == "fall" else None     # 垮之前是 PLP 穩壓（VBUS_REG）
+        x0, x1 = _rst_window(tv, yv, t0, v0, kind, thr=ty, plat=plat)
+        if step is None and d_ms is not None:                                # 時間窗包住「過門檻 → 轉態」整段
+            x0 = min(x0, t0 - d_ms / 1e3 * 1.3)
+        k, u = _tscale(x1 - x0)
+        for key, lw, al in (("VIN", 0.9, 0.55), ("VBUS", 1.5, 1.0)):
+            w = named.get(key)
+            if w is None:
+                continue
+            t, y = np.asarray(w[0], float), np.asarray(w[1], float)
+            sel = (t >= x0) & (t <= x1)
+            if np.count_nonzero(sel) < 2:
+                continue
+            tt, yy = _decimate(t[sel], y[sel])
+            ax.plot((tt - t0) * k, yy, lw=lw, alpha=al, color=COMBO_COLORS.get(key, "#57606A"), label=key)
+        rng = f"{lo:g}–{hi:g} V" if lo is not None and hi is not None else (f"typ {ty:g} V" if ty is not None else "")
+        if lo is not None and hi is not None:                                # 門檻範圍放圖例（短名稱，圖例不要太寬）
+            short = nm.get("rst_fall_s" if kind == "fall" else "rst_rise_s") or sname
+            ax.axhspan(lo, hi, color="#9A6700", alpha=0.13, lw=0, label=f"{short} {rng}")
+        if ty is not None:
+            ax.axhline(ty, color="#9A6700", lw=0.7, ls="--")
+        ok = (DR.in_spec(v0, (lo, ty, hi)) == "in") if kind == "fall" else (lo is None or v0 >= lo)
+        ax.axvline(0, color=RST_COLOR, lw=0.8, ls="--")
+        ax.plot([0], [v0], "o", ms=6, color="#CF222E" if not ok else "#1A7F37", zorder=5)
+        lab = f"VBUS {v0:.3f} V" + (f"\n當時 VIN {vin0:.3f} V" if vin0 is not None else "")
+        # 數值框放轉態後（右邊）：拉 low 放右上（VBUS 往下掉、上面空）、拉 high 放右下（VBUS 在上、RSTn 在下半）
+        ax.annotate(lab, (0, v0), xytext=(10, 8 if kind == "fall" else -42), textcoords="offset points",
+                    ha="left", fontsize=8, color="#0B5394",
+                    bbox={"facecolor": "#FFFFFF", "alpha": 0.9, "edgecolor": "#9EC5E8", "pad": 2})
+        arrow = "↓" if kind == "fall" else "↑"
+        if step is not None:                                 # PJ2 階梯：最後一階 → RSTn ↑ 才是 release delay
+            xs = -step[0] / 1e3 * k
+            yarr = v0 - 0.35 * (v0 - (lo if lo is not None else v0 * 0.9))
+            ax.axvline(xs, color="#8250DF", lw=0.7, ls=":")
+            ax.annotate("", xy=(0, yarr), xytext=(xs, yarr), arrowprops={"arrowstyle": "<->", "color": "#8250DF", "lw": 0.9})
+            stxt = f"最後一階 → RSTn ↑ {step[0]:.3g} ms\n（不確定有沒有 release delay，只記錄）"
+            span_x = (x1 - x0) * k
+            if abs(xs) < 0.12 * span_x:                      # 箭頭太短 → 字放左邊（不疊到右邊的數值框）
+                ax.text(xs - 0.02 * span_x, yarr, stxt + " →", ha="right", va="center", fontsize=7, color="#8250DF",
+                        bbox={"facecolor": "#FFFFFF", "alpha": 0.8, "edgecolor": "none", "pad": 1})
+            else:
+                ax.text(xs / 2, yarr, stxt, ha="center", va="top", fontsize=7, color="#8250DF",
+                        bbox={"facecolor": "#FFFFFF", "alpha": 0.8, "edgecolor": "none", "pad": 1})
+        elif d_ms is not None and ty is not None:            # VBUS 過 −VDET／+VDET（PJ2 AVIN UVLO／SYSMON）typ → RSTn
+            xc = -d_ms / 1e3 * k
+            ax.axvline(xc, color="#8250DF", lw=0.7, ls=":")
+            ax.annotate("", xy=(0, ty), xytext=(xc, ty), arrowprops={"arrowstyle": "<->", "color": "#8250DF", "lw": 0.9})
+            if kind == "rise" and sp.get("rst_delay_ms"):
+                lim = sp.get("rst_delay_lim") or (None, None, None)
+                dtxt = f"release delay {d_ms:.1f} ms\n（設計 {float(sp['rst_delay_ms']):g} ms" + (
+                    f"，{lim[0]:g}–{lim[2]:g}）" if lim[0] is not None and lim[2] is not None else "）")
+            elif kind == "rise":
+                dtxt = f"release delay {d_ms:.3g} ms\n（不確定有沒有，只記錄）"
+            elif sp.get("rst_delay_ms"):
+                dtxt = f"reset delay {WC.delay_txt(d_ms)}\n（CR 沒上件）"
+            else:
+                dtxt = f"reset delay {WC.delay_txt(d_ms)}\n（不確定有沒有，只記錄）"
+            span_x = (x1 - x0) * k
+            if abs(xc) < 0.12 * span_x:                      # 箭頭太短（µs 級 delay 在 ms 軸上）→ 字放左邊、不疊在轉態點上
+                ax.text(-0.03 * span_x, ty, dtxt + " →", ha="right", va="top", fontsize=7, color="#8250DF",
+                        bbox={"facecolor": "#FFFFFF", "alpha": 0.8, "edgecolor": "none", "pad": 1})
+            else:
+                ax.text(xc / 2, ty, dtxt, ha="center", va="top", fontsize=7, color="#8250DF",
+                        bbox={"facecolor": "#FFFFFF", "alpha": 0.8, "edgecolor": "none", "pad": 1})
+        h, l_ = ax.get_legend_handles_labels()
+        if rw is not None:
+            t, y = np.asarray(rw[0], float), np.asarray(rw[1], float)
+            sel = (t >= x0) & (t <= x1)
+            if np.count_nonzero(sel) >= 2:
+                ax2 = ax.twinx()
+                tt, yy = _decimate(t[sel], y[sel])
+                ax2.plot((tt - t0) * k, yy, lw=1.0, color=RST_COLOR, label="RSTn（右軸）")
+                top = max(float(np.nanmax(yy)), 1.0)
+                ax2.set_ylim(-0.1 * top, 2.6 * top)                         # RSTn 壓在下半部，不蓋住 VBUS 標示
+                ax2.tick_params(labelsize=6, colors=RST_COLOR)
+                ax2.set_ylabel("RSTn V", fontsize=7, color=RST_COLOR)
+                h2, l2 = ax2.get_legend_handles_labels()
+                h, l_ = h + h2, l_ + l2
+        if h:                                                # 圖例：拉 low 放左下（VBUS 在上）、拉 high 放左上（VBUS 在下）
+            ax.legend(h, l_, fontsize=6.5, loc="lower left" if kind == "fall" else "upper left", framealpha=0.85)
+        ax.text(0, 1.0, f" RSTn {arrow}", transform=ax.get_xaxis_transform(), fontsize=7, va="top", color=RST_COLOR)
+        ax.set_xlim((x0 - t0) * k, (x1 - t0) * k)
+        ax.set_ylabel("V", fontsize=8)
+        ax.set_xlabel(f"時間 ({u})　RSTn {arrow} = 0", fontsize=8)
+        ax.grid(alpha=0.25)
+        ax.tick_params(labelsize=7)
+        ax.set_title(f"RSTn {'拉 low' if kind == 'fall' else '拉 high'}（{arrow}）放大：VBUS {v0:.3f} V {'✓' if ok else '⚠'}",
+                     fontsize=9, color="#0B5394" if ok else "#CF222E")
+        axe = fig.add_subplot(gs[row, 1])                                    # 右：RSTn 邊放大（rise／fall time）
+        if edge and rw is not None:
+            _edge_panel(axe, rw, t0, kind, edge)
+        else:
+            axe.axis("off")
+            axe.text(0.5, 0.5, f"RSTn {'fall' if kind == 'fall' else 'rise'} time\n量不到", ha="center", va="center",
+                     fontsize=8, color="#57606A", transform=axe.transAxes)
+    fig.savefig(path)
+    return path
+
+
 def fall_time(t, y, min_dv=0.3):
     """12-09 使用者：「ramp down VIN／VBUS fall time（SS）也要抓一張圖跟數字」→ 下電 90 %→10 % 時間。
     起點／終點電壓同 slew_rate（前後 5 % 中位數，不夠再用中間電位交越切兩段）；終點是畫面結束的電壓

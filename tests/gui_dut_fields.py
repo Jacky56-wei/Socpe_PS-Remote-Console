@@ -15,6 +15,12 @@ import os
 import tempfile
 import time
 import unittest
+import sys
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:                      # 0.119：直接 python tests/xxx.py 跑也找得到 scope_wave_saver（同 gui_wiring_report）
+    sys.path.insert(0, _ROOT)
+
 
 HAVE_DISPLAY = bool(os.environ.get("DISPLAY")) or os.name == "nt"
 
