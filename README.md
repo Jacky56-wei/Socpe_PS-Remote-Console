@@ -9,6 +9,21 @@
 
 ## 更新紀錄
 
+## 0.107 擷取完 DUT 先回 0 V、開機那一刻才上電；PS_ON／PWR_SW 斷電到再開機至少 3 s；暫停視窗可按 PWR_SW（2026-12-10）
+
+- 實機：今天約 95 次「OS 關機 → PWR_SW 開機」卡 3 次（11:03 Test ID 3 Case 17、11:46 Test ID 11 Case 14、13:01 Test ID 11 Case 19），主機板停 Q-code 31；PWR_SW 長按＋DUT 0 V 都救不回，只有拔 AC 才好。每次開機前 DUT 都是「主機 S5 時已由 N6705 供電」→ 懷疑 DUT pull-up 倒灌沒電的主機。
+- 使用者：「改這個擷取完 DUT 先回 0 V，PWR_SW 按下開機那一刻才上電」→ ④「DUT 上電 = 主機關著時上電」流程改成：主機關著 → ARB 上電＋擷取存檔 → **DUT 先回 0 V**（N6705 主動下拉、等讀回降下來）→ 等 5 s → **PWR_SW 短按（或 PS_ON 拉低）那一刻 DUT 回到這個 case ARB 結束的電壓** → 認碟。ARB 停在 0 V 的（Ramp down）不動；PWRDIS（M.2 由主機板供電）照舊。log：「主機關著：示波器擷取完成 → DUT 先回 0 V：CH1 3.3 V → 0 V（讀回 …）」「⚡ 開機瞬間 DUT 上電：CH1 → 3.3 V（讀回 …）」。
+- 使用者：「PS_ON 不能馬上 on-off-on，要有 interval，不然會停在 00」「SPOR ps on 至少是 3 秒以上」「PWR_SW 也要有」（12:04 點 💡 PS_ON 斷 0.6 s 就開 → Q-code 00）→ `hostpower.PSON_MIN_OFF_S`／`PWRSW_MIN_OFF_S` = 3 s：PS_ON# 放開 → 拉低、PWR_SW 長按（強制關機）放開 → 短按，中間一律至少 3 s；正常流程、按 ■ 停止、出錯、PS_ON 再重開、PWR_SW 自動救、暫停視窗手動按鈕都算（未滿先等滿，log 寫「再等 x s 才拉低開機」）。💡 PS_ON 改成斷電 5 s 再回原狀（原 0.6 s）；💡 PWR_SW 照舊 0.6 s（確認視窗提醒：如果其實接 PS_ON 會卡 00）。All in Test 0.322 SPOR 同一規則。
+- 使用者：「下了 pwr_sw 也沒反應，似乎是 ui 當了」「按了沒跳出」→ UI 沒當，是擷取中 💡 PWR_SW 被擋、只寫在狀態列。改：
+  - 暫停等主機的視窗加「⏻ PWR_SW 長按 6 s（強制關機）」「⏻ PWR_SW 短按（開機）」（`hostpower.pwrsw_press`），顯示「已等 m:ss／最多 5 分」。
+  - PWR_SW 自動救過還是沒回來 → 文字改「拔測試主機 AC（PSU 開關關 10 秒）再開機」，不再寫 Q-code 00／長按電源鍵。
+  - 擷取中按 💡 PS_ON／PWR_SW：暫停等主機 → 叫回暫停視窗；其他時候跳視窗說明（不再只寫狀態列）。
+- 測試：`tests/test_hang_popup_pwrsw.py`（按下一定放開、長按後馬上短按會等滿 3 s、PS_ON 按停止也斷滿 3 s、PWR_SW 自動救／重開間隔 ≥ 3 s、暫停文字、視窗按鈕真的顯示、💡 叫回視窗）、`tests/test_dut_on_boot.py`（DUT 停 0 V → 開機瞬間回 3.3 V；Ramp down 不動；`dut_park` 關掉照舊）。
+
+## 0.102–0.106（2026-12-10，補記）
+
+- 0.102 OS 關機前先移除已掉線的 NVMe（Ramp down 後開機卡住）；0.103 關機前每顆 NVMe 狀態寫 log；0.104 Ramp down 輔機等觸發時間 = posttrig×1.3＋5 s；0.105 Test ID 11 P7 VIN ON 時間（Width）、輔 6104B 時基左移 300 ms；0.106 Test ID 11 觸發改抓 ARB OFF（RSTn ↓），輔時基每個 case 包住整段 VIN ON。
+
 ## 0.101 排程按鈕文字改「▶ 排程開始（ARB＋擷取）」（2026-12-10）
 
 - 使用者：「文字面改這樣：排程開始（ARB+截取）」→ ② Test ID 排程的按鈕改成「▶ 排程開始（ARB＋擷取）」（「擷取」跟「⚡ ARB＋擷取」按鈕同一個詞）。功能不變：按下去馬上依序跑排程，每項等於按一次 ⚡ ARB＋擷取。
