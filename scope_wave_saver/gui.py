@@ -2837,15 +2837,19 @@ class WaveSaverUI(tk.Tk):
         from . import hostpower as HP
         if self.cap is not None and self.cap.running:
             # 12-10 使用者：「按了沒跳出」→ 以前只寫在狀態列看不到；暫停等主機 → 叫出暫停視窗（裡面有 PWR_SW 長按／短按）
+            # 0.114：點了也寫一行 log（「是 ui 當了?」→ log 看得出程式有收到）；自動救中一樣叫出視窗
+            nm = "PS_ON" if which == "ps" else "PWR_SW"
             w = getattr(self, "_hang_win", None)
             if w is not None:
                 try:
                     w.deiconify()
                     w.lift()
-                    self.v_status.set("⏸ 暫停等主機：在跳出的視窗按 PWR_SW 長按／短按")
+                    self.v_status.set("⏸ 主機沒連回：在跳出的視窗按 PWR_SW 長按／短按")
+                    self.log(f"💡 擷取中點 {nm} → 叫出「測試主機沒連回」視窗（在視窗裡按 PWR_SW）")
                     return
                 except tk.TclError:
                     pass
+            self.log(f"💡 擷取中點 {nm} → 不能點（會打斷開關機流程）")
             self.v_status.set("擷取中不能點繼電器")
             messagebox.showinfo("擷取中", "擷取中不能點繼電器（會打斷 PS_ON／PWR_SW 開關機流程）。\n\n"
                                 "・測試主機沒連回時擷取會暫停、跳出提示視窗，視窗裡可以按 PWR_SW 長按／短按\n"
@@ -2912,11 +2916,79 @@ class WaveSaverUI(tk.Tk):
             return None
         return lambda: L.linux_state() == "ok"
 
+    def _hang_texts(self, d):
+        """暫停視窗的（標題, 說明, 狀態列）：自動救中（0.114）／手動接手／自動救過還是沒回來／沒接 PWR_SW"""
+        from . import hostpower as HP
+        tried = int(d.get("pwrsw_tries") or 0)
+        wait_s = float(d.get("wait_s") or 300.0)
+        auto, auto_n = int(d.get("auto") or 0), int(d.get("auto_n") or 2)
+        tail = (f"主機連回後會自動繼續下一個 case（這個視窗自動關閉）；最多等 {wait_s / 60:g} 分，沒連回會自動停止擷取"
+                "（已存的波形、結果照樣保留）。不想等 → 按「■ 停止」。")
+        if auto:
+            # 0.114（12-10 17:10 實機：「都沒反應」「是 ui 當了?」）：自動救的 6 分多鐘以前什麼都不能按 → 一開始救就跳這個視窗
+            head = f"⏳ 測試主機開機沒連回，PWR_SW 自動救中（第 {auto}/{auto_n} 次）"
+            steps = (f"程式正在自動救：DUT 斷電 → 長按 {HP.PWRSW_LONG_S:g} s 強制關機 → 短按開機 → 等 {HP.PWRSW_BOOT_S:g} s 連回"
+                     f"（最多 {auto_n} 次，每 30 秒寫一行 log）。\n"
+                     "  ・要自己處理 → 按「✋ 停止自動救」，或直接按下面 PWR_SW（自動救會停下來，不會跟你按的疊在一起）\n"
+                     "  ・按 PWR_SW 時看繼電器板有沒有「喀」一聲、燈有沒有亮；沒動作 → 拔插繼電器 USB（不用關程式）\n"
+                     "  ・繼電器有動作、主機還是沒反應 → 拔測試主機 AC（PSU 開關關 10 秒）再開機")
+            return head, f"{d.get('why', '')}\n\n{steps}\n\n{tail}", f"⏳ 測試主機沒連回（第 {d.get('seq')} 次後）→ PWR_SW 自動救中（第 {auto}/{auto_n} 次）"
+        head = "⏸ 測試主機開機沒連回，擷取暫停中"
+        if d.get("manual"):
+            steps = (f"已停止 PWR_SW 自動救（做了 {tried} 次），等你手動處理：\n"
+                     "  1. 按「PWR_SW 長按」強制關機 → 「PWR_SW 短按」開機，看繼電器板有沒有「喀」一聲、燈有沒有亮\n"
+                     "  2. 沒動作 → 拔插繼電器 USB（不用關程式）再按\n"
+                     "  3. 繼電器有動作、主機還是沒反應 → 拔測試主機 AC（PSU 開關關 10 秒）再開機")
+            how = "手動按 PWR_SW（沒動作就拔插繼電器 USB），再不行拔 AC"
+        elif tried:
+            # 0.113（12-10 16:10 實機）：救不回的那幾次，繼電器板其實卡住了（程式「已按」、板子回報也對，接點沒動作），
+            # 拔插繼電器 USB 就好；09:08、09:15 繼電器正常時 PWR_SW 長按 1 分鐘內就救回 → 先確認繼電器，再拔 AC
+            steps = (f"PWR_SW 已自動「長按關機 → 短按開機」{tried} 次，主機還是沒連回（主機板可能卡在 Q-code 31／00）。\n"
+                     "先確認繼電器有沒有動作：\n"
+                     "  1. 按下面「PWR_SW 短按」，看繼電器板有沒有「喀」一聲、燈有沒有亮\n"
+                     "  2. 沒動作 → 拔插繼電器 USB（不用關程式），再按「PWR_SW 長按」→「PWR_SW 短按」\n"
+                     "  3. 繼電器有動作、主機還是沒反應 → 拔測試主機 AC（PSU 開關關 10 秒）再開機")
+            how = "先確認繼電器（沒動作就拔插 USB），再不行拔 AC"
+        else:
+            steps = ("主機可能卡在 BIOS（Q-code 31／00），PS_ON 繼電器救不回來：\n"
+                     "  1. 長按測試主機電源鍵 5 秒關機（或按下面「PWR_SW 長按」）\n"
+                     "  2. 再按一下電源鍵開機（或按「PWR_SW 短按」）\n"
+                     "  3. 還是不行 → 拔 AC（PSU 開關關掉 10 秒）再開機")
+            how = "長按電源鍵 5 秒再開機"
+        return (head, f"{d.get('why', '')}\n\n{steps}\n\n{tail}",
+                f"⏸ 測試主機沒連回（第 {d.get('seq')} 次後）→ 請{how}；連回自動繼續")
+
     def _hang_popup(self, d):
         """12-09：測試主機開機沒連回 → 跳提示（不擋 UI），連回自動關。
         12-10 使用者：「下了 pwr_sw 也沒反應」「按了沒跳出」→ 視窗裡直接放 PWR_SW 長按／短按；
-        PWR_SW 自動救過還是沒回來（Q-code 31）→ 文字改「拔 AC 10 秒」；顯示已等多久／最多等幾分"""
+        PWR_SW 自動救過還是沒回來（Q-code 31）→ 文字改「拔 AC 10 秒」；顯示已等多久／最多等幾分。
+        0.114：PWR_SW 自動救一開始就跳（d["auto"] = 第幾次），多一顆「✋ 停止自動救」；視窗已開 → 只更新內容（自動救下一次不重跳，
+        救不回／手動接手 → 再叫到前面）"""
         from . import hostpower as HP
+        head, body, status = self._hang_texts(d)
+        auto = bool(d.get("auto"))
+        w = getattr(self, "_hang_win", None)
+        try:
+            alive = w is not None and bool(w.winfo_exists())
+        except tk.TclError:
+            alive = False
+        if alive:
+            self.v_hang_head.set(head)
+            self.v_hang_body.set(body)
+            self._hang_show_auto(auto)
+            if not auto:                                  # 自動救結束、要人處理 → 叫回前面、重新計時
+                self._hang_t0 = time.monotonic()
+                self._hang_wait_s = float(d.get("wait_s") or 300.0)
+                try:
+                    w.deiconify()
+                    w.lift()
+                    self.bell()
+                except tk.TclError:
+                    pass
+                self._hang_health()
+            self._hang_auto = auto
+            self.v_status.set(status)
+            return
         self._hang_close()
         try:
             self.bell()
@@ -2929,26 +3001,11 @@ class WaveSaverUI(tk.Tk):
             w.attributes("-topmost", True)
         except tk.TclError:
             pass
-        tried = int(d.get("pwrsw_tries") or 0)
         wait_s = float(d.get("wait_s") or 300.0)
-        tk.Label(w, text="⏸ 測試主機開機沒連回，擷取暫停中", fg=FAIL_C[0], font=(self.fam, 14, "bold")).pack(padx=24, pady=(18, 6))
-        if tried:
-            # 0.113（12-10 16:10 實機）：救不回的那幾次，繼電器板其實卡住了（程式「已按」、板子回報也對，接點沒動作），
-            # 拔插繼電器 USB 就好；09:08、09:15 繼電器正常時 PWR_SW 長按 1 分鐘內就救回 → 先確認繼電器，再拔 AC
-            steps = (f"PWR_SW 已自動「長按關機 → 短按開機」{tried} 次，主機還是沒連回（主機板可能卡在 Q-code 31／00）。\n"
-                     "先確認繼電器有沒有動作：\n"
-                     "  1. 按下面「PWR_SW 短按」，看繼電器板有沒有「喀」一聲、燈有沒有亮\n"
-                     "  2. 沒動作 → 拔插繼電器 USB（不用關程式），再按「PWR_SW 長按」→「PWR_SW 短按」\n"
-                     "  3. 繼電器有動作、主機還是沒反應 → 拔測試主機 AC（PSU 開關關 10 秒）再開機")
-        else:
-            steps = ("主機可能卡在 BIOS（Q-code 31／00），PS_ON 繼電器救不回來：\n"
-                     "  1. 長按測試主機電源鍵 5 秒關機（或按下面「PWR_SW 長按」）\n"
-                     "  2. 再按一下電源鍵開機（或按「PWR_SW 短按」）\n"
-                     "  3. 還是不行 → 拔 AC（PSU 開關關掉 10 秒）再開機")
-        tk.Label(w, justify="left", font=(self.fam, 11), text=(
-            f"{d.get('why', '')}\n\n{steps}\n\n"
-            f"主機連回後會自動繼續下一個 case（這個視窗自動關閉）；最多等 {wait_s / 60:g} 分，沒連回會自動停止擷取"
-            "（已存的波形、結果照樣保留）。不想等 → 按「■ 停止」。")).pack(padx=24, pady=(0, 8))
+        self.v_hang_head = tk.StringVar(master=w, value=head)
+        self.v_hang_body = tk.StringVar(master=w, value=body)
+        tk.Label(w, textvariable=self.v_hang_head, fg=FAIL_C[0], font=(self.fam, 14, "bold")).pack(padx=24, pady=(18, 6))
+        tk.Label(w, justify="left", font=(self.fam, 11), textvariable=self.v_hang_body).pack(padx=24, pady=(0, 8))
         self.v_hang_left = tk.StringVar(master=w, value="")
         tk.Label(w, textvariable=self.v_hang_left, font=(self.fam, 11, "bold")).pack(padx=24, pady=(0, 6))
         self.v_hang_msg = tk.StringVar(master=w, value="")
@@ -2964,30 +3021,76 @@ class WaveSaverUI(tk.Tk):
             b.pack(side="left", padx=4)
             if ch is None or same:
                 b.state(["disabled"])
-        ttk.Button(row, text="知道了（繼續等）", command=w.withdraw).pack(side="left", padx=(12, 4))
+        self._hang_stop_btn = ttk.Button(row, text="✋ 停止自動救", command=self._hang_stop_auto)
+        self._hang_ok_btn = ttk.Button(row, text="知道了（繼續等）", command=w.withdraw)
+        self._hang_ok_btn.pack(side="left", padx=(12, 4))
         if ch is None:
             self.v_hang_msg.set("④ 沒設 PWR_SW 繼電器通道 → 只能手動按測試主機電源鍵")
         elif same:
             self.v_hang_msg.set(f"④ PWR_SW 跟 PS_ON 都設 CH{ch} → 不能用按鈕，請到 ④ 改通道")
         tk.Label(w, textvariable=self.v_hang_msg, font=(self.fam, 10), fg="#57606a").pack(padx=24, pady=(0, 14))
         self._hang_win = w
+        self._hang_auto = auto
+        self._hang_show_auto(auto)
         self._hang_t0 = time.monotonic()
         self._hang_wait_s = wait_s
         self._hang_tick()
+        if not auto:
+            self._hang_health()
+        self.v_status.set(status)
+
+    def _hang_show_auto(self, auto):
+        """「✋ 停止自動救」只在自動救中顯示（排在「知道了」前面）"""
+        b = getattr(self, "_hang_stop_btn", None)
+        if b is None:
+            return
+        try:
+            if auto and not b.winfo_ismapped():
+                b.pack(side="left", padx=(12, 4), before=self._hang_ok_btn)
+            elif not auto:
+                b.pack_forget()
+        except tk.TclError:
+            pass
+
+    def _hang_health(self):
+        """0.113：讀回繼電器板（背景，不擋 UI）→ 不正常寫在視窗裡、log"""
         hf = self._relay_health_fn()
-        if hf is not None:                               # 0.113：讀回繼電器板（不擋 UI）→ 不正常寫在視窗裡
-            def chk():
-                try:
-                    bad = hf()
-                except Exception as e:  # noqa: BLE001
-                    bad = [f"讀不到繼電器：{e}"]
-                if bad:
-                    m = "⚠ " + "；".join(bad) + " → 先拔插繼電器 USB（不用關程式）再按 PWR_SW"
-                    self.log(m)
-                    self.q_ui.put(("call", lambda: self._hang_note(m)))
-            threading.Thread(target=chk, daemon=True).start()
-        how = "先確認繼電器（沒動作就拔插 USB），再不行拔 AC" if tried else "長按電源鍵 5 秒再開機"
-        self.v_status.set(f"⏸ 測試主機沒連回（第 {d.get('seq')} 次後）→ 請{how}；連回自動繼續")
+        if hf is None:
+            return
+
+        def chk():
+            try:
+                bad = hf()
+            except Exception as e:  # noqa: BLE001
+                bad = [f"讀不到繼電器：{e}"]
+            if bad:
+                m = "⚠ " + "；".join(bad) + " → 先拔插繼電器 USB（不用關程式）再按 PWR_SW"
+                self.log(m)
+                self.q_ui.put(("call", lambda: self._hang_note(m)))
+        threading.Thread(target=chk, daemon=True).start()
+
+    def _hang_take_over(self, why):
+        """0.114：自動救中手動操作 → 叫擷取停掉自動救（capture.take_over）→ 有停到 True"""
+        cap = self.cap
+        fn = getattr(cap, "take_over", None) if cap is not None else None
+        if not callable(fn):
+            return False
+        try:
+            busy = bool(fn(why))
+        except Exception:  # noqa: BLE001
+            busy = False
+        if busy:
+            self._hang_auto = False
+            self._hang_show_auto(False)
+        return busy
+
+    def _hang_stop_auto(self):
+        """「✋ 停止自動救」：自動救這一步做完就停，改等人處理（視窗不關）"""
+        stopped = self._hang_take_over("按「停止自動救」")
+        msg = ("✋ 已叫自動救停下來：現在這一步做完就停（長按中 → 主機會停在關機，請按「PWR_SW 短按」開機）"
+               if stopped else "自動救已經結束 → 直接用下面按鈕")
+        self._hang_note(msg)
+        self.v_status.set(msg)
 
     def _hang_tick(self):
         """暫停視窗：已等 m:ss／最多 N 分（每秒更新；視窗關了就停）"""
@@ -3000,7 +3103,10 @@ class WaveSaverUI(tk.Tk):
         except tk.TclError:
             return
         k = int(time.monotonic() - getattr(self, "_hang_t0", time.monotonic()))
-        self.v_hang_left.set(f"已等 {k // 60}:{k % 60:02d}／最多 {self._hang_wait_s / 60:g} 分")
+        if getattr(self, "_hang_auto", False):           # 0.114：自動救中 → 不寫「最多 5 分」（那是救不回之後等人的時間）
+            self.v_hang_left.set(f"已等 {k // 60}:{k % 60:02d}（PWR_SW 自動救中）")
+        else:
+            self.v_hang_left.set(f"已等 {k // 60}:{k % 60:02d}／最多 {self._hang_wait_s / 60:g} 分")
         w.after(1000, self._hang_tick)
 
     def _hang_note(self, msg):
@@ -3028,7 +3134,8 @@ class WaveSaverUI(tk.Tk):
                 pass
             self.v_status.set(msg)
         ui(f"⏻ 手動 PWR_SW {what}中…", False)
-        self.log(f"⏻ 手動 PWR_SW {what}（暫停等主機）")
+        took = self._hang_take_over(f"手動按 PWR_SW {what}")        # 0.114：自動救中按 → 自動救停下來
+        self.log(f"⏻ 手動 PWR_SW {what}（暫停等主機" + ("；已停止自動救" if took else "") + "）")
         if self.demo:
             self.log(f"⏻（示範）PWR_SW {what}")
             ui(f"✓（示範）PWR_SW {what}", True)

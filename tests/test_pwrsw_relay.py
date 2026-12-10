@@ -136,7 +136,10 @@ class CaptureRecoverTest(unittest.TestCase):
         cap.cfg["nvme"]["alive"] = lambda: False
         self.assertTrue(cap._host_hang_wait(11, "開主機 180 s 沒連回"))
         kinds = [k for k, _d in ev]
-        self.assertNotIn("host_hang", kinds)                         # 不跳提示
+        # 0.114：自動救一開始就跳視窗（d["auto"]，可以手動接手）；救回 → host_back 關掉，不會跳「暫停等人」
+        hangs = [d for k, d in ev if k == "host_hang"]
+        self.assertTrue(hangs and all(d.get("auto") for d in hangs))
+        self.assertEqual(kinds[-1], "host_back")
         self.assertTrue(ev[-1][1].get("pwrsw"))
         self.assertEqual(len(calls), 1)
         self.assertTrue(callable(calls[0]))                          # DUT 斷電的 hook 有帶進去
