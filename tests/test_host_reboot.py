@@ -221,10 +221,10 @@ class GateRebootTest(unittest.TestCase):
         self.assertEqual(cap.done, 2, txt[-600:])
         self.assertEqual(len(calls), 2)
         self.assertEqual(cap.gate_fails, [])
-        self.assertEqual(sum("PS_ON 放開（主機關著）" in x for x in logs), 2, txt[-800:])
-        self.assertFalse(any("個 case 完 → PS_ON 重開測試主機" in x for x in logs))      # case 間不再另外重開
+        self.assertEqual(sum("：主機關著 → DUT 放電到 0 V" in x for x in logs), 2, txt[-800:])
+        self.assertFalse(any("個 case 完 → 重開測試主機" in x for x in logs))      # case 間不再另外重開
         # 順序：主機關著 → ARB → 擷取存檔 → 開主機 → 認碟
-        k_off = next(i for i, x in enumerate(logs) if "PS_ON 放開（主機關著）" in x)
+        k_off = next(i for i, x in enumerate(logs) if "：主機關著 → DUT 放電到 0 V" in x)
         k_arb = next(i for i, x in enumerate(logs) if "N6705 ARB 啟動" in x and i > k_off)
         k_on = next(i for i, x in enumerate(logs) if "主機關著：DUT 上電、示波器擷取完成 → 開主機" in x)
         self.assertLess(k_off, k_arb)

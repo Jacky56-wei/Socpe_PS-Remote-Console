@@ -133,7 +133,8 @@ class FlowTest(unittest.TestCase):
         self.assertEqual(cap._nv.kicks[0], "PWRDIS pattern 結束（H）主機開著")
         rec, note = cap._rec(res)
         self.assertEqual(rec, "PASS")
-        self.assertIn("PS_ON 重開測試主機（PWRDIS L）後認到", note)
+        self.assertIn("重開測試主機（PWRDIS L）後認到", note)
+        self.assertNotIn("PS_ON", note)                           # 0.115：PS_ON 不控制
         self.assertTrue(cap._pw_booted)
 
     def test_collect_host_not_back_fail(self):

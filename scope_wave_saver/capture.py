@@ -487,7 +487,7 @@ class Capture:
         finally:
             self._restore_timebase()
             if self._host_on_release() is not None:
-                self.log("⏻ 停止時主機還關著 → PS_ON 拉低開機（背景等主機回來）")
+                self.log("⏻ 停止時主機還關著 → 開機（背景等主機回來）")
             try:
                 self._flush_pending(final=True)
             except Exception:  # noqa: BLE001
@@ -1152,7 +1152,7 @@ class Capture:
                 lvl = f"（IO level：H = VIH min {pw.get('vih'):g} V、L = VIL max {pw.get('vil'):g} V）"
                 end += lvl
             if r == NV.OK:
-                return "PASS", (f"PWRDIS pattern 跑完 → PS_ON 重開測試主機（PWRDIS "
+                return "PASS", (f"PWRDIS pattern 跑完 → 重開測試主機（PWRDIS "
                                 + (f"VIL max {pw['vil']:g} V" if pw.get("vil") is not None else "L") + f"）後認到{end}{io}")
             if r == NV.ERR:
                 return "N/A", f"{r}：{nv.get('detail', '')}{end}{io}".strip("：")
@@ -1162,11 +1162,11 @@ class Capture:
                 return "PASS", ("主機關著時 DUT 在這個 case 的 VIN 上電（示波器擷取）→ 第一次開主機沒回來；"
                                 "DUT 斷電主機開得起來 → DUT 回到這個 case 的 VIN 再開機後認到")
             if (nv.get("gate") or {}).get("boot_edge"):             # 12-09：主機開機瞬間 DUT 上電
-                return "PASS", "PS_ON 拉低開機瞬間 DUT 在這個 case 的 VIN 上電（示波器擷取）→ 主機開機後認到（M.2 槽不支援熱插拔）"
+                return "PASS", "開機瞬間 DUT 在這個 case 的 VIN 上電（示波器擷取）→ 主機開機後認到（M.2 槽不支援熱插拔）"
             if (nv.get("gate") or {}).get("host_off"):              # 12-07：主機關著 DUT 上電 → 開主機認到
                 return "PASS", "主機關著時 DUT 在這個 case 的 VIN 上電（示波器擷取）→ 開主機後認到（M.2 槽不支援熱插拔）"
             if (nv.get("gate") or {}).get("after_reboot"):          # 12-07：重開主機（DUT 一起上電）後才認到
-                return "PASS", "PS_ON 重開測試主機、DUT 一起在這個 case 的 VIN 重新上電後認到（主機開著 rescan 認不到：M.2 槽不支援熱插拔）"
+                return "PASS", "重開測試主機、DUT 一起在這個 case 的 VIN 重新上電後認到（主機開著 rescan 認不到：M.2 槽不支援熱插拔）"
             return "PASS", ""
         if r == NV.ERR:
             return "N/A", f"{r}：{nv.get('detail', '')}".strip("：")
@@ -1258,15 +1258,15 @@ class Capture:
         """PS_ON 重開測試主機：斷電期間 PWRDIS 設 level → 開機（最多 fail_s）→ (ok, msg)"""
         fn = (self.cfg.get("nvme") or {}).get("reboot")
         if not callable(fn):
-            self.log(f"⚠ 第 {seq} 次 PWRDIS：沒有 PS_ON 繼電器重開主機（④ 沒開自動認碟或沒勾 PS_ON 重開）→ 不重開，"
+            self.log(f"⚠ 第 {seq} 次 PWRDIS：沒有重開主機（④ 沒開自動認碟、沒勾重開或 PWR_SW 通道沒設）→ 不重開，"
                      + self._pw_level(level))
-            return False, "沒有 PS_ON 重開主機"
+            return False, "沒有重開主機"
         if prog:
-            prog("reboot", msg=f"{why}：PS_ON 重開測試主機（斷電期間 PWRDIS {level}）")
-        self.log(f"⏻ 第 {seq} 次 PWRDIS：{why} → PS_ON 重開測試主機，斷電期間 PWRDIS 設 {level}")
+            prog("reboot", msg=f"{why}：重開測試主機（關機期間 PWRDIS {level}）")
+        self.log(f"⏻ 第 {seq} 次 PWRDIS：{why} → 重開測試主機（OS 關機 → PWR_SW 開機），關機期間 PWRDIS 設 {level}")
         box = {}
         try:
-            ok, msg = self._call_reboot(fn, lambda: "斷電期間 " + self._pw_level(level), box, limit=True)
+            ok, msg = self._call_reboot(fn, lambda: "關機期間 " + self._pw_level(level), box, limit=True)
         except Exception as e:  # noqa: BLE001
             ok, msg = False, f"測試主機重開失敗：{type(e).__name__}: {e}"
         self.log(("✓ " if ok else "✗ ") + msg)
@@ -1311,7 +1311,7 @@ class Capture:
             self.log(f"第 {seq} 次 PWRDIS pattern 跑完（沒開自動認碟，不判）→ " + self._pw_level("L"))
             return None
         if not callable((self.cfg.get("nvme") or {}).get("reboot")):   # 沒有 PS_ON 重開：PWRDIS 回 L、主機開著 rescan
-            self.log(f"⚠ 第 {seq} 次 PWRDIS：沒有 PS_ON 重開主機 → " + self._pw_level("L") + "，主機開著 rescan 當結果")
+            self.log(f"⚠ 第 {seq} 次 PWRDIS：沒有重開主機 → " + self._pw_level("L") + "，主機開著 rescan 當結果")
             res = self._pw_rescan(seq, "PWRDIS pattern 跑完、PWRDIS L 主機開著")
             if res is not None:
                 res = dict(res)
@@ -1325,7 +1325,7 @@ class Capture:
         ok, msg = self._pw_reboot(seq, "L", "pattern 跑完", prog)
         self._pw_booted = False
         if ok:
-            res = self._pw_rescan(seq, "PWRDIS case 後 PS_ON 重開（PWRDIS L）")
+            res = self._pw_rescan(seq, "PWRDIS case 後重開主機（PWRDIS L）")
             if res is None and not self.stop_evt.is_set():
                 res = {"result": NV.ERR, "found": 0, "link": "", "drives": [], "attempts": 0, "seq": seq, "detail": "認碟沒有結果"}
         elif self.stop_evt.is_set():
@@ -1339,7 +1339,7 @@ class Capture:
         if res is None:
             return None
         res = dict(res)
-        res["phase"] = "PWRDIS case 後 PS_ON 重開（PWRDIS L）"
+        res["phase"] = "PWRDIS case 後重開主機（PWRDIS L）"
         res["pwrdis"] = {"case": pw.get("label", ""), "start": pw.get("start"), "end": pw.get("end"),
                          "boot": pw.get("boot"), "io_skip": pw.get("io_skip", 0),
                          "at_end": None if at_end is None else {"result": at_end.get("result"), "found": at_end.get("found", 0),
@@ -1363,7 +1363,7 @@ class Capture:
             except (TypeError, ValueError):
                 self._nohot = False
             if self._nohot:
-                self.log("M.2（VIN < 6 V）槽不支援熱插拔：ARB 上電後主機開著不 rescan（一定認不到），直接 PS_ON 重開主機再認碟")
+                self.log("M.2（VIN < 6 V）槽不支援熱插拔：ARB 上電後主機開著不 rescan（一定認不到），直接重開主機再認碟")
         return bool(self._nohot)
 
     def _ramp_t1(self, seq):
@@ -1634,7 +1634,7 @@ class Capture:
             ev_off.set()
             if boot:                                              # 12-09：主機關著只放電＋arm，不上電
                 ev_armed.wait(600.0)
-                return "主機關著：DUT 放電到 0 V、示波器 arm 好（DUT 不上電）→ 開主機，PS_ON 拉低瞬間 DUT 上電"
+                return "主機關著：DUT 放電到 0 V、示波器 arm 好（DUT 不上電）→ 開主機，開機瞬間 DUT 上電"
             ev_done.wait(600.0)                                   # 擷取（含重試、存檔）最多 10 分鐘
             if park and not box.get("no_on_boot") and not self.stop_evt.is_set():
                 return "主機關著：示波器擷取完成 → " + self._dut_park(park, box)
@@ -1652,18 +1652,18 @@ class Capture:
                 box["r"] = (False, f"測試主機重開失敗：{type(e).__name__}: {e}")
             ev_off.set()
         if prog:
-            prog("reboot", msg="PS_ON 放開：主機關著，DUT 放電後 ARB 上電")
+            prog("reboot", msg="主機關著：DUT 放電後 ARB 上電")
         th = threading.Thread(target=run, daemon=True, name=f"hostoff-{seq}")
         th.start()
         ev_off.wait(60.0)
         if "r" in box or not th.is_alive():                       # 還沒進到斷電期間就結束 = 繼電器有問題
             ev_done.set()
-            self.log(f"⚠ 第 {seq} 次：PS_ON 關主機失敗（{(box.get('r') or (False, '沒回應'))[1]}）→ 主機開著跑這個 case")
+            self.log(f"⚠ 第 {seq} 次：關主機失敗（{(box.get('r') or (False, '沒回應'))[1]}）→ 主機開著跑這個 case")
             return False
         self._hostoff = {"seq": seq, "done": ev_done, "th": th, "box": box, "boot": boot, "armed": ev_armed, "on": ev_on}
         self._arb_end.clear()                                     # 主機關著 → 一定先把 DUT 放電到 0 V
-        self.log(f"⏻ 第 {seq} 次：PS_ON 放開（主機關著）→ DUT 放電到 0 V → "
-                 + ("示波器 arm → PS_ON 拉低開機瞬間 ARB 上電＋觸發 → 認碟" if boot else
+        self.log(f"⏻ 第 {seq} 次：主機關著 → DUT 放電到 0 V → "
+                 + ("示波器 arm → 開機瞬間 ARB 上電＋觸發 → 認碟" if boot else
                     ("ARB 上電＋示波器觸發 → DUT 先回 0 V → 按下開機那一刻 DUT 才上電 → 認碟" if park else
                      "ARB 上電＋示波器觸發 → 開主機認碟")))
         return True
@@ -1774,7 +1774,7 @@ class Capture:
                      "（按 PWR_SW 時有沒有喀一聲、燈有沒有亮）：沒動作 → 拔插繼電器 USB（不用關程式）再按 PWR_SW；"
                      f"有動作主機還是沒反應 → 拔測試主機 AC（PSU 開關關 10 秒）再開；連回後自動繼續下一個 case（最多等 {mins} 分）")
         else:
-            self.log(f"⏸ 第 {seq} 次後暫停：{why} → 測試主機可能卡在 BIOS（Q-code 31／00），PS_ON 救不回來。"
+            self.log(f"⏸ 第 {seq} 次後暫停：{why} → 測試主機可能卡在 BIOS（Q-code 31／00）。"
                      f"請長按測試主機電源鍵 5 秒關機、再按一下開機（還是不行 → 拔 AC 10 秒）；"
                      f"連回後自動繼續下一個 case（最多等 {mins} 分）")
         self.emit("host_hang", {"seq": seq, "why": why, "pwrsw_tries": tried, "wait_s": self.HANG_WAIT_S,
@@ -1940,7 +1940,7 @@ class Capture:
         if not ho or not ho.get("boot") or ho.get("seq") != seq:
             return False
         if prog:
-            prog("reboot", msg="示波器已 arm → PS_ON 拉低開機，開機瞬間 DUT 上電")
+            prog("reboot", msg="示波器已 arm → 開機，開機瞬間 DUT 上電")
         ho["armed"].set()
         t0 = time.monotonic()
         while not ho["on"].is_set() and not self.stop_evt.is_set() and time.monotonic() - t0 < 120.0:
@@ -1950,9 +1950,9 @@ class Capture:
         if self.stop_evt.is_set():
             raise Stopped()
         if ho["on"].is_set():
-            self.log(f"⚡ 第 {seq} 次：PS_ON 拉低（開機）{time.monotonic() - t0:.1f} s → 馬上 ARB 上電（主機開機瞬間）")
+            self.log(f"⚡ 第 {seq} 次：開機 {time.monotonic() - t0:.1f} s → 馬上 ARB 上電（主機開機瞬間）")
             return True
-        self.log(f"⚠ 第 {seq} 次：等不到 PS_ON 拉低（{(ho['box'].get('r') or (False, '開機流程沒走到'))[1]}）→ 直接跑 ARB")
+        self.log(f"⚠ 第 {seq} 次：等不到開機（{(ho['box'].get('r') or (False, '開機流程沒走到'))[1]}）→ 直接跑 ARB")
         return False
 
     def _nvme_kick(self, seq, phase, delay_s):
@@ -2002,7 +2002,7 @@ class Capture:
             rb = self._reboot_rescan(seq, prog)
             if pre and rb.get("ok") and seen(rb.get("res")):
                 res = rb["res"]
-                res["detail"] = ((res.get("detail") or "") + "（rescan 認不到 → PS_ON 重開測試主機後認到）").strip()
+                res["detail"] = ((res.get("detail") or "") + "（rescan 認不到 → 重開測試主機後認到）").strip()
         if rb is not None and not pre:
             after = (rb.get("res") or {}).get("result") if rb.get("ok") else None
             reb = {"ok": bool(rb.get("ok")), "msg": rb.get("msg", ""), "after": after}
@@ -2017,7 +2017,7 @@ class Capture:
                 res["detail"] = ((res.get("detail") or "") + (
                     "（M.2 槽不支援熱插拔：主機開著不 rescan" if skip else
                     f"（ARB 上電後主機開著 rescan {n_rescan} 次認不到（等 {waited:.0f} s）")
-                    + "→ PS_ON 重開測試主機、DUT 一起在這個 case 的 VIN 重新上電後認到）").strip()
+                    + "→ 重開測試主機、DUT 一起在這個 case 的 VIN 重新上電後認到）").strip()
                 if not self._nohot:
                     self._nohot = True
                     self.log("之後的 case：主機開著 rescan 認不到、重開才認到（槽不支援熱插拔）→ 不再主機開著 rescan，直接重開主機")
@@ -2034,7 +2034,7 @@ class Capture:
             #（下一個 case ARB 會重新上電，不停、不留現場）
             rbt = ""
             if rb is not None:
-                rbt = ("；PS_ON 重開測試主機後" + ({NV.OK: "認到 OK"}.get(res["reboot"]["after"], f"仍{res['reboot']['after'] or '認不到'}")
+                rbt = ("；重開測試主機後" + ({NV.OK: "認到 OK"}.get(res["reboot"]["after"], f"仍{res['reboot']['after'] or '認不到'}")
                                                   if rb.get("ok") else f"沒完成：{rb.get('msg', '')}"))
             res["detail"] = ((res.get("detail") or "") + f"（等 {waited:.0f} s、rescan {k} 次仍認不到 → 記 FAIL{rbt}、繼續下一個 case）").strip()
             res["gate"] = {"first": first, "rescans": k, "wait_s": round(waited, 1), "timeout": True, "next": True}
@@ -2058,7 +2058,7 @@ class Capture:
         回來後再 rescan 一次。DUT VIN 不動。→ {"ok", "msg", "res"}"""
         fn = (self.cfg.get("nvme") or {}).get("reboot")
         if prog:
-            prog("nvme", msg="rescan 認不到 → PS_ON 繼電器重開測試主機")
+            prog("nvme", msg="rescan 認不到 → 重開測試主機（OS 關機 → PWR_SW 開機）")
         dut = self._dut_cycle_fn() if self._arb_on() and self.psu is not None else None
         try:
             ok, msg = fn(self.log, self.stop_evt, during_off=dut) if dut is not None else fn(self.log, self.stop_evt)
@@ -2091,9 +2091,9 @@ class Capture:
             return                                           # 12-09 PWRDIS：每個 case 結束已重開主機認碟
         # 12-07：帶下一個 case → UI 標在下一列「▶ 重開主機 m:ss」（不蓋掉剛跑完那列的 ✓／✗）
         self.emit("progress", dict({"n": self.done, "N": n_tot, "seq": seq + 1, "state": "reboot",
-                                    "msg": f"第 {seq} 個 case 完 → PS_ON 重開測試主機（DUT VIN 0 V，避免 VBUS 殘留 1 V）"},
+                                    "msg": f"第 {seq} 個 case 完 → 重開測試主機（DUT VIN 0 V，避免 VBUS 殘留 1 V）"},
                                    **self._case_of(seq + 1)))
-        self.log(f"⏻ 第 {seq} 個 case 完 → PS_ON 重開測試主機，主機斷電期間 DUT VIN 放電到 0 V（避免 PERST# 反灌 VBUS 約 1 V）")
+        self.log(f"⏻ 第 {seq} 個 case 完 → 重開測試主機，主機關機期間 DUT VIN 放電到 0 V（避免 PERST# 反灌 VBUS 約 1 V）")
         from . import n6705 as N
         chans = [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
         hold = float((self.cfg.get("arb") or {}).get("off_s", OFF_S_DEF))   # 12-07：PLP 放電，0 V 停滿 off_s（預設 5 s）
@@ -2255,7 +2255,7 @@ class Capture:
             gated = True
             self._nohot_seq = None
             if prog:
-                prog("nvme", msg="PS_ON 拉低開機 → 等測試主機回來認碟")
+                prog("nvme", msg="開機 → 等測試主機回來認碟")
             ho["th"].join(400.0)
             ok, msg = ho["box"].get("r") or (False, "測試主機開機逾時")
             self.log(("✓ " if ok else "✗ ") + msg)

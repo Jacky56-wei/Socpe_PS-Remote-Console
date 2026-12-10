@@ -130,7 +130,8 @@ class DutOnGuiTest(Tid13GuiTest):
 
 @unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
 class RelayRowGuiTest(Tid13GuiTest):
-    """0.094：④ 繼電器列（PS_ON／PWR_SW 通道＋接法、💡 點一下、自動救主機）真的顯示；nvme cfg 帶 pwrsw"""
+    """0.094：④ 繼電器列（通道＋接法、💡 點一下、自動救主機）真的顯示；nvme cfg 帶 pwrsw。
+    0.115（12-10 使用者：「pson 就不控制」「Pson 只留給 SPOR host power on 用」）：只剩 PWR_SW（沒有 PS_ON 通道／💡 PS_ON）"""
     def test_button_cases_hint(self):
         pass
 
@@ -148,38 +149,42 @@ class RelayRowGuiTest(Tid13GuiTest):
         self.assertTrue(self._shown(rw), "繼電器列沒顯示")
         kids = rw.winfo_children()
         btns = [c for c in kids if c.winfo_class() == "TButton"]
-        self.assertEqual(len(btns), 2)
+        self.assertEqual([b.cget("text") for b in btns], ["💡 PWR_SW"])            # 沒有 💡 PS_ON
         for b in btns:
             self.assertTrue(self._shown(b), b.cget("text"))
             self.assertGreater(b.winfo_width(), 40)
         cbs = [c for c in kids if c.winfo_class() == "TCombobox"]
-        self.assertEqual(len(cbs), 4)
+        self.assertEqual(len(cbs), 2)                                                # PWR_SW 通道＋接法
         for c in cbs:
             self.assertTrue(self._shown(c))
-        chk = [c for c in a.reboot_how_row.winfo_children() if c.winfo_class() == "TCheckbutton"]   # 0.097：勾選移到重開列
+        chk = [c for c in kids if c.winfo_class() == "TCheckbutton"]                # 「卡住 → 自動救」在同一列
         self.assertTrue(chk and self._shown(chk[0]))
+        labels = " ".join(str(c.cget("text")) for c in kids if c.winfo_class() == "TLabel")
+        self.assertNotIn("PS_ON", labels)
         self.assertLessEqual(rw.winfo_x() + rw.winfo_reqwidth(), rw.master.winfo_width() + 2, "繼電器列超出框")
-        for k in ("rl_ps_ch", "rl_ps_wr", "rl_sw_ch", "rl_sw_wr", "rl_sw_auto"):
+        for k in ("rl_sw_ch", "rl_sw_wr", "rl_sw_auto"):
             self.assertIn(k, G.SAVE_KEYS)
-        self.assertEqual((a.v["rl_ps_ch"].get(), a.v["rl_ps_wr"].get()), ("1", "NC"))
-        self.assertEqual((a.v["rl_sw_ch"].get(), a.v["rl_sw_wr"].get()), ("2", "NO"))   # 12-09：黑 PS_ON CH1、白 PWR_SW CH2
+        for k in ("rl_ps_ch", "rl_ps_wr", "nvme_reboot_how"):                       # PS_ON 設定不存、不讀
+            self.assertNotIn(k, G.SAVE_KEYS)
+            self.assertNotIn(k, a.v)
+        self.assertEqual((a.v["rl_sw_ch"].get(), a.v["rl_sw_wr"].get()), ("2", "NO"))   # 12-09：白 PWR_SW CH2
         a.v["rl_sw_ch"].set("無")
         self.assertIsNone(a._nvme_cfg()["pwrsw"])                  # PWR_SW 沒設 → 不自動救
+        a.v["rl_sw_ch"].set("1")                                   # 0.115：CH1 也可以當 PWR_SW（不再跟 PS_ON 比）
+        self.assertTrue(callable(a._nvme_cfg()["pwrsw"]))
         a.v["rl_sw_ch"].set("2")
         fn = a._nvme_cfg()["pwrsw"]
         self.assertTrue(callable(fn))
         ok, _m = fn(lambda *_: None, None, on_off=lambda: "")
         self.assertTrue(ok)
-        a.v["rl_sw_ch"].set("1")                                   # 跟 PS_ON 同一顆 → 不救
-        self.assertIsNone(a._nvme_cfg()["pwrsw"])
-        a.v["rl_sw_ch"].set("2")
         a.v["rl_sw_auto"].set(False)
         self.assertIsNone(a._nvme_cfg()["pwrsw"])
 
 
 @unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
 class RebootHowGuiTest(Tid13GuiTest):
-    """0.096：④「每個 case 重開測試主機」下拉真的顯示；預設 OS 關機 → PWR_SW；PWR_SW 沒設 → 退回 PS_ON"""
+    """0.096：④ 每個 case 怎麼重開測試主機。0.115：只有「OS 關機 → PWR_SW 開機」（文字列，不再有下拉）；
+    PWR_SW 沒設 → 不能自動重開（不再退回 PS_ON 斷電重開）"""
     def test_button_cases_hint(self):
         pass
 
@@ -195,12 +200,13 @@ class RebootHowGuiTest(Tid13GuiTest):
         a.update()
         rw = a.reboot_how_row
         self.assertTrue(self._shown(rw), "重開方式列沒顯示")
-        cb = [c for c in rw.winfo_children() if c.winfo_class() == "TCombobox"]
-        self.assertEqual(len(cb), 1)
-        self.assertTrue(self._shown(cb[0]))
-        self.assertGreater(cb[0].winfo_width(), 150, "下拉被擠扁")
-        self.assertIn("nvme_reboot_how", G.SAVE_KEYS)
-        self.assertEqual(a.v["nvme_reboot_how"].get(), G.REBOOT_HOW[0])
+        self.assertFalse([c for c in rw.winfo_children() if c.winfo_class() == "TCombobox"])   # 沒有下拉
+        lb = [c for c in rw.winfo_children() if c.winfo_class() == "TLabel"]
+        self.assertTrue(lb and self._shown(lb[0]))
+        self.assertGreater(lb[0].winfo_width(), 150, "文字被擠扁")
+        self.assertIn(G.REBOOT_TXT, lb[0].cget("text"))
+        self.assertIn("PS_ON 不控制", lb[0].cget("text"))
+        self.assertFalse(hasattr(G, "REBOOT_HOW"))
         self.assertEqual(a._reboot_sw_ch(), 2)
         logs = []
         fn = a._host_reboot_fn()
@@ -209,12 +215,6 @@ class RebootHowGuiTest(Tid13GuiTest):
         self.assertIn("PWR_SW", logs[0])
         a.v["rl_sw_ch"].set("無")
         self.assertIsNone(a._reboot_sw_ch())
-        a.v["rl_sw_ch"].set("2")
-        a.v["nvme_reboot_how"].set(G.REBOOT_HOW[1])
-        self.assertIsNone(a._reboot_sw_ch())
-        logs = []
-        a._host_reboot_fn()(logs.append, None)
-        self.assertIn("PS_ON", logs[0])
 
 
 @unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")

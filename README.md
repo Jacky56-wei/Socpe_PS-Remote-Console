@@ -9,6 +9,31 @@
 
 ## 更新紀錄
 
+## 0.115 PS_ON 不控制：重開主機、自動救一律用 PWR_SW（2026-12-10）
+
+- 使用者：「明天直接改回 pwrsw 控制好了，pson 就不控制」「直接先改 code」「Pson 只留給 SPOR host power on 用」。背景（12-10 log）：
+  - 14:10:52 程式按 PWR_SW 那一刻，USB 繼電器板從 USB 消失（45 s 沒回來）。
+  - 16:23 讀到 PS_ON（CH1）自己吸合，程式沒叫它。
+  - 繼電器板會自己亂切；PS_ON 串在 PSU 的 PS_ON# 線上，被亂切就是整台主機斷電。本工具的流程本來就用不到 PS_ON。
+- **④ 只剩 PWR_SW**：
+  - 拿掉 PS_ON 通道／接法、💡 PS_ON、「重開主機」下拉。
+  - 改成一行「重開主機：OS 關機 → PWR_SW 開機（PS_ON 不控制）」。
+  - 「卡住 → 自動救」移到繼電器那一列。
+  - 舊設定檔的 `rl_ps_ch`／`rl_ps_wr`／`nvme_reboot_how` 不讀、不存。
+- **程式完全不動 PS_ON**：
+  - 每個 case 重開、Test ID 13 PWRDIS 重開、「⏻ 重開主機…」：一律 OS 關機 → PWR_SW 短按開機（OS 關不掉 → PWR_SW 長按強制關機）。
+  - PWR_SW 設「無」時，不再退回 PS_ON 斷電重開，改成 log「不能自動重開測試主機」。
+  - PWR_SW 短按前不再讀／改 PS_ON（0.113 的 `pson_check` 不用）。
+  - 暫停時讀回繼電器只看 PWR_SW。
+  - 不再檢查「PWR_SW 跟 PS_ON 同一顆」，CH1 也可以設成 PWR_SW。
+- log、狀態列、結果說明裡的「PS_ON 放開／PS_ON 拉低／PS_ON 重開測試主機」改成「主機關著／開機／重開測試主機」。HTML 版面不變。
+- 硬體建議：不跑 All in Test SPOR 時，PS_ON# 接回直通。只是程式不動它的話，繼電器板自己亂切 CH1 一樣會讓 PSU 斷電。
+- 測試：
+  - `gui_smoke_tid4_13.py`（繼電器列只有 PWR_SW、2 個下拉、1 顆 💡、勾選真的顯示；重開列是文字、沒有下拉；PWR_SW 無 → 不重開）
+  - `test_relay_state_guard.py`（💡 只剩 PWR_SW）
+  - `test_rescue_takeover.py`、`test_hang_popup_pwrsw.py`
+  - `test_host_reboot.py`、`test_nvme_gate.py`、`test_tid13_pwrdis.py`（文字）
+
 ## 0.114 自動救主機時也能手動接手：一開始救就跳「測試主機沒連回」視窗、可停止自動救、等主機時 log 不再空白（2026-12-10）
 
 - 實機 17:03（Test ID 10 Case 4 92.5 % = 3.0525 V）：PWR_SW 短按開機後主機卡 Q-code 31，PWR_SW 自動救 2 次（17:06、17:09）。使用者：「都沒反應」「重上 usb relay 也沒反應」「UI 重開又可以控制 usb relay」「是 ui 當了?」
