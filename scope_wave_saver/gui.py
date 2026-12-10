@@ -743,7 +743,7 @@ class WaveSaverUI(tk.Tk):
         b.pack(side="left", padx=(6, 0))
         self.Tip(b, "把目前選的 Test ID 與「循環」次數加到排程最後面")
         ttk.Button(r, text="清除", style="U.Small.TButton", command=lambda: self.v["sched"].set("")).pack(side="left", padx=4)
-        self.btn_sched = ttk.Button(r, text="▶ 排程開始", style="U.Small.TButton", command=self.sched_start)
+        self.btn_sched = ttk.Button(r, text="▶ 排程開始（ARB＋擷取）", style="U.Small.TButton", command=self.sched_start)
         self.btn_sched.pack(side="left", padx=(8, 0))
         self.v_sched_sum = tk.StringVar(self, value="")
         lb = ttk.Label(f, textvariable=self.v_sched_sum, style="U.Muted.TLabel", justify="left")
