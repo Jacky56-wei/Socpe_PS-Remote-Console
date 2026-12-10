@@ -822,7 +822,12 @@ def _key_of(tid, label, jss):
         return "｜".join(x for x in ((f"VIN ON {on}" if on else ""), (f"OFF→RSTn↓ {off}" if off else "")) if x)
     if tid == 10:
         r = _rng([_pm(js, "VIN", "MEAN") for js in jss], "{:.3f}", "V")
-        return f"VIN {r}" if r else ""
+        # 12-10「uvlo pg 拉 low」：BUSPG RSTn ↑ 後多久拉低（輔時基改看到觸發後 350 ms）
+        pg = [js.get("buspg") or {} for js in jss]
+        fall = _rng([x.get("fall_ms") for x in pg], "{:.0f}", "ms")
+        extra = (f"BUSPG ↓ +{fall}" if fall else
+                 "BUSPG 沒拉高" if pg and all(x and x.get("high") is False for x in pg) else "")
+        return "｜".join(x for x in ((f"VIN {r}" if r else ""), extra) if x)
     if down:
         r = _rng([((x.get("falls") or {}).get("VIN") or {}).get("fall_ms") for x in sl], "{:.3g}", "ms")
         return f"VIN fall {r}" if r else ""
@@ -831,7 +836,8 @@ def _key_of(tid, label, jss):
 
 
 _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝PASS；Ramp down 下電後 DUT 沒電不認碟，只記錄波形（PLP 撐住、fall time）。",
-         10: "每個 VIN 準位主機重開後認到碟、link 不低於開始前＝PASS；VIN 實測為輔示波器 P Mean（穩態段）。",
+         10: "每個 VIN 準位主機重開後認到碟、link 不低於開始前＝PASS；VIN 實測為輔示波器 P Mean（穩態段）；"
+             "BUSPG ↓ = RSTn ↑ 後 BUSPG 拉低的時間（UVLO PG，只記錄不判）。",
          11: "每個 case ARB（OFF → ON t → OFF 2 s → ON）後主機重開認到碟、link 不低於開始前＝PASS；VIN ON 時間為輔示波器 P7 Width。",
          12: "每個 brownout pattern 後主機重開認到碟、link 不低於開始前＝PASS。",
          4: "Power On／Off 後主機重開認到碟、link 不低於開始前＝PASS；rail 順序與 Δt 見附錄 Power Sequence 總表。",
@@ -865,6 +871,7 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None):
             order.append(key)
         groups[key].append(r)
     rows, row_cls, att = [], [], []
+    edge_by = {}
     n = {"PASS": 0, "FAIL": 0, "ENV": 0, "REC": 0}
     fails, envs = [], []
     loops = max(len(v) for v in groups.values())
@@ -898,8 +905,16 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None):
             "記錄" if any(tc(r, "PC recognition") == "記錄" for r in its) else (tc(its[0], "PC recognition") or "N/A"))
         jss = [js_by.get(str(tc(r, "序號"))) for r in its]
         kv = _key_of(tid, key[1], [j for j in jss if j]) if any(jss) else ""
+        for k, js in enumerate(jss, 1):                     # 12-10「全面檢查波形完整抓取」：畫面邊緣還在變
+            for e in (js or {}).get("edge") or []:
+                ek = (e.get("role") or e.get("model") or "", e.get("name") or "", e.get("side") or "")
+                edge_by.setdefault(ek, []).append(f"Case {key[0]}" + (f" 第 {k} 輪" if loops > 1 else ""))
         rows.append([key[0], key[1], res, "".join(sym), kv or "—"])
         row_cls.append({"FAIL": "fail", "ENV": "env"}.get(worst, ""))
+    from . import wavecheck as WC
+    for (role, nm, side), lst in edge_by.items():
+        att.append(("ev", f"! {role} {nm} {side}緣沒抓完整".replace("  ", " "),
+                    f"{_cut('、'.join(lst), 160)}（共 {len(lst)} 次）→ {WC.HINT_R if side == '右' else WC.HINT_L}"))
     n_force = sum(1 for r in s_rows if "強制" in col(r, "觸發方式"))
     tot = n["PASS"] + n["FAIL"] + n["ENV"]
     parts = [(False, f"認碟 {tot} 次，{n['PASS']} PASS")]

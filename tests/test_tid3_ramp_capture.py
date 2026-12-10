@@ -52,6 +52,17 @@ class RampTimebase(unittest.TestCase):
         self.assertEqual(C.ramp_timebase(0.00165, False, 0.01, 0.06), (0.01, 0.06))
         self.assertEqual(C.ramp_timebase(0.00165, True, 0.01, 0.06, 0.05), (0.01, 0.06))   # 觸發前 110 ms 夠包 PLP 50 ms
 
+    def test_up_checks_pre_trigger_not_only_tdiv(self):
+        """12-10：Test ID 10 標準時基改觸發點第 3 格（前 150 ms）後接著跑 Test ID 3 → T/div 0.05 夠，觸發前卻包不住 99／165 ms 的 ramp"""
+        for t1 in (0.099, 0.165, 0.33, 1.65, 5.0):
+            for td0, dl0 in ((0.05, -0.1), (0.05, 0.2), (0.05, 0.15), (0.05, -0.035), (0.01, 0.06)):
+                td, dl = C.ramp_timebase(t1, False, td0, dl0)
+                pre = (5 + dl / td) * td
+                self.assertGreaterEqual(pre, 1.25 * t1 - 1e-9, (t1, td0, dl0, td, dl))
+                self.assertGreaterEqual(td, td0)
+        self.assertEqual(C.ramp_timebase(0.165, False, 0.05, -0.1), (0.05, 0.125))     # 同 T/div、觸發點移到第 7.5 格
+        self.assertEqual(C.ramp_timebase(0.0033, False, 0.05, -0.1), (0.05, -0.1))     # 短 ramp：觸發前 150 ms 夠 → 照用
+
     def test_long_ramp_fits_up(self):
         for t1 in (0.1, 1.0, 5.0):
             td, dl = C.ramp_timebase(t1, False, 0.01, 0.06)
