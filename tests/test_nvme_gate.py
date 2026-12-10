@@ -70,7 +70,7 @@ class NvmeGateTest(unittest.TestCase):
                                if f == "0001_info.json"][0], encoding="utf-8"))
         self.assertEqual(info["nvme"]["gate"]["rescans"], 2)
         self.assertEqual(info["nvme"]["gate"]["first"], "掉盤")
-        self.assertTrue(os.path.isfile(os.path.join(cap.run_dir, "報告.html")))
+        self.assertTrue(os.path.isfile(__import__("scope_wave_saver.report", fromlist=["x"]).find_report(cap.run_dir)))
 
     def test_never_recognised_stops(self):
         cap, rows, logs = _run("drop", gate_s=2, cases=(0, 1))
@@ -78,7 +78,7 @@ class NvmeGateTest(unittest.TestCase):
         self.assertEqual(rows[0]["NVMe 判定"], "掉盤")
         self.assertIn("仍認不到 → 停止", rows[0]["NVMe 說明"])
         self.assertTrue(any("仍認不到 NVMe → 停止擷取" in x for x in logs))
-        self.assertTrue(os.path.isfile(os.path.join(cap.run_dir, "報告.html")))   # 停了也有報告
+        self.assertTrue(os.path.isfile(__import__("scope_wave_saver.report", fromlist=["x"]).find_report(cap.run_dir)))   # 停了也有報告
 
     def test_never_recognised_next_case(self):
         """12-04「ramp 超出一定值就會認不到 NVMe」：選「記 FAIL、繼續」→ 每個 case 都跑，認不到的記 FAIL"""
@@ -88,7 +88,7 @@ class NvmeGateTest(unittest.TestCase):
         self.assertIn("記 FAIL、繼續下一個 case", rows[0]["NVMe 說明"])
         self.assertEqual(cap.gate_fails, [1, 2])
         self.assertFalse(any("停止擷取" in x for x in logs))
-        self.assertTrue(os.path.isfile(os.path.join(cap.run_dir, "報告.html")))
+        self.assertTrue(os.path.isfile(__import__("scope_wave_saver.report", fromlist=["x"]).find_report(cap.run_dir)))
 
     def test_next_case_precheck_still_blocks(self):
         """開始前沒認到：就算選「繼續」也不開始（DUT 根本沒在線上）"""

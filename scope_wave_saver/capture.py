@@ -23,7 +23,7 @@
   7a. 各 rail Rise／Fall time、Δt（對 VIN）＋ 跨次數平均 → rail_時序整理.csv（railstat.py；12-02 使用者要的整理表）
   7b. 上電後自動 NVMe rescan（選用，nvmecheck.py 背景執行）→ 判定寫入 summary.csv、info.json、nvme_check.log
   8. summary.csv 加一列（序號、時間、上電 / 下電、觸發方式、輔有沒有觸發、ARB、NVMe 認碟判定）
-  9. 全部結束 → 報告.html（report.py：測試資訊、儀器型號、中控電腦、結果總覽、Test ID 結果、Rail 時序整理、每次上下實圖）
+  9. 全部結束 → HTML 報告（report.py；檔名 案子 容量 版本-TestIDn SV item_日期.html：測試資訊、儀器型號、中控電腦、結果總覽、Test ID 結果、Rail 時序整理、每次上下實圖）
 資料夾：<存到>\\TestID10_Voltage margin_20261209\\0001_Case01\\0001_TID10_Case01_Loop1_畫面_上下.png …、summary.csv 在整輪資料夾。
 """
 from __future__ import annotations
@@ -2252,12 +2252,13 @@ class Capture:
         ss = self.links["slave"]
         if not s_ok:
             return {}
+        self._off_last_ms = None
         ch = next((c for c, nm in (self.cfg.get("chans") or {}).get(ss.model, []) if nm == "VIN"), None)
         w = waves.get((ss.model, ch)) if ch is not None else None
         if w is None:
             return {}
         if self._tid11_t(seq) is not None:                         # 12-10：Test ID 11 學 ARB OFF → RSTn ↓ 的時間
-            self._off_learn(seq, w)
+            self._off_last_ms = self._off_learn(seq, w)            # 報告摘要「關鍵實測」用（info.json off_hold_ms）
         full = None
         try:
             for x in self.cfg["arb"]["chans"]:
@@ -2688,6 +2689,8 @@ class Capture:
                 "idn": idn, "trig": c.get("trig_text", ""), "gap_before": self._gap_note,
                 "channels": {m: c["chans"][m] for m in c["chans"]}, "direction": dtx, "means": means, "slew": slew,
                 "pmeas": pm_rows}
+        if getattr(self, "_off_last_ms", None) is not None:
+            info["off_hold_ms"] = self._off_last_ms             # 12-10 Test ID 11：ARB OFF → RSTn ↓（DUT PLP 撐住）
         if arb_info:
             info["arb"] = arb_info
         if nvme_res is not None:

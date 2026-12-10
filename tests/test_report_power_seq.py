@@ -48,7 +48,7 @@ class PowerSeqReportTest(unittest.TestCase):
         for ln in list(links.values()) + [psu]:
             ln.close()
         self.assertEqual(cap.done, 4, "\n".join(logs[-8:]))
-        html = open(os.path.join(cap.run_dir, "報告.html"), encoding="utf-8").read()
+        html = open(__import__("scope_wave_saver.report", fromlist=["x"]).find_report(cap.run_dir), encoding="utf-8").read()
         # 12-04「這些輸出 IO 都會看同樣的」：每個 Test ID 同一套 —— Test Result 表（一欄一個 case）＋ 波形一列三張
         self.assertIn("<h2>Test Result · Test ID 3 · Voltage ramp（VIN 標稱 3.3 V）</h2>", html)
         self.assertIn("<th>Case 1 t1 1.65 ms Ramp up</th>", html)
