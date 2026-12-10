@@ -150,8 +150,8 @@ class ReportTest(unittest.TestCase):
                  "edge": edge},
                 {"seq": 3, "pmeas": [{"訊號": "VIN", "參數": "MEAN", "示波器值": 3.301}], "buspg": {"high": True, "fall_ms": None}}]
         sc = RP.case_summary(t_head, t_rows, s_rows, col, caps, {"test_id": 10})
-        self.assertIn("BUSPG ↓ +251–255 ms", sc["rows"][0][4])
-        self.assertNotIn("BUSPG", sc["rows"][1][4])                      # 100 % 沒拉低 → 不寫
+        self.assertIn("BUSPG ↓ +251–255 ms", sc["rows"][0][5])
+        self.assertNotIn("BUSPG", sc["rows"][1][5])                      # 100 % 沒拉低 → 不寫
         att = [(h, t) for _k, h, t in sc["attention"]]
         hit = [x for x in att if x[0] == "! 輔 VBUS 右緣沒抓完整"]
         self.assertEqual(len(hit), 1)                                     # 同一個通道／邊合成一行

@@ -9,6 +9,15 @@
 
 ## 更新紀錄
 
+## 0.111 報告摘要多 WARN 狀態（AER／SMART）＋ PCIe link 欄（2026-12-10）
+
+- 使用者（附圖 Test case 結果表）：「是否多一個 nvme 狀態值比如說 AEN (WARN)」「沒說明到 GEN5/4LANE result」：
+  - **WARN（⚠）**：認到碟、link 正常，但健康值不乾淨 → PCIe AER corr／nonfatal／fatal（本次上電後）≠ 0，或 SMART Media errors／Error log 比前一次增加（第一次跟 `nvme_開始前.json` 比）。只記錄、不判 FAIL（`TestID_結果.csv` 的 PC recognition 照舊 PASS）。SMART critical warning ≠ 0 本來就判「SMART 警告」FAIL，不變。
+    - N 輪認碟欄符號 ⚠、結果 WARN、列淡黃；計數多「WARN（AER／SMART）」；一句結論寫「WARN n：Case 05 第 2 輪（AER corr 3）」；需關注一行一個（認到的 link＋哪個計數）。
+    - 本工具量的是 PCIe AER＋SMART；NVMe AEN（非同步事件）沒有另外收。
+  - **PCIe link 欄**：每個 case 每輪認到的 link（Gen5 x4；掉碟、降速…也寫），每輪一樣寫一次、不一樣照輪次「Gen5 x4／掉碟」；環境異常（主機沒連回）寫「—」。圖例加「PCIe link 基準：Gen5 x4」。
+- 測試：`tests/test_report_glance.py`（PCIe link 欄、WARN：AER／Error log 增加、乾淨照舊 PASS）。
+
 ## 0.109 Test ID 10 輔時基往左移 300 ms（看得到 BUSPG 拉低）＋每次擷取檢查波形有沒有抓完整（2026-12-10）
 
 - 使用者：「Margin case2 bus pg 會拉 low 這個波形沒抓到，要往左再移 300ms 才能看到 uvlo pg 拉 low 波形」→ 實機 14:17 Case 2（90 % = 2.97 V）輔畫面 −450～+50 ms：BUSPG 在 RSTn ↑ 前 5 ms 拉高，之後的拉低在畫面外。

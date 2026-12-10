@@ -68,8 +68,17 @@ class CaseSummaryGlanceTest(unittest.TestCase):
         self.assertEqual(sc["row_cls"], ["", "env", "fail"])
         self.assertEqual(sc["loops_col"], 3)
 
+    def test_link_column(self):
+        # 12-10 使用者：「沒說明到 GEN5/4LANE result」→ PCIe link 欄（每輪一樣寫一次、不一樣照輪次）
+        sc = self.sc
+        self.assertEqual(sc["head"][4], "PCIe link")
+        self.assertEqual(sc["rows"][0][4], "Gen5 x4")
+        self.assertEqual(sc["rows"][1][4], "Gen5 x4／—")                 # 第 2 輪主機沒連回（環境異常）→ —
+        self.assertEqual(sc["rows"][2][4], "掉碟")
+        self.assertIn("PCIe link 基準：Gen5 x4", sc["legend"])
+
     def test_key_measure_range(self):
-        k1 = self.sc["rows"][0][4]
+        k1 = self.sc["rows"][0][5]
         self.assertIn("VIN ON 950.00 ms", k1)
         self.assertIn("OFF→RSTn↓ 251.1–255.3 ms", k1)
 
@@ -135,3 +144,39 @@ class ReportNameTest(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class WarnStateTest(unittest.TestCase):
+    """12-10 使用者：「是否多一個 nvme 狀態值比如說 AEN (WARN)」→ 認到碟但 AER／SMART 不乾淨 = WARN（⚠，只記錄不判 FAIL）"""
+    S_HEAD_H = S_HEAD + ["AER corr", "AER nonfatal", "AER fatal", "SMART ME", "SMART EL"]
+
+    def _col(self, r, name):
+        i = {h: k for k, h in enumerate(self.S_HEAD_H)}.get(name)
+        return r[i] if i is not None and i < len(r) else ""
+
+    def test_aer_and_smart_increase(self):
+        t, s = _rows()
+        s = [r + ["0", "0", "0", "0", "2"] for r in s]
+        s[1][7] = "3"                                          # 第 2 次 AER corr 3
+        s[2][11] = "3"                                         # 第 3 次 Error log 2 → 3
+        sc = RP.case_summary(T_HEAD, t[:3], s[:3], self._col, _caps(), INFO, pre={"smart": {"media_err": 0, "err_log": 2}})
+        self.assertEqual([r[2] for r in sc["rows"]], ["WARN", "WARN"])
+        self.assertEqual([r[3] for r in sc["rows"]], ["✓⚠", "⚠"])
+        self.assertEqual(sc["row_cls"], ["env", "env"])
+        cnt = {lab: k for lab, k, _c in sc["counts"]}
+        self.assertEqual((cnt["PASS"], cnt["WARN（AER／SMART）"]), (1, 2))
+        txt = "".join(t_ for _b, t_ in sc["conclusion"]["parts"])
+        self.assertIn("WARN 2", txt)
+        self.assertEqual(sc["conclusion"]["cls"], "warn")
+        heads = {h: t_ for _k, h, t_ in sc["attention"]}
+        self.assertIn("AER corr 3", heads["⚠ Case 01 第 2 輪"])
+        self.assertIn("認到碟 Gen5 x4", heads["⚠ Case 01 第 2 輪"])
+        self.assertIn("Error log +1（3）", heads["⚠ Case 02 第 1 輪"])
+        self.assertIn("WARN＝", sc["criteria"])
+
+    def test_clean_health_stays_pass(self):
+        t, s = _rows()
+        s = [r + ["0", "0", "0", "0", "2"] for r in s]
+        sc = RP.case_summary(T_HEAD, t[:3], s[:3], self._col, _caps(), INFO, pre={"smart": {"media_err": 0, "err_log": 2}})
+        self.assertEqual([r[2] for r in sc["rows"]], ["PASS", "PASS"])
+        self.assertEqual({lab: k for lab, k, _c in sc["counts"]}["WARN（AER／SMART）"], 0)
