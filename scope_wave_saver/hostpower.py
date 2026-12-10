@@ -30,6 +30,17 @@ SETTLE_S = 5.0        # 連上之後再等一下（Windows 列舉裝置）
 SHUTDOWN_S = 30.0     # 送關機指令後最多等多久看到連線斷（心跳 30 s 沒回也算斷）
 SHUTDOWN_SETTLE_S = 8.0  # 連線斷了再等一下（OS 關機收尾、寫完磁碟）才放開 PS_ON
 LINUX_POWEROFF = "(sleep 1; sudo -n systemctl poweroff || systemctl poweroff || sudo -n poweroff) >/dev/null 2>&1 &"
+# 0.102（12-10 實機 log：Test ID 3 每個 Ramp down 之後的 Ramp up 開機都 180 s 沒連回，交替出現）：
+# Ramp down 在主機開著時把 DUT 斷電（M.2 不支援熱插拔，OS 還綁著 nvme），之後 OS 關機卡在這顆死掉的 NVMe 上——
+# 網路先斷（工具以為關好了），15 s 後 PWR_SW 短按時主機其實還在關機 → 按鍵沒作用，關完停在 S5 不會開。
+# → 關機前先把「控制器不是 live 或設定空間讀回 ffff（沒電）」的 NVMe 從 PCIe 樹移除（系統碟是 live，不會動到）；
+#   印出移除的 BDF。sudo -n 跟 rescan 同一套權限。
+LINUX_DROP_DEAD_NVME = (
+    "for c in /sys/class/nvme/nvme*; do [ -e \"$c/device\" ] || continue; "
+    "b=$(basename \"$(readlink -f \"$c/device\")\"); [ -e /sys/bus/pci/devices/$b ] || continue; "
+    "s=$(cat \"$c/state\" 2>/dev/null); v=$(sudo -n setpci -s \"$b\" 0.w 2>/dev/null); "
+    "if [ \"$s\" != live ] || [ \"$v\" = ffff ]; then "
+    "echo 1 | timeout 15 sudo -n tee /sys/bus/pci/devices/$b/remove >/dev/null 2>&1 && echo \"$b $s $v\"; fi; done; true")
 POLL_S = 1.0
 # 12-09 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」→ 主機卡住（PS_ON 救不回來，Q-code 00）時
 # 用 PWR_SW 那顆繼電器模擬人手：長按 PWRSW_LONG_S 強制關機 → 等 PWRSW_GAP_S → 短按 PWRSW_SHORT_S 開機
@@ -52,8 +63,18 @@ def os_shutdown(link):
         win = bool(h.is_windows())
     except Exception:  # noqa: BLE001
         pass
-    h.run("@poweroff" if win else LINUX_POWEROFF, timeout=15)
-    return "Windows shutdown /s" if win else "Linux systemctl poweroff"
+    if win:
+        h.run("@poweroff", timeout=15)
+        return "Windows shutdown /s"
+    gone = []
+    try:                                          # 0.102：先移除沒電的 DUT（OS 關機才不會卡在死掉的 NVMe）
+        r = h.run(LINUX_DROP_DEAD_NVME, timeout=40)
+        out = r[1] if isinstance(r, tuple) and len(r) > 1 else ""
+        gone = [ln.split()[0] for ln in str(out or "").splitlines() if ln.strip()]
+    except Exception:  # noqa: BLE001
+        pass
+    h.run(LINUX_POWEROFF, timeout=15)
+    return "Linux systemctl poweroff" + (f"；先移除沒電的 NVMe {', '.join(gone)}" if gone else "")
 
 
 def relay_settings(S, ch=None, wiring=None):

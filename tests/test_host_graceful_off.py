@@ -3,6 +3,7 @@
 使用者選「關主機前先正常關機」→ hostpower.cycle(shutdown=…)：PS_ON 放開前先叫 OS 關機，等連線斷再斷電。"""
 from __future__ import annotations
 
+import os
 import unittest
 
 from scope_wave_saver import hostpower as HP
@@ -89,6 +90,9 @@ class GracefulOffTest(unittest.TestCase):
 
             def run(self, cmd, timeout=30):
                 self.cmds.append(cmd)
+                if "/sys/class/nvme" in cmd:            # 0.102：關機前移除沒電的 NVMe → 印出 BDF
+                    return 0, "0000:01:00.0 live ffff\n", ""
+                return 0, "", ""
 
         class L:
             def __init__(self, h):
@@ -97,12 +101,49 @@ class GracefulOffTest(unittest.TestCase):
             def host(self):
                 return self.h
         h = H(False)
-        self.assertIn("Linux", HP.os_shutdown(L(h)))
-        self.assertIn("systemctl poweroff", h.cmds[0])
-        self.assertTrue(h.cmds[0].rstrip().endswith("&"))        # 背景執行，指令馬上回來
+        how = HP.os_shutdown(L(h))
+        self.assertIn("Linux", how)
+        self.assertIn("移除沒電的 NVMe 0000:01:00.0", how)
+        self.assertEqual(len(h.cmds), 2)
+        self.assertIn("/sys/class/nvme", h.cmds[0])               # 先移除沒電的 DUT，再關機
+        self.assertIn("ffff", h.cmds[0])
+        self.assertIn("/remove", h.cmds[0])
+        self.assertIn("systemctl poweroff", h.cmds[1])
+        self.assertTrue(h.cmds[1].rstrip().endswith("&"))        # 背景執行，指令馬上回來
         h = H(True)
         HP.os_shutdown(L(h))
         self.assertEqual(h.cmds, ["@poweroff"])
+
+
+    def test_drop_dead_nvme_script(self):
+        """移除腳本在 bash 下語法正確；live＋讀得到 vendor 的不動，非 live 或 ffff 的才移除"""
+        import subprocess
+        import tempfile
+        d = tempfile.mkdtemp()
+        sysd = os.path.join(d, "sys")
+        for name, bdf, st in (("nvme0", "0000:02:00.0", "live"), ("nvme1", "0000:01:00.0", "dead"),
+                              ("nvme2", "0000:03:00.0", "live")):
+            pci = os.path.join(sysd, "bus/pci/devices", bdf)
+            os.makedirs(pci)
+            open(os.path.join(pci, "remove"), "w").close()
+            c = os.path.join(sysd, "class/nvme", name)
+            os.makedirs(c)
+            open(os.path.join(c, "state"), "w").write(st + "\n")
+            os.symlink(pci, os.path.join(c, "device"))
+        bind = os.path.join(d, "bin")
+        os.makedirs(bind)
+        # 假 sudo／setpci：nvme2（03:00.0）設定空間讀回 ffff（沒電但 state 還 live）
+        open(os.path.join(bind, "sudo"), "w").write('#!/bin/sh\n[ "$1" = -n ] && shift\nexec "$@"\n')
+        open(os.path.join(bind, "setpci"), "w").write('#!/bin/sh\ncase "$2" in *03:00.0) echo ffff;; *) echo 1e0f;; esac\n')
+        for f in ("sudo", "setpci"):
+            os.chmod(os.path.join(bind, f), 0o755)
+        cmd = HP.LINUX_DROP_DEAD_NVME.replace("/sys/", sysd + "/")
+        r = subprocess.run(["bash", "-c", cmd], capture_output=True, text=True, env={**os.environ, "PATH": bind + ":" + os.environ["PATH"]})
+        self.assertEqual(r.returncode, 0, r.stderr)
+        got = sorted(ln.split()[0] for ln in r.stdout.splitlines())
+        self.assertEqual(got, ["0000:01:00.0", "0000:03:00.0"])
+        self.assertEqual(open(os.path.join(sysd, "bus/pci/devices/0000:01:00.0/remove")).read().strip(), "1")
+        self.assertEqual(open(os.path.join(sysd, "bus/pci/devices/0000:02:00.0/remove")).read().strip(), "")
 
 
 if __name__ == "__main__":
