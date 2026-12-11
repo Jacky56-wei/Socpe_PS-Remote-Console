@@ -82,6 +82,15 @@ class RelayBusy(RuntimeError):
     """手動按鈕：繼電器正在做別的動作"""
 
 
+class RelayChannelError(ValueError):
+    """0.120（12-11 使用者：「PWR SW 沒反應」→ 換成單 port 繼電器，UI 還選 CH2）：選的通道超過繼電器板的路數。
+    連上就擋下來（不送指令、不進 45 s 掉線重連），說明寫出板子有幾路、要改選哪一路"""
+
+    def __init__(self, msg, nch, ch):
+        super().__init__(msg)
+        self.nch, self.ch = int(nch), int(ch)
+
+
 def gap_left(ch, now=time.monotonic):
     """ch 這一路還要等幾秒才能動（另一路動完未滿 RELAY_GAP_S）；不用等 → 0（比現在還晚的時間＝別的時鐘記的，不算）"""
     t_now = now()
@@ -270,12 +279,30 @@ def ch_override(v):
         return None
 
 
+def relay_channels(r):
+    """Relay → 板子有幾路（USBRelay1／2／4／8 從產品名、DLL 從裝置類型；讀不到 → 0 = 不知道）"""
+    try:
+        return int(getattr(getattr(r, "b", None), "nch", 0) or 0)
+    except (TypeError, ValueError):
+        return 0
+
+
 def open_relay(S, ch=None, wiring=None):
-    """連上 USB 繼電器 → Relay（失敗丟例外）"""
+    """連上 USB 繼電器 → Relay（失敗丟例外）。
+    0.120：連上先看板子有幾路，選的通道比路數大（例：單 port 板選 CH2）→ 關掉、丟 RelayChannelError（不送指令）"""
     from u2core import usbrelay as UR
     be, sn, ch, wr = relay_settings(S, ch, wiring)
     r = UR.Relay(be, sn, ch, wr)
     r.connect()
+    n = relay_channels(r)
+    if n and int(r.channel) > n:
+        name = relay_name(r)
+        try:
+            r.close()
+        except Exception:  # noqa: BLE001
+            pass
+        raise RelayChannelError(f"繼電器板只有 {n} 路（{name}），PWR_SW 選的是 CH{r.channel} → "
+                                f"④「繼電器 PWR_SW」要選 CH1" + (f"–{n}" if n > 1 else ""), n, r.channel)
     return r
 
 
