@@ -9,6 +9,20 @@
 
 ## 更新紀錄
 
+## 0.120 單 port 繼電器：PWR_SW 通道超過板子路數直接講清楚／自動改 CH1；💡 主機關著只短按（2026-12-11）
+
+使用者：「等會安排單 port pwrsw relay 接法測試」「PWR SW 沒反應」「起來後，又馬上 power off」。
+
+- 實機 log：換成單 port 板（USBRelay1）後 UI 還選 CH2 → 「USBRelay CH2 讀回與設定不符」，再空等 45 s 掉線重連才報錯。
+  - `hostpower.open_relay` 連上先看板子有幾路（`relay_channels`：USBRelay1／2／4／8 看產品名、DLL 看裝置類型；讀不到 = 不擋），通道太大 → `RelayChannelError`，不送指令。
+  - 💡 PWR_SW 遇到板子只有 1 路 → 自動改 CH1，log／狀態列寫「再點一次 💡」；開始擷取前也檢查一次（`_relay_ch_check`）。
+- 開了又關：
+  - 有一次「接法」選 NC，測完 relay 停在吸合 = 電源鍵一直按著，主機開機約 4 秒後被強制關機。
+  - 💡 一律按住 5 秒，主機關著時也會開機後又被強制關機（電源鍵按住 4 秒以上）。
+  - 改成：主機開著（有連線）才按住 5 s；沒連線（關著）只短按 0.5 s（同「PWR_SW 短按（開機）」）。確認視窗寫清楚會怎樣。
+  - 接法選 NC → 確認視窗先警告（繼電器板沒通電時等於一直按著電源鍵；PWR_SW 請接 NO）。
+- 測試：`test_relay_state_guard.py` 新增 `RelayChannelCountTest`（單 port 擋 CH2、不送指令；4 路擋 CH5；讀不到路數不擋）、`test_blink_host_off_short_press`；`test_blink_5s_texts` 改新文字。
+
 ## 0.119 Test ID 5 Reset 觸發：M.2（PJ2）的 RSTn 也改用 VBUS 比，跟 U.2（EQ1）一樣（2026-12-11）
 
 使用者：「Reset 量測 eq1 是跟著 vbus」。

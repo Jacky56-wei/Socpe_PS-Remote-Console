@@ -304,12 +304,35 @@ class GuiTest(unittest.TestCase):
         finally:
             messagebox.askyesno, a.log = orig_ask, orig_log
         self.assertEqual(len(seen), 1)                                  # 只有 PWR_SW 跳確認
+        self.assertIn("測試主機現在開著（有連線）", seen[0])            # 示範模式：主機一直連著
         self.assertIn("按住 5 s 再放開", seen[0])                      # 使用者：「💡 PWR_SW 改到 5 秒」
         self.assertIn("5 秒多後會關機", seen[0])                       # 使用者實測：要 5 秒以上才會 off
-        self.assertIn("關著 → 會開機", seen[0])
+        self.assertIn("主機關著時點 → 只短按 0.5 s（開機）", seen[0])
         self.assertIn("PS_ON 那顆程式不會動", seen[0])
         self.assertIn("PS_ON 不控制", a.v_status.get())
         self.assertEqual([m for m in logs if "💡" in m], ["💡（示範）PWR_SW CH2 反轉 5 s 再回到正常狀態"])
+
+    def test_blink_host_off_short_press(self):
+        """0.120（12-11 使用者：「起來後，又馬上 power off」）：主機關著（沒連線）→ 💡 只短按 0.5 s（按住 5 秒會開了又被強制關機）；
+        接法選 NC → 確認視窗先警告"""
+        from tkinter import messagebox
+        a = self.app
+        a.v["rl_sw_ch"].set("1")
+        a.v["rl_sw_wr"].set("NC")
+        seen, logs = [], []
+        orig_ask, orig_log, orig_alive = messagebox.askyesno, a.log, a._host_alive_fn
+        messagebox.askyesno = lambda title, txt, **k: seen.append(txt) or True
+        a.log = lambda m, *x, **k: logs.append(m)
+        a._host_alive_fn = lambda: (lambda: False)
+        try:
+            a._relay_blink("sw")
+        finally:
+            messagebox.askyesno, a.log, a._host_alive_fn = orig_ask, orig_log, orig_alive
+            a.v["rl_sw_wr"].set("NO")
+        self.assertIn("測試主機現在沒連線（關著）：CH1 短按 0.5 s", seen[0])
+        self.assertIn("按住 4 秒以上，主機會開機後又被強制關機", seen[0])
+        self.assertTrue(seen[0].startswith("⚠ 接法設成 NC"))
+        self.assertEqual([m for m in logs if "💡" in m], ["💡（示範）PWR_SW CH1 反轉 0.5 s 再回到正常狀態"])
 
     def test_reboot_now_no_double(self):
         a = self.app
@@ -317,6 +340,58 @@ class GuiTest(unittest.TestCase):
         a._host_reboot_now()
         self.assertIn("正在重開", a.v_status.get())
         a._reboot_busy = False
+
+
+class RelayChannelCountTest(unittest.TestCase):
+    """0.120（12-11 使用者：「PWR SW 沒反應」→ 單 port 繼電器（USBRelay1）、UI 還選 CH2）：連上就擋，說明要改哪一路"""
+
+    def _patch(self, nch):
+        from u2core import usbrelay as UR
+        sent = []
+
+        class B:
+            pass
+
+        class R:
+            def __init__(self, be, sn, ch, wr):
+                self.channel, self.wiring, self.b = int(ch), wr, B()
+                self.b.nch = nch
+                self.idn = "USBRelay HID（Windows 原生，免 DLL）· 16C0:05DF · USBRelay1 · 序號 959BI"
+                self.closed = False
+
+            def connect(self):
+                return self.idn
+
+            def set_relay(self, on):
+                sent.append(on)
+
+            def close(self):
+                self.closed = True
+        self._orig = UR.Relay
+        UR.Relay = R
+        self.addCleanup(lambda: setattr(UR, "Relay", self._orig))
+        return sent
+
+    def test_single_port_board_rejects_ch2(self):
+        sent = self._patch(1)
+        with self.assertRaises(HP.RelayChannelError) as cm:
+            HP.open_relay({}, "2", "NO")
+        self.assertEqual((cm.exception.nch, cm.exception.ch), (1, 2))
+        self.assertIn("繼電器板只有 1 路（USBRelay1 序號 959BI），PWR_SW 選的是 CH2 → ④「繼電器 PWR_SW」要選 CH1",
+                      str(cm.exception))
+        self.assertEqual(sent, [])                                       # 沒送任何指令（不進 45 s 掉線重連）
+        with self.assertRaises(HP.RelayChannelError):
+            HP.relay_blink({}, "2", 0.0, sleep=lambda s: None)
+
+    def test_ok_and_unknown_count(self):
+        self._patch(1)
+        self.assertEqual(HP.open_relay({}, "1", "NO").channel, 1)
+        self._patch(0)                                                   # 讀不到路數（序列型板）→ 不擋
+        self.assertEqual(HP.open_relay({}, "3", "NO").channel, 3)
+        self._patch(4)
+        with self.assertRaises(HP.RelayChannelError) as cm:
+            HP.open_relay({}, "5", "NO")
+        self.assertIn("要選 CH1–4", str(cm.exception))
 
 
 if __name__ == "__main__":

@@ -3132,17 +3132,35 @@ class WaveSaverUI(tk.Tk):
             self.v_status.set(f"✗ {name} 通道沒設")
             return
         # 12-10 使用者：「💡 PS_ON、💡 PWR_SW 改到 5 秒」→ BLINK_S；測完回到正常狀態（沒按，0.113）
-        secs = HP.BLINK_S
+        # 0.120（12-11 使用者：「起來後，又馬上 power off」）：主機關著時按住 5 秒 = 開機後又被強制關機（電源鍵按住 4 秒以上）
+        #   → 主機開著（有連線）才按住 5 s；關著（沒連線）只短按 PWRSW_SHORT_S（同「PWR_SW 短按（開機）」）
+        alive = self._host_alive_fn()
+        try:
+            host_on = bool(alive()) if alive is not None else False
+        except Exception:  # noqa: BLE001
+            host_on = False
+        secs = HP.BLINK_S if host_on else HP.PWRSW_SHORT_S
+        wr = (self.v["rl_sw_wr"].get() or "NO").upper()
         normal = None
         try:
             from u2core import usbrelay as UR
-            normal = UR.energize_for(False, self.v["rl_sw_wr"].get() or "NO")                 # PWR_SW 正常 = 沒按
+            normal = UR.energize_for(False, wr)                                                 # PWR_SW 正常 = 沒按
         except Exception:  # noqa: BLE001
             normal = None
         # 12-10 使用者實測：「pwr_sw 按了之後，要 5 秒以上主機才會 off」「按 ps_on 沒反應，再按 pwr_sw 就可以自動開機」
-        txt = (f"PWR_SW 設的是 CH{ch}：CH{ch} 按住 {secs:g} s 再放開，看繼電器板哪顆燈亮、有沒有喀聲。\n\n"
-               f"・等於按住電源鍵 {secs:g} 秒：測試主機開著 → 5 秒多後會關機；關著 → 會開機\n"
-               "・PS_ON 那顆程式不會動（只留給 All in Test SPOR）\n\n要點嗎？")
+        warn = ("⚠ 接法設成 NC：繼電器板沒通電（重插 USB、中控電腦重開）時等於一直按著電源鍵，主機會被強制關機。"
+                "PWR_SW 請接 NO，這裡也選 NO。\n\n") if wr == "NC" else ""
+        if host_on:
+            txt = (f"{warn}PWR_SW 設的是 CH{ch}，測試主機現在開著（有連線）：CH{ch} 按住 {secs:g} s 再放開"
+                   f"＝長按電源鍵，主機 5 秒多後會關機。看繼電器板的燈、聽有沒有喀一聲。\n\n"
+                   f"・主機關著時點 → 只短按 {HP.PWRSW_SHORT_S:g} s（開機）；按住 5 秒會開機後又被強制關機\n"
+                   "・PS_ON 那顆程式不會動（只留給 All in Test SPOR）\n\n要點嗎？")
+        else:
+            txt = (f"{warn}PWR_SW 設的是 CH{ch}，測試主機現在沒連線（關著）：CH{ch} 短按 {secs:g} s"
+                   "＝按一下電源鍵，主機會開機。看繼電器板的燈、聽有沒有喀一聲。\n\n"
+                   f"・不按住 {HP.BLINK_S:g} 秒：電源鍵按住 4 秒以上，主機會開機後又被強制關機\n"
+                   f"・主機開著時點 → 按住 {HP.BLINK_S:g} s（長按，5 秒多後會關機）\n"
+                   "・PS_ON 那顆程式不會動（只留給 All in Test SPOR）\n\n要點嗎？")
         if not messagebox.askyesno("點一下繼電器", txt, parent=self):
             return
         if self.demo:
@@ -3161,10 +3179,25 @@ class WaveSaverUI(tk.Tk):
             except HP.RelayBusy as e:
                 self.log(f"⏳ 點 {name}：{e}")
                 self.q_ui.put(("status", f"⏳ {e}"))
+            except HP.RelayChannelError as e:              # 0.120：單 port 板選了 CH2 → 板子只有 1 路就直接改 CH1
+                self.log(f"✗ 點 {name} CH{ch} 失敗：{e}")
+                if e.nch == 1:
+                    self.q_ui.put(("call", lambda: self._relay_ch_fix(1)))
+                    self.log(f"↻ 繼電器板只有 1 路 → {name} 自動改 CH1；再點一次 💡 {name} 確認")
+                    self.q_ui.put(("status", f"↻ 繼電器板只有 1 路 → {name} 已改 CH1，再點一次 💡 {name}"))
+                else:
+                    self.q_ui.put(("status", f"✗ {e}"))
             except Exception as e:  # noqa: BLE001
                 self.log(f"✗ 點 {name} CH{ch} 失敗：{e}")
                 self.q_ui.put(("status", f"✗ 點 {name} CH{ch} 失敗：{e}"))
         threading.Thread(target=job, daemon=True).start()
+
+    def _relay_ch_fix(self, ch):
+        """0.120：PWR_SW 通道改成 ch（繼電器板路數不夠時；設定會自動存）"""
+        try:
+            self.v["rl_sw_ch"].set(str(int(ch)))
+        except (KeyError, tk.TclError, ValueError):
+            pass
 
     def _host_alive_fn(self):
         """→ fn() → 測試主機連著（Linux u2agent 連線 ok）；示範 → 一直 True"""
@@ -3541,9 +3574,34 @@ class WaveSaverUI(tk.Tk):
         except Exception as e:  # noqa: BLE001
             self.v_status.set(f"✗ 配對視窗開不起來：{e}")
 
+    def _relay_ch_check(self):
+        """0.120（12-11 使用者：「PWR SW 沒反應」→ 單 port 繼電器、UI 還選 CH2）：開始擷取前看繼電器板有幾路。
+        只有 1 路、選的不是 CH1 → 自動改 CH1（log 寫一行）；2 路以上但選太大 → log 寫要改哪一路。連不上 → 不管（照舊流程處理）"""
+        from . import hostpower as HP
+        ch = HP.ch_override(self.v["rl_sw_ch"].get())
+        if self.demo or self.pclink is None or ch is None:
+            return None
+        try:
+            r = HP.open_relay(self.pclink.S, ch, self.v["rl_sw_wr"].get() or "NO")
+        except HP.RelayChannelError as e:
+            if e.nch == 1:
+                self._relay_ch_fix(1)
+                self.log(f"↻ 繼電器板只有 1 路，PWR_SW 原本選 CH{ch} → 自動改 CH1")
+                return 1
+            self.log(f"⚠ {e}")
+            return None
+        except Exception:  # noqa: BLE001
+            return None
+        try:
+            r.close()
+        except Exception:  # noqa: BLE001
+            pass
+        return ch
+
     def _nvme_cfg(self):
         if not self.v["nvme_on"].get():
             return {}
+        self._relay_ch_check()                         # 0.120：PWR_SW 通道超過繼電器板路數 → 先改好再建自動重開／救主機
         try:
             wait = float(self.v["nvme_wait"].get() or 2)
         except ValueError:
