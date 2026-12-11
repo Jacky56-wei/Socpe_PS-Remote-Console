@@ -285,6 +285,7 @@ class MinOffIntervalTest(unittest.TestCase):
         self.assertGreaterEqual(t_short_dn - t_long_up, HP.PWRSW_MIN_OFF_S)
 
     def test_pwrsw_reboot_cycle_off_min(self):
+        HP.mark_host_on()                       # 0.123：主機狀態不明 → 沒連著照舊先長按
         clk, r = Clock(), StateRelay()
         marks = []
 

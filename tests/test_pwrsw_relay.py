@@ -173,6 +173,7 @@ if __name__ == "__main__":
 class PwrSwRebootTest(unittest.TestCase):
     """0.096（12-09 使用者：「保險做法做選單 OS 關機 → PWR_SW 短按開機」）"""
     def _run(self, states, **kw):
+        HP.mark_host_on()                       # 0.123：「主機關著」是全域狀態，每次先清掉
         clk = Clock()
         r = FakeRelay(clk)
         it = iter(states)

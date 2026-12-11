@@ -67,6 +67,7 @@ class FakeRelay:
 
 class Base(unittest.TestCase):
     def setUp(self):
+        HP.mark_host_on()                       # 0.123：「主機關著」是全域狀態，每個測試先清掉
         HP._LAST.clear()
         HP._PWRSW_LAST_OFF["t"] = None
         self.clk, self.board, self.ev = Clock(), Board(), []
