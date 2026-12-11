@@ -500,8 +500,16 @@ def pwrsw_reboot_cycle(relay, state, log=print, stop_evt=None, shutdown=None, du
                 log(f"⚠ 測試主機關機指令送不出去（{type(e).__name__}: {e}）→ PWR_SW 長按強制關機")
                 forced = True
         else:
-            log("⚠ 測試主機沒連著（或沒有關機指令）→ PWR_SW 長按強制關機")
-            forced = True
+            off = host_known_off()
+            if off is not None:
+                # 0.123（12-11 實機 10:56:40 💡 按住 5 s 關掉主機 → 10:57:13 重開又先長按 10 s：主機關著時按住電源鍵 =
+                #   先開機、約 4 s 後又被強制關 → 使用者「relay 開不了機」）→ 程式知道主機關著就不長按，直接短按開機
+                #   （其實開著卡住的話，retry_after_s 後照樣長按重開）
+                log(f"⏻ 測試主機沒連著，{time.strftime('%H:%M:%S', time.localtime(off[0]))} {off[1]}之後還沒開機（主機關著）"
+                    "→ 不長按（關著長按會先開機再被強制關），直接短按開機")
+            else:
+                log("⚠ 測試主機沒連著（或沒有關機指令）→ PWR_SW 長按強制關機")
+                forced = True
         if forced:
             press(long_s, "長按：強制關機")
         t_off = now()
@@ -581,6 +589,81 @@ def pwrsw_reboot(S, state, ch, wiring="NO", link=None, log=print, stop_evt=None,
     finally:
         try:
             r.close()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def pwrsw_shutdown_cycle(relay, state, log=print, stop_evt=None, shutdown=None, shutdown_s=PWRSW_SHUTDOWN_S,
+                         off_settle_s=PWRSW_OFF_SETTLE_S, long_s=PWRSW_LONG_S, poll_s=POLL_S,
+                         sleep=time.sleep, now=time.monotonic):
+    """0.123（12-11 使用者：「再加一個關機」）：只關機、不開機。
+    主機連著 → OS 正常關機（等連線斷、再等 off_settle_s 關完）；送不出去或 shutdown_s 內沒斷 → PWR_SW 長按強制關機。
+    主機沒連著 → 程式知道關著（host_known_off）就不按（關著長按 = 先開機再被強制關）；不知道 → 長按強制關機。
+    relay = None（沒設 PWR_SW）→ 只能 OS 關機。→ (成功, 說明)"""
+    def stopped():
+        return stop_evt is not None and stop_evt.is_set()
+
+    ch = getattr(relay, "channel", None)
+
+    def force(why):
+        if relay is None:
+            return False, why + "，但沒設 PWR_SW 繼電器通道 → 不能強制關機（請長按測試主機電源鍵）"
+        log(f"⚠ {why} → PWR_SW 長按強制關機")
+        with acting("PWR_SW 長按：強制關機", ch=ch, sleep=sleep, now=now, log=log):
+            log(f"⏻ PWR_SW 長按：強制關機（{long_s:g} s）")
+            relay.host(True)
+            try:
+                sleep(long_s)
+            finally:
+                relay.host(False)
+                press_mark(long_s, "PWR_SW 長按：強制關機")
+        return True, f"測試主機已強制關機（PWR_SW 長按 {long_s:g} s）"
+
+    if relay is not None and hasattr(relay, "on_note"):
+        relay.on_note = log
+    if state() == "ok":
+        if shutdown is None:
+            return force("沒有 OS 關機指令")
+        try:
+            how = shutdown()
+        except Exception as e:  # noqa: BLE001
+            return force(f"測試主機關機指令送不出去（{type(e).__name__}: {e}）")
+        t_sd = now()
+        while state() == "ok" and now() - t_sd < shutdown_s:
+            if stopped():
+                return False, "使用者停止"
+            sleep(poll_s)
+        if state() == "ok":
+            return force(f"送 OS 關機（{how}）{shutdown_s:g} s 連線還沒斷")
+        log(f"⏻ 測試主機 OS 正常關機（{how}）：{now() - t_sd:.0f} s 後連線斷了 → 再等 {off_settle_s:g} s 關完")
+        sleep(off_settle_s)
+        mark_host_off(f"OS 正常關機（{how}）")
+        return True, f"測試主機已關機（OS 正常關機：{how}）"
+    off = host_known_off()
+    if off is not None:
+        msg = (f"測試主機已經關著（{time.strftime('%H:%M:%S', time.localtime(off[0]))} {off[1]}之後還沒開機）"
+               "→ 不用再按（關著長按會先開機再被強制關）")
+        log("⏻ " + msg)
+        return True, msg
+    return force("測試主機沒連著")
+
+
+def pwrsw_shutdown(S, state, ch, wiring="NO", link=None, log=print, stop_evt=None, **kw):
+    """0.123：開 PWR_SW 繼電器（沒設 → 只做 OS 關機）→ pwrsw_shutdown_cycle → 關。→ (成功, 說明)"""
+    r = None
+    if ch_override(ch) is not None:
+        try:
+            r = open_relay(S, ch, wiring or "NO")
+        except Exception as e:  # noqa: BLE001
+            log(f"⚠ PWR_SW 繼電器開不起來：{e}（只能 OS 關機）")
+    if link is not None and "shutdown" not in kw:
+        kw["shutdown"] = lambda: os_shutdown(link)
+    try:
+        return pwrsw_shutdown_cycle(r, state, log=log, stop_evt=stop_evt, **kw)
+    finally:
+        try:
+            if r is not None:
+                r.close()
         except Exception:  # noqa: BLE001
             pass
 

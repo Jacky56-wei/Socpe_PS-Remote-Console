@@ -5,6 +5,10 @@
   → 程式記住主機關著（長按、OS 關機做完；短按開機／連回清掉），關著時按「長按」先問（建議改短按）
 - 08:56:42 「⚠ PWR_SW（CH1）讀回吸合（= 電源鍵一直按著）→ 拔插繼電器 USB」是手動長按正按著時讀的 → 誤報；
   relay_health 先等正在按的做完才讀
+- 0.123（同日 10:56–10:57 Intel 主機）：💡 問的時候主機連著 → 定成按住 5 s，按「是」前主機已斷線 → 強制關機；
+  接著重開流程看主機沒連著又先長按 10 s（主機已經關著 → 開機 4 s 又被強制關）→「relay 開不了機」
+  → 💡 按「是」那一刻再看一次；重開流程知道主機關著就不長按、直接短按；GUI 看到主機連著就清掉「關著」
+- 0.123 使用者：「再加一個關機」→ 主機列「⏻ 關機…」（OS 正常關機；沒連著 → 長按；已知關著 → 不按）
 - 08:53:25 「BUSPG ↑ 時 VBUS 3.311 V（release ⚠ 偏高）」：BUSPG 在 VBUS 到頂後 ~3 ms 才 ↑，那一刻 VBUS ≈ VIN 不是門檻
   → 判成「VBUS 早就穩了才拉高，不是門檻點」；慢斜坡／階梯往上（之後 VIN 還在爬）照舊當門檻點
 
@@ -99,6 +103,147 @@ class HostOffMarkTest(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(seen, [(HP.PWRSW_LONG_S, True), (HP.PWRSW_SHORT_S, False)])
         self.assertIsNone(HP.host_known_off())
+
+
+class RebootSkipLongTest(unittest.TestCase):
+    """0.123：重開流程（pwrsw_reboot_cycle）主機沒連著時，程式知道主機關著 → 不長按"""
+
+    def _run(self, states, known_off, **kw):
+        class Clk:
+            t = 1000.0
+
+            def now(self):
+                return self.t
+
+            def sleep(self, s):
+                self.t += s
+        c, ev = Clk(), []
+
+        class R:
+            channel = 1
+
+            def host(self, on):
+                ev.append((round(c.t, 2), bool(on)))
+        if known_off:
+            HP.mark_host_off("💡 PWR_SW 按住 5 s（強制關機）")
+        else:
+            HP.mark_host_on()
+        it, last = iter(states), {"v": "lost"}
+
+        def state():
+            last["v"] = next(it, last["v"])
+            return last["v"]
+        log = []
+        HP._LAST.clear()
+        ok, msg = HP.pwrsw_reboot_cycle(R(), state, log=log.append, sleep=c.sleep, now=c.now, settle_s=0, **kw)
+        downs = [t for t, on in ev if on]
+        ups = [t for t, on in ev if not on]
+        return ok, msg, [round(u - d, 2) for d, u in zip(downs, ups)], log
+
+    def tearDown(self):
+        HP.mark_host_on()
+        HP._LAST.clear()
+
+    def test_known_off_short_only(self):
+        ok, msg, holds, log = self._run(["lost"] * 30 + ["ok"], True)
+        self.assertTrue(ok, msg)
+        self.assertEqual(holds, [HP.PWRSW_SHORT_S])                     # 只短按，沒有先長按
+        self.assertTrue(any("不長按" in x for x in log), log)
+
+    def test_unknown_still_long_then_short(self):
+        ok, msg, holds, log = self._run(["lost"] * 30 + ["ok"], False)
+        self.assertTrue(ok, msg)
+        self.assertEqual(holds, [HP.PWRSW_LONG_S, HP.PWRSW_SHORT_S])    # 狀態不明 → 照舊先長按
+        self.assertTrue(any("長按強制關機" in x for x in log))
+
+    def test_known_off_but_actually_hung_retry_recovers(self):
+        """程式以為關著（其實開著卡住）→ 短按沒反應 → retry_after_s 後照樣長按＋短按救回"""
+        ok, msg, holds, _log = self._run(["lost"] * 400 + ["ok"], True, retry_after_s=30, retries=1, boot_s=600)
+        self.assertTrue(ok, msg)
+        self.assertEqual(holds, [HP.PWRSW_SHORT_S, HP.PWRSW_LONG_S, HP.PWRSW_SHORT_S])
+
+
+class ShutdownCycleTest(unittest.TestCase):
+    """0.123「⏻ 關機…」：pwrsw_shutdown_cycle"""
+
+    def setUp(self):
+        HP.mark_host_on()
+        HP._LAST.clear()
+
+        class Clk:
+            t = 1000.0
+
+            def now(self):
+                return self.t
+
+            def sleep(self, s):
+                self.t += s
+        self.c, self.ev = Clk(), []
+        test = self
+
+        class R:
+            channel = 1
+
+            def host(self, on):
+                test.ev.append((round(test.c.t, 2), bool(on)))
+        self.R = R
+
+    def tearDown(self):
+        HP.mark_host_on()
+        HP._LAST.clear()
+
+    def _run(self, states, relay=True, **kw):
+        it, last = iter(states), {"v": states[-1]}
+
+        def state():
+            return next(it, last["v"])
+        log = []
+        ok, msg = HP.pwrsw_shutdown_cycle(self.R() if relay else None, state, log=log.append, sleep=self.c.sleep,
+                                          now=self.c.now, **kw)
+        return ok, msg, log
+
+    def test_os_shutdown_no_relay(self):
+        sd = []
+        ok, msg, log = self._run(["ok", "ok", "ok", "lost"], shutdown=lambda: sd.append(1) or "Linux systemctl poweroff")
+        self.assertTrue(ok, msg)
+        self.assertEqual(sd, [1])
+        self.assertEqual(self.ev, [])                                  # 沒動繼電器
+        self.assertIn("OS 正常關機", msg)
+        self.assertIsNotNone(HP.host_known_off())                      # 記住關著
+        self.assertTrue(any("再等" in x for x in log))
+
+    def test_os_not_down_forces_long(self):
+        ok, msg, _log = self._run(["ok"], shutdown=lambda: "Linux systemctl poweroff", shutdown_s=10)
+        self.assertTrue(ok, msg)
+        self.assertEqual([on for _t, on in self.ev], [True, False])
+        self.assertAlmostEqual(self.ev[1][0] - self.ev[0][0], HP.PWRSW_LONG_S)
+        self.assertIn("強制關機", msg)
+
+    def test_shutdown_error_forces_long(self):
+        def boom():
+            raise RuntimeError("x")
+        ok, msg, log = self._run(["ok"], shutdown=boom)
+        self.assertTrue(ok, msg)
+        self.assertEqual(len(self.ev), 2)
+        self.assertTrue(any("送不出去" in x for x in log))
+
+    def test_not_connected_known_off_no_press(self):
+        HP.mark_host_off("PWR_SW 長按：強制關機")
+        ok, msg, _log = self._run(["lost"])
+        self.assertTrue(ok, msg)
+        self.assertEqual(self.ev, [])                                  # 關著不按（不會先開機再被強制關）
+        self.assertIn("已經關著", msg)
+
+    def test_not_connected_unknown_long(self):
+        ok, msg, _log = self._run(["lost"])
+        self.assertTrue(ok, msg)
+        self.assertAlmostEqual(self.ev[1][0] - self.ev[0][0], HP.PWRSW_LONG_S)
+        self.assertIsNotNone(HP.host_known_off())
+
+    def test_no_relay_not_connected(self):
+        ok, msg, _log = self._run(["lost"], relay=False)
+        self.assertFalse(ok)
+        self.assertIn("沒設 PWR_SW", msg)
 
 
 class RelayHealthWaitTest(unittest.TestCase):
@@ -314,6 +459,88 @@ class HangLongPressGuardGuiTest(unittest.TestCase):
         self.assertTrue(hw.attributes("-topmost"))                      # 答完暫停視窗還是 topmost
         self.assertTrue(hw.winfo_ismapped())
         self.assertIn("PWR_SW 短按", a.v_hang_msg.get())
+
+    def test_bulb_rechecks_at_confirm(self):
+        """0.123：問的時候主機連著（按住 5 s），按「是」時已經斷線 → 改短按 0.5 s"""
+        from tkinter import messagebox
+        a, st, logs = self.app, {"on": True}, []
+        HP.mark_host_on()
+        a._host_alive_fn = lambda: (lambda: st["on"])
+        orig_log, orig_ask = a.log, messagebox.askyesno
+
+        def ask(title, body, **k):
+            st["on"] = False                                           # 使用者看說明的時候主機斷線了
+            ask.body = body
+            return True
+        a.log = lambda m, *x, **k: (logs.append(m), orig_log(m, *x, **k))
+        messagebox.askyesno = ask
+        try:
+            a._relay_blink("sw")
+        finally:
+            messagebox.askyesno, a.log = orig_ask, orig_log
+        self.assertIn(f"按住 {HP.BLINK_S:g} s", ask.body)               # 問的時候是按住 5 s
+        self.assertTrue(any("改短按 0.5 s" in m for m in logs), logs)
+        self.assertTrue(any(f"反轉 {HP.PWRSW_SHORT_S:g} s" in m for m in logs), logs)
+
+    def test_bulb_still_long_when_connected(self):
+        from tkinter import messagebox
+        a, logs = self.app, []
+        a._host_alive_fn = lambda: (lambda: True)
+        orig_log, orig_ask = a.log, messagebox.askyesno
+        a.log = lambda m, *x, **k: (logs.append(m), orig_log(m, *x, **k))
+        messagebox.askyesno = lambda *x, **k: True
+        try:
+            a._relay_blink("sw")
+        finally:
+            messagebox.askyesno, a.log = orig_ask, orig_log
+        self.assertIsNone(HP.host_known_off())                         # 連著 → 清掉「關著」
+        self.assertTrue(any(f"反轉 {HP.BLINK_S:g} s" in m for m in logs), logs)
+
+    def test_shutdown_button_shown(self):
+        """0.123 主機列「⏻ 關機…」真的顯示（winfo_ismapped＋實際大小），在「⏻ 重開主機…」右邊。
+        主機列在 ④「啟用自動認碟」打勾才出現（實機一直開著）"""
+        a = self.app
+        a.v["nvme_on"].set(True)
+        a._nvme_toggle(start=False)
+        self._spin(0.6)
+        b = a.btn_host_off
+        self.assertEqual(str(b.cget("text")), "⏻ 關機…")
+        self.assertTrue(b.winfo_ismapped())
+        self.assertGreater(b.winfo_width(), 30)
+        self.assertGreater(b.winfo_height(), 10)
+        sib = [w for w in b.master.winfo_children() if "text" in w.keys() and str(w.cget("text")) == "⏻ 重開主機…"]
+        self.assertEqual(len(sib), 1)
+        self.assertGreater(b.winfo_rootx(), sib[0].winfo_rootx())
+
+    def test_shutdown_known_off_only_info(self):
+        from tkinter import messagebox
+        a, shown, asked = self.app, [], []
+        o_info, o_ask = messagebox.showinfo, messagebox.askyesno
+        messagebox.showinfo = lambda *x, **k: shown.append(x)
+        messagebox.askyesno = lambda *x, **k: asked.append(x) or True
+        try:
+            a._host_shutdown_now()                                     # setUp：主機關著、沒連線
+        finally:
+            messagebox.showinfo, messagebox.askyesno = o_info, o_ask
+        self.assertEqual(len(shown), 1)
+        self.assertIn("已經是關著", shown[0][1])
+        self.assertEqual(asked, [])                                    # 不問、不按
+
+    def test_shutdown_connected_asks_os_shutdown(self):
+        from tkinter import messagebox
+        a, asked = self.app, []
+        HP.mark_host_on()
+        a._host_alive_fn = lambda: (lambda: True)
+        o_ask = messagebox.askyesno
+        messagebox.askyesno = lambda *x, **k: asked.append(x) or True
+        try:
+            a._host_shutdown_now()
+        finally:
+            messagebox.askyesno = o_ask
+        self._spin(0.5)
+        self.assertEqual(len(asked), 1)
+        self.assertIn("OS 正常關機", asked[0][1])
+        self.assertIn("已關機", a.v_status.get())
 
     def test_alive_host_no_question(self):
         self.app._host_alive_fn = lambda: (lambda: True)               # 主機連著 → 一定開著，不問

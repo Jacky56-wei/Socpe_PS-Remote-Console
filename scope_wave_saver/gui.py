@@ -2285,6 +2285,12 @@ class WaveSaverUI(tk.Tk):
         b3.pack(side="left", padx=(6, 0))
         self.Tip(b3, "OS 關機 → PWR_SW 短按開機（主機沒連著 → PWR_SW 長按強制關機）；PS_ON 不動。"
                      "DUT 的 VIN 不動。主機回來後會自動 rescan")
+        b4 = ttk.Button(r, text="⏻ 關機…", style="U.Small.TButton", command=self._host_shutdown_now)
+        b4.pack(side="left", padx=(6, 0))
+        self.btn_host_off = b4
+        self.Tip(b4, "只關機不開機（0.123，12-11 使用者「再加一個關機」）：主機連著 → OS 正常關機；"
+                     "沒連著 → PWR_SW 長按強制關機（程式知道主機已經關著就不按）。DUT 的 VIN 不動。"
+                     "要開機 → 💡 PWR_SW（主機關著時是短按）或「⏻ 重開主機…」")
         r1 = ttk.Frame(nl)
         r1.pack(fill="x", pady=(6, 0))
         self.cb_nvme_auto = ttk.Checkbutton(r1, text="ARB／上電擷取後自動 rescan 判定", variable=self._bv("nvme_auto", True),
@@ -3146,6 +3152,8 @@ class WaveSaverUI(tk.Tk):
             host_on = bool(alive()) if alive is not None else False
         except Exception:  # noqa: BLE001
             host_on = False
+        if host_on:
+            HP.mark_host_on()                              # 0.123：連著 = 開著
         secs = HP.BLINK_S if host_on else HP.PWRSW_SHORT_S
         wr = (self.v["rl_sw_wr"].get() or "NO").upper()
         normal = None
@@ -3170,6 +3178,15 @@ class WaveSaverUI(tk.Tk):
                    "・PS_ON 那顆程式不會動（只留給 All in Test SPOR）\n\n要點嗎？")
         if not messagebox.askyesno("點一下繼電器", txt, parent=self):
             return
+        # 0.123（12-11 實機 10:56:40：問「要點嗎？」時主機還連著 → 定成按住 5 s；按「是」之前 10:56:35 主機已經斷線
+        #   → 按住 5 s 把主機強制關掉）→ 按「是」那一刻再看一次：主機已經沒連線、或程式知道主機關著 → 改短按
+        try:
+            now_on = bool(alive()) if alive is not None else False
+        except Exception:  # noqa: BLE001
+            now_on = False
+        if host_on and (not now_on or HP.host_known_off() is not None):
+            secs = HP.PWRSW_SHORT_S
+            self.log(f"💡 {name}：按「是」時測試主機已經沒連線 → 改短按 {secs:g} s（不按住 {HP.BLINK_S:g} s，避免開機後又被強制關機）")
         if self.demo:
             self.log(f"💡（示範）{name} CH{ch} 反轉 {secs:g} s 再回到正常狀態")
             return
@@ -3558,6 +3575,66 @@ class WaveSaverUI(tk.Tk):
                 self.q_ui.put(("call", self._nvme_now))
         threading.Thread(target=job, daemon=True).start()
 
+    def _host_shutdown_fn(self):
+        """0.123 → fn(log, stop_evt) → (成功, 說明)；沒有測試主機連線元件 → None"""
+        if self.demo:
+            def sim(log, stop_evt):
+                log("⏻（示範）OS 正常關機")
+                return True, "（示範）測試主機已關機"
+            return sim
+        L = self.pclink
+        if L is None:
+            return None
+        from . import hostpower as HP
+        sw, sw_wr = self._reboot_sw_ch(), self.v["rl_sw_wr"].get()
+        return lambda log, stop_evt: HP.pwrsw_shutdown(L.S, L.linux_state, sw, sw_wr, link=L, log=log, stop_evt=stop_evt)
+
+    def _host_shutdown_now(self):
+        """0.123（12-11 使用者：「再加一個關機」）⏻ 關機…：確認後背景關機（OS 正常關機；沒連著 → 長按強制關機）"""
+        from tkinter import messagebox
+        if self.cap is not None and self.cap.running:
+            self.v_status.set("擷取中不能手動關機（先按「■ 停止」）")
+            return
+        if getattr(self, "_reboot_busy", False):
+            self.v_status.set("⏳ 測試主機正在重開／關機，等這次做完再按")
+            return
+        off = self._host_off_known()
+        if off is not None:
+            hh = time.strftime("%H:%M:%S", time.localtime(off[0]))
+            self.log(f"⏻ 關機：測試主機已經關著（{hh} {off[1]}之後還沒開機）→ 不用再關")
+            messagebox.showinfo("測試主機已經關著",
+                                f"{hh} {off[1]}之後還沒開機，測試主機應該已經是關著的，不用再關。\n\n"
+                                "（關著的時候按住電源鍵，會先開機再被強制關機）\n"
+                                "要開機 → 💡 PWR_SW（短按）或「⏻ 重開主機…」", parent=self)
+            return
+        fn = self._host_shutdown_fn()
+        if fn is None:
+            self.v_status.set("✗ 不能關機：測試主機自動連線沒有啟動")
+            return
+        alive = self._host_alive_fn()
+        try:
+            host_on = bool(alive()) if alive is not None else False
+        except Exception:  # noqa: BLE001
+            host_on = False
+        how = ("OS 正常關機（Linux systemctl poweroff／Win11 shutdown）" if host_on else
+               "測試主機沒連線 → PWR_SW 長按 10 s 強制關機")
+        if not messagebox.askyesno("關閉測試主機", f"{how}？\n（DUT 的 VIN 不動；主機上沒存的資料會不見）\n\n"
+                                   "要開機 → 💡 PWR_SW（主機關著時是短按）或「⏻ 重開主機…」", parent=self):
+            return
+        self.v_status.set("⏻ 測試主機關機中…")
+        self._reboot_busy = True
+
+        def job():
+            try:
+                ok, msg = fn(self.log, None)
+            except Exception as e:  # noqa: BLE001
+                ok, msg = False, f"關機失敗：{type(e).__name__}: {e}"
+            finally:
+                self._reboot_busy = False
+            self.log(("✓ " if ok else "✗ ") + msg)
+            self.q_ui.put(("status", ("✓ " if ok else "✗ ") + msg))
+        threading.Thread(target=job, daemon=True).start()
+
     # ---- 測試主機（u2core.pclink：Windows w2agent／Linux u2agent，開程式自動連線）
     def _host_start(self):
         """實機：拿 All in Test 共用的 pclink（設定在 %APPDATA%/U2TestSuite/shared.json）→ 背景自動連線。示範：不連。"""
@@ -3612,6 +3689,11 @@ class WaveSaverUI(tk.Tk):
                 self._host_last = st
                 if st == "ok":
                     self._host_os_fetch()                  # 連上（含重連／換主機）→ 讀作業系統資訊
+                    try:                                   # 0.123：連著 = 開著（清掉「主機關著」；使用者自己按電源鍵開機也算）
+                        from . import hostpower as _HP
+                        _HP.mark_host_on()
+                    except Exception:  # noqa: BLE001
+                        pass
                 else:
                     self._host_os = None
                 self.log(f"測試主機：{txt}" + (f"（{where}）" if where else ""))
