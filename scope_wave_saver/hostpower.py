@@ -23,6 +23,32 @@ OFF_S = 5.0           # PS_ON# 放開多久就開機（12-04 使用者：「USB 
 PSON_MIN_OFF_S = 3.0
 PWRSW_MIN_OFF_S = 3.0
 _PWRSW_LAST_OFF = {"t": None}   # pwrsw_press 長按放開的時間（暫停視窗手動按：長按完馬上按短按也要等滿）
+_HOST_OFF = {"t": None, "why": ""}   # 0.122：程式知道主機關著（長按強制關機／OS 關機做完，之後還沒短按開機）；t = time.time()
+
+
+def mark_host_off(why, now=time.time):
+    """0.122：長按強制關機、OS 關機做完 → 記下主機關著（手動長按前提醒用）"""
+    _HOST_OFF["t"], _HOST_OFF["why"] = now(), why
+
+
+def mark_host_on():
+    """0.122：短按開機、主機連回 → 不再當成關著"""
+    _HOST_OFF["t"], _HOST_OFF["why"] = None, ""
+
+
+def host_known_off():
+    """0.122（12-11 實機 08:56:41：自動救剛長按關掉主機，再手動長按 10 s → 主機先開機、約 4 s 後又被強制關，
+    AM5 記憶體 training 被打斷 → 之後開機都停在 Q-code 29 好幾分鐘）→ 程式知道主機關著 → (關機時間 time.time(), 原因)；不知道 → None"""
+    t = _HOST_OFF.get("t")
+    return (t, _HOST_OFF.get("why") or "") if t is not None else None
+
+
+def press_mark(sec, what=""):
+    """按完 PWR_SW：長按（≥ 2 s）= 強制關機 → 記關著；短按 = 開機 → 清掉"""
+    if sec >= 2.0:
+        mark_host_off(what or "PWR_SW 長按（強制關機）")
+    else:
+        mark_host_on()
 DROP_S = 5.0          # 不等 pclink 偵測斷線（實機要 1 分多鐘）：放開 OFF_S 就拉低開機；開機後再等「斷線 → 連上」
 BOOT_S = 300.0        # 開機到 agent 重新連上最多多久（0.121：240 → 300 s）
 RETRY_AFTER_S = 240.0 # 12-08 實機：主機偶爾開機後一直沒回來（平常 50 s；沒接螢幕看不到卡在哪）→ 還沒回來就再重開一次
@@ -162,9 +188,23 @@ def _guard_notes(r):
     return str(getattr(r, "last_guard", "") or "")
 
 
-def relay_health(S, ps=None, sw=None):
+HEALTH_WAIT_S = 20.0   # 0.122：讀回繼電器前最多等正在做的按鍵做完（長按 10 s）
+
+
+def relay_health(S, ps=None, sw=None, wait_s=HEALTH_WAIT_S):
     """讀回繼電器板 → [說明]（正常 → []）。ps／sw = (通道, 接法)。
-    PS_ON 正常 = 開機狀態（PSU 有電）；PWR_SW 正常 = 沒按。Autotest_tool 0.325 起再加整塊板跟程式設定的比對（Relay.health）"""
+    PS_ON 正常 = 開機狀態（PSU 有電）；PWR_SW 正常 = 沒按。Autotest_tool 0.325 起再加整塊板跟程式設定的比對（Relay.health）
+    0.122（12-11 實機 08:56:42：手動「PWR_SW 長按」正按著時讀回 → 誤報「讀回吸合（= 電源鍵一直按著）→ 拔插繼電器 USB」）：
+    先拿到繼電器動作鎖（等正在按的做完，最多 wait_s）才讀；一直在動作 → 這次不讀、不報"""
+    if not _ACT["lock"].acquire(timeout=wait_s):
+        return []
+    try:
+        return _relay_health(S, ps, sw)
+    finally:
+        _ACT["lock"].release()
+
+
+def _relay_health(S, ps=None, sw=None):
     from u2core import usbrelay as UR
     out = []
     for name, cfg, normal_host in (("PS_ON", ps, True), ("PWR_SW", sw, False)):
@@ -336,6 +376,7 @@ def pwrsw_cycle(relay, state, log=print, stop_evt=None, long_s=PWRSW_LONG_S, gap
                 sleep(sec)
             finally:
                 relay.host(False)
+                press_mark(sec, f"PWR_SW {what}")
     if hasattr(relay, "on_note"):
         relay.on_note = log
     log(f"⏻ PWR_SW 繼電器：{relay_name(relay)} CH{getattr(relay, 'channel', '?')}")
@@ -418,6 +459,7 @@ def pwrsw_reboot_cycle(relay, state, log=print, stop_evt=None, shutdown=None, du
                 sleep(sec)
             finally:
                 relay.host(False)
+                press_mark(sec, f"PWR_SW {what}")
 
     def run_hook(fn, what):
         if fn is None:
@@ -450,6 +492,7 @@ def pwrsw_reboot_cycle(relay, state, log=print, stop_evt=None, shutdown=None, du
                 if state() != "ok":
                     log(f"⏻ 測試主機 OS 正常關機（{how}）：{now() - t_sd:.0f} s 後連線斷了 → 再等 {off_settle_s:g} s 關完")
                     sleep(off_settle_s)
+                    mark_host_off(f"OS 正常關機（{how}）")
                 else:
                     log(f"⚠ 送 OS 關機（{how}）{shutdown_s:g} s 連線還沒斷 → PWR_SW 長按強制關機")
                     forced = True
@@ -571,6 +614,7 @@ def pwrsw_press(S, ch, wiring="NO", secs=PWRSW_SHORT_S, sleep=time.sleep, now=ti
                     _PWRSW_LAST_OFF["t"] = now()
                 else:
                     _PWRSW_LAST_OFF["t"] = None
+                press_mark(secs, "手動 PWR_SW 長按（強制關機）")
             g = _guard_notes(r)
             return ((pre + "；") if pre else "") + (
                 f"PWR_SW CH{r.channel} 按住 {secs:g} s 已放開［{relay_name(r)}］"
