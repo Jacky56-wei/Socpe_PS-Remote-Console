@@ -98,21 +98,23 @@ class StdTimebase(unittest.TestCase):
 
     def test_margin_resets(self):
         # 12-10 使用者：「Margin case2 bus pg 會拉 low 這個波形沒抓到，要往左再移 300ms」→ Delay 0.2 → −0.1 s（觸發點第 3 格）
+        # 0.124（12-11 使用者：「6104 波形都偏右了」→ 選「觸發點置中」）→ Delay 0 s：觸發點第 5 格，前、後各 250 ms
         ss = _L(1.0, -1.0)
         cap = self._cap(ss, "SV10")
         cap._std_slave_timebase()
-        self.assertEqual((ss.td, ss.dl), (0.05, -0.1))
-        self.assertAlmostEqual(5 + ss.dl / ss.td, 3.0)
-        self.assertAlmostEqual(-ss.dl + 5 * ss.td, 0.35)               # 觸發後 350 ms（BUSPG +250 ms 拉低看得到）
-        self.assertAlmostEqual(ss.dl + 5 * ss.td, 0.15)                # 觸發前 150 ms
-        self.assertTrue(any("原本 1 s/div" in x and "跑完改回" in x for x in cap.logs))
+        self.assertEqual((ss.td, ss.dl), (0.05, 0.0))
+        self.assertAlmostEqual(5 + ss.dl / ss.td, 5.0)
+        self.assertAlmostEqual(-ss.dl + 5 * ss.td, 0.25)               # 觸發後 250 ms
+        self.assertAlmostEqual(ss.dl + 5 * ss.td, 0.25)                # 觸發前 250 ms
+        self.assertTrue(any("觸發點第 5 格" in x and "原本 1 s/div" in x and "跑完改回" in x for x in cap.logs))
+        self.assertEqual(ss.sent[-2:], ["TIME_DIV 0.05", "TRIG_DELAY 0"])
 
     def test_margin_restores_user_after_run(self):
         # 12-10「全面檢查波形完整抓取」：標準時基只用在這個 Test ID，跑完改回（以前留著，下一個 Test ID 觸發點跟著亂跳）
         ss = _L(0.05, -0.035)
         cap = self._cap(ss, "SV10")
         cap._std_slave_timebase()
-        self.assertEqual((ss.td, ss.dl), (0.05, -0.1))
+        self.assertEqual((ss.td, ss.dl), (0.05, 0.0))
         self.assertEqual(C._tb_pending_load()["delay"], -0.035)        # 程式中途被關也改得回來
         cap._restore_timebase()
         self.assertEqual((ss.td, ss.dl), (0.05, -0.035))
@@ -130,7 +132,7 @@ class StdTimebase(unittest.TestCase):
         self.assertEqual((ss.td, ss.dl), (0.05, 0.2))
 
     def test_margin_already_std(self):
-        ss = _L(0.05, -0.1)
+        ss = _L(0.05, 0.0)
         cap = self._cap(ss, "SV10")
         cap._std_slave_timebase()
         self.assertEqual(ss.sent, [])
