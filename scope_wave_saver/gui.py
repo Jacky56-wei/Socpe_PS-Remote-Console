@@ -3181,6 +3181,7 @@ class WaveSaverUI(tk.Tk):
         def job():
             try:
                 msg = HP.relay_blink(L.S, ch, secs, normal=normal)
+                HP.press_mark(secs, f"💡 {name} 按住 {secs:g} s（強制關機）")      # 0.122：記主機開／關
                 self.log(f"💡 {name}：{msg}")
                 self.q_ui.put(("status", f"💡 {name}：{msg}"))
             except HP.RelayBusy as e:
@@ -3412,9 +3413,73 @@ class WaveSaverUI(tk.Tk):
         except (tk.TclError, AttributeError):
             pass
 
+    def _host_off_known(self):
+        """0.122：程式知道主機關著（長按強制關機／OS 關機做完，之後還沒開機）而且現在沒連線 → (time.time(), 原因)；否則 None"""
+        from . import hostpower as HP
+        off = HP.host_known_off()
+        if off is None:
+            return None
+        alive = self._host_alive_fn()
+        try:
+            if alive is not None and alive():
+                HP.mark_host_on()
+                return None
+        except Exception:  # noqa: BLE001
+            pass
+        return off
+
+    def _ask_long_when_off(self, off, parent=None):
+        """0.122（12-11 實機 08:56:41：自動救剛長按關掉主機，又手動長按 10 s → 主機先開機、約 4 s 後被強制關，
+        AM5 記憶體 training 被打斷 → 之後開機都停在 Q-code 29 好幾分鐘）→ 主機關著時按「長按」先問。
+        → True 改按短按開機／False 照樣長按／None 都不按"""
+        from tkinter import messagebox
+        from . import hostpower as HP
+        t, why = off
+        hh = time.strftime("%H:%M:%S", time.localtime(t))
+        return messagebox.askyesnocancel(
+            "測試主機應該是關著的",
+            f"{hh} {why}之後還沒開機，測試主機現在應該是關著的。\n\n"
+            f"關著的時候長按（按住 {HP.PWRSW_LONG_S:g} 秒）＝主機先開機、約 4 秒後又被強制關掉，"
+            "會打斷記憶體 training（下次開機會停在 Q-code 29 好幾分鐘）。\n\n"
+            f"・是（Yes）：改成短按 {HP.PWRSW_SHORT_S:g} 秒開機（建議）\n"
+            "・否（No）：照樣長按（確定主機其實是開著卡住：螢幕有畫面、風扇在轉）\n"
+            "・取消（Cancel）：都不按",
+            icon="warning", default="yes", parent=parent or self)
+
     def _hang_press(self, kind):
         """暫停視窗的 PWR_SW 長按／短按（背景執行，按的時候兩顆按鈕先停用）"""
         from . import hostpower as HP
+        if kind == "long":
+            off = self._host_off_known()
+            if off is not None:
+                hw = getattr(self, "_hang_win", None)
+                top = False
+                try:                                    # 暫停視窗是 topmost → 先放下來，問題視窗才不會被蓋住
+                    if hw is not None and hw.winfo_exists():
+                        top = bool(hw.attributes("-topmost"))
+                        hw.attributes("-topmost", False)
+                        hw.lower()
+                except tk.TclError:
+                    hw = None
+                try:
+                    ans = self._ask_long_when_off(off, parent=hw)
+                finally:
+                    try:
+                        if hw is not None and hw.winfo_exists():
+                            hw.lift()
+                            if top:
+                                hw.attributes("-topmost", True)
+                    except tk.TclError:
+                        pass
+                if ans is None:
+                    self.log("⏻ 主機應該關著 → 手動長按取消（都不按）")
+                    self._hang_note("已取消：主機應該是關著的，要開機請按「短按（開機）」")
+                    return
+                if ans:
+                    self.log("⏻ 主機應該關著 → 手動長按改成短按（開機），不會開機後又被強制關")
+                    kind = "short"
+                else:
+                    self.log("⚠ 主機應該關著，使用者確定照樣長按（主機開著卡住）")
         secs = HP.PWRSW_LONG_S if kind == "long" else HP.PWRSW_SHORT_S
         what = f"長按 {secs:g} s（強制關機）" if kind == "long" else f"短按 {secs:g} s（開機）"
         ch, wr = self.v["rl_sw_ch"].get(), self.v["rl_sw_wr"].get()

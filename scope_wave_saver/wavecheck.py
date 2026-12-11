@@ -523,6 +523,11 @@ PLP_LEVEL_S = 1e-3       # 穩壓準位 = 起點後 1 ms 的中位數
 PLP_OUT_V = 0.15         # VBUS 離開穩壓準位 ±0.15 V = 穩壓結束（往下 = PLP 放完、往上 = VIN 接回）
 PLP_PRE_S = 10e-3        # VIN 開始掉之前 10 ms 的 VIN、IBUS 中位數 = 負載（設計 hold-up 用）
 PLP_FLAT_V = 0.01        # BUSPG 轉態前 0.5 ms VBUS 變化 < 10 mV → VBUS 早就穩了（BUSPG 晚放開，不是門檻點）
+PLP_NEAR_V = 0.05        # 0.122：BUSPG ↑ 前 VBUS 已經在「那一刻的 VBUS」± max(0.05 V, 3 %) 內待了 PLP_LATE_S 以上
+PLP_NEAR_F = 0.03        #        → VBUS 早就到頂，BUSPG 是延遲後才放開（12-11 實機 PJ2：上電 BUSPG 都在 VBUS 到頂後 ~3 ms 才 ↑）
+PLP_LATE_S = 0.5e-3
+PLP_VIN_MORE_V = 0.05    # 0.122：BUSPG ↑ 之後 VIN 還會再往上 > max(0.05 V, 2 %)（慢斜坡／階梯往上）→ 那一刻還在爬，是門檻點
+PLP_VIN_MORE_F = 0.02
 PLP_AT_S = 5e-6          # BUSPG 轉態那一刻的 VBUS／VIN = 前後 5 µs 原始點的中位數（50 µs 平滑在轉折處會偏）
 PLP_AHEAD_S = 20e-3      # VBUS 到 90 % 之後 20 ms 內 VIN 還在往上 → VIN 慢斜坡（不是 soft-start）
 
@@ -591,10 +596,29 @@ def plp_events(t, vin, vbus, pg=None, ibus=None, uvlo_v=PLP_UVLO_V, high_v=PG_HI
         a, z = int(np.searchsorted(t, t[i] - PLP_AT_S)), int(np.searchsorted(t, t[i] + PLP_AT_S, side="right"))
         return float(np.median(y[a:z])) if z - a >= 3 else float(ys[i])
 
+    def vin_more(i):
+        """BUSPG 轉態之後 VIN 還會再往上（慢斜坡、階梯往上）→ True"""
+        rest = v[i:]
+        if rest.size < 5:
+            return False
+        end = float(np.median(rest[-max(3, rest.size // 5):]))
+        return end - float(v[i]) > max(PLP_VIN_MORE_V, PLP_VIN_MORE_F * abs(float(v[i])))
+
+    def late(i):
+        """BUSPG 轉態前 VBUS 已經在那一刻的值附近待了 PLP_LATE_S 以上 → True（VBUS 早就到頂，BUSPG 是延遲後才放開）"""
+        near = max(PLP_NEAR_V, PLP_NEAR_F * abs(float(b[i])))
+        out_ = np.flatnonzero(np.abs(b[:i] - float(b[i])) > near)
+        t_in = t[int(out_[-1]) + 1] if out_.size else t[0]
+        return bool(t[i] - t_in >= PLP_LATE_S)
+
     def at(i):
+        # 0.122（12-11 實機 PJ2 Test ID 10 Case 6 100 %：BUSPG ↑ 時 VBUS 3.311 V 被標「release ⚠ 偏高」——
+        #   BUSPG 在 VBUS 到頂後 ~3 ms 才 ↑，那一刻 VBUS 只是 ≈ VIN，不是門檻；原本「0.5 ms 內變化 < 10 mV」被 VBUS 小爬升騙過，
+        #   慢斜坡／階梯反而會被誤判成穩了）→ VBUS 早就在附近（late）而且之後 VIN 不再往上，才當「不是門檻點」
         k = int(np.searchsorted(t, t[i] - 0.5e-3))
+        flat = bool(i - k >= 3 and abs(float(b[i]) - float(b[k])) < PLP_FLAT_V)
         return {"ms": _r(t[i] * 1e3), "vbus": _r(raw(rb, b, i)), "vin": _r(raw(rv, v, i)),
-                "settled": bool(i - k >= 3 and abs(float(b[i]) - float(b[k])) < PLP_FLAT_V)}
+                "settled": bool((flat or late(i)) and not vin_more(i))}
     was_high = bool(hi[:head].mean() > 0.5)
     i_r0 = None if was_high else _first_run(hi, 0, need)
     if i_r0 is not None:
