@@ -68,5 +68,56 @@ class RunNameTest(unittest.TestCase):
         self.assertEqual(os.path.basename(C.unique_dir(base, n)), n + "_3")
 
 
+class HtmlFollowsFolderTest(unittest.TestCase):
+    """0.124（12-11 使用者：「為何資料夾／html 檔名沒照 rule」）：同天再跑 → 資料夾 …_20261211_2，
+    HTML 也要 …_20261211_2.html（以前少了 _2，兩輪報告同名）"""
+
+    def setUp(self):
+        from scope_wave_saver import tooldir as TD
+        TD.setup()                            # 單獨跑這個檔也 import 得到 u2core（報告用 All in Test 的 write_summary）
+
+    def _mk(self, name, stale=False):
+        import csv
+        import json
+        base = tempfile.mkdtemp()
+        d = os.path.join(base, name)
+        os.makedirs(d)
+        with open(os.path.join(d, "run_info.json"), "w", encoding="utf-8") as f:
+            json.dump({"start": "2026-12-11 11:31:31", "arb": {"name": "Test ID 10 · Voltage margin"},
+                       "dut_manual": {"model": "PJ2", "cap": "960GB", "pcba_rev": "A1"}}, f, ensure_ascii=False)
+        with open(os.path.join(d, "summary.csv"), "w", encoding="utf-8-sig", newline="") as f:
+            csv.writer(f).writerow(["序號", "觸發方式", "NVMe 判定"])
+        if stale:
+            with open(os.path.join(d, "TestID10_Voltage margin_PJ2_960GB_A1_20261211.html"), "w", encoding="utf-8") as f:
+                f.write("old")
+        return d
+
+    def test_second_run_html_has_suffix(self):
+        from scope_wave_saver import report as RP
+        d = self._mk("TestID10_Voltage margin_PJ2_960GB_A1_20261211_2")
+        out = RP.build(d)
+        self.assertEqual(os.path.basename(out), "TestID10_Voltage margin_PJ2_960GB_A1_20261211_2.html")
+        self.assertEqual(RP.find_report(d), out)
+
+    def test_first_run_unchanged(self):
+        from scope_wave_saver import report as RP
+        d = self._mk("TestID10_Voltage margin_PJ2_960GB_A1_20261211")
+        self.assertEqual(os.path.basename(RP.build(d)), "TestID10_Voltage margin_PJ2_960GB_A1_20261211.html")
+
+    def test_stale_old_name_replaced(self):
+        """0.124 前在 _2 資料夾產生的舊名報告 → 重產時改成新檔名，不會留兩份"""
+        from scope_wave_saver import report as RP
+        d = self._mk("TestID10_Voltage margin_PJ2_960GB_A1_20261211_3", stale=True)
+        out = RP.build(d)
+        htmls = sorted(f for f in os.listdir(d) if f.endswith(".html"))
+        self.assertEqual(htmls, ["TestID10_Voltage margin_PJ2_960GB_A1_20261211_3.html"])
+        self.assertNotEqual(open(out, encoding="utf-8").read(), "old")
+
+    def test_folder_not_rule_keeps_report_name(self):
+        from scope_wave_saver import report as RP
+        d = self._mk("自己改的名字")
+        self.assertEqual(os.path.basename(RP.build(d)), "TestID10_Voltage margin_PJ2_960GB_A1_20261211.html")
+
+
 if __name__ == "__main__":
     unittest.main()

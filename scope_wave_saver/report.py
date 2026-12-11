@@ -12,6 +12,7 @@
 """
 from __future__ import annotations
 
+import base64
 import csv
 import datetime as _dt
 import glob
@@ -1558,7 +1559,7 @@ def _key_of(tid, label, jss):
         return "｜".join(x for x in ((f"VIN ON {on}" if on else ""), (f"OFF→RSTn↓ {off}" if off else "")) if x)
     if tid == 10:
         r = _rng([_pm(js, "VIN", "MEAN") for js in jss], "{:.3f}", "V")
-        # 12-10「uvlo pg 拉 low」：BUSPG RSTn ↑ 後多久拉低（輔時基改看到觸發後 350 ms）
+        # 12-10「uvlo pg 拉 low」：BUSPG RSTn ↑ 後多久拉低（0.124 起輔觸發點置中，畫面到觸發後 250 ms）
         pg = [js.get("buspg") or {} for js in jss]
         fall = _rng([x.get("fall_ms") for x in pg], "{:.0f}", "ms")
         # 12-10「PLP UVLO 讓 BUSPG H to L 這段時間要記錄長度」→ H 維持多久（拉高 → 拉低）
@@ -1801,6 +1802,70 @@ def report_name(info, today=None):
     return NM.build((info.get("arb") or {}).get("name"), info.get("dut_manual"), info.get("temp_c"), date) + ".html"
 
 
+def report_path(run_dir, info):
+    """0.124（12-11 使用者：「為何資料夾／html 檔名沒照 rule」：同一天再跑 → 資料夾 …_20261211_2，HTML 卻是 …_20261211.html，
+    兩輪報告同名、拿出來放一起會互蓋）→ 資料夾名照規則（含同天再跑的 _2、_3）→ HTML = 資料夾名 ＋ .html；
+    資料夾名不是這條規則（舊資料夾、改過名）→ 照舊 report_name(info)"""
+    base = report_name(info)[:-5]
+    folder = os.path.basename(os.path.normpath(run_dir))
+    if folder == base or re.fullmatch(re.escape(base) + r"_\d+", folder):
+        return os.path.join(run_dir, folder + ".html")
+    return os.path.join(run_dir, report_name(info))
+
+
+SUM_WIRING_ID = "sum-wiring"
+
+
+def summary_wiring(path, page):
+    """0.124（12-11 使用者：「接線圖也要附到 html 內」→ 問放哪裡 → 選「摘要頁表頭下方」：一打開就看得到）
+    接線圖原本只在「完整證據附錄」（收合）的「測試環境照片」第一張，要點開附錄才看得到。
+    All in Test 共用的 write_summary 沒有「摘要頁放圖」的參數，All in Test 要等本工具實機驗證完才改
+    → 報告寫好後，在摘要段（#report-summary）表頭（標題＋判定、DUT／時間那一行；有資料來源提醒就排在它後面）下面
+    插同一張接線圖：沿用既有的 figure.tblimg 樣式（不加 CSS、可點圖放大），圖說跟附錄同一句（envphoto.wiring_caption）；
+    附錄的「測試環境照片」照舊，其他段落、表格、收合、列印都不動。這一輪沒有接線圖、已經插過 → 不插。→ True／False"""
+    try:
+        from u2core import envphoto as EP
+        w = EP.wiring_for(page) if page else None
+    except Exception:  # noqa: BLE001
+        return False
+    if not w or not w.get("svg"):
+        return False
+    try:
+        with open(path, encoding="utf-8") as f:
+            doc = f.read()
+    except OSError:
+        return False
+    if f"id='{SUM_WIRING_ID}'" in doc:
+        return False
+    m = re.search(r"<article id=[\"']report-summary[\"']>", doc)
+    if not m:
+        return False
+    stop = doc.find("</article>", m.end())
+    stop = len(doc) if stop < 0 else stop
+    at = m.end()
+    for pat in (r"\s*<div class=[\"']sum-top[\"']>.*?</div>", r"\s*<p class=[\"']sum-meta[\"']>.*?</p>",
+                r"\s*<p class=[\"']summary-warning[\"']>.*?</p>"):    # 表頭三段（後兩段可能沒有）依序往後跳
+        hit = re.compile(pat, re.S).match(doc, at, stop)
+        if hit:
+            at = hit.end()
+    cap = EP.wiring_caption(w)
+    src = "data:image/svg+xml;base64," + base64.b64encode(w["svg"].encode("utf-8")).decode("ascii")
+    fig = (f"\n<h2>接線圖</h2><figure class='tblimg' id='{SUM_WIRING_ID}'><img src='{src}' alt='{html.escape(cap, quote=True)}'>"
+           f"<figcaption>{html.escape(cap)}</figcaption></figure>")
+    tmp = path + ".tmp"
+    try:
+        with open(tmp, "w", encoding="utf-8") as f:
+            f.write(doc[:at] + fig + doc[at:])
+        os.replace(tmp, path)
+    except OSError:
+        try:
+            os.remove(tmp)
+        except OSError:
+            pass
+        return False
+    return True
+
+
 def build(run_dir, out=None, log=None):
     """run 資料夾 → HTML 報告（檔名 report_name(info)；回傳路徑）。版面用 All in Test 共用的 u2core.htmlreport.write_summary（原樣呼叫，不改格式）。
     每一次擷取（ARB case）一段：實圖、ARB 波形、各通道波形（12-02 使用者後來要求放進來）。"""
@@ -1811,7 +1876,14 @@ def build(run_dir, out=None, log=None):
             info = json.load(f)
     except (OSError, ValueError):
         pass
-    out = out or os.path.join(run_dir, report_name(info))      # 12-10：檔名同資料夾規則 TestIDn_SV item_案子_容量_版本_日期.html
+    if out is None:
+        out = report_path(run_dir, info)                  # 12-10：檔名同資料夾規則；0.124：連同天再跑的 _2 也一樣
+        stale = os.path.join(run_dir, report_name(info))  # 0.124 前在 …_2 資料夾產生的舊名報告 → 改名成新檔名（重產時蓋掉，不會留兩份）
+        if os.path.normcase(stale) != os.path.normcase(out) and os.path.isfile(stale) and not os.path.exists(out):
+            try:
+                os.replace(stale, out)
+            except OSError:
+                pass
     _n, s_head, s_rows = _table_csv(os.path.join(run_dir, "summary.csv"))
     _n, t_head, t_rows = _table_csv(os.path.join(run_dir, "TestID_結果.csv"))
     r_note, r_head, r_rows = _table_csv(os.path.join(run_dir, "rail_時序整理.csv"))
@@ -1968,6 +2040,11 @@ def build(run_dir, out=None, log=None):
         HR.write_summary(out, title, summary_cases=sc, **kw)
     except TypeError:                                 # 舊版 All in Test 沒有 summary_cases → 照舊關鍵量測
         HR.write_summary(out, title, **kw)
+    try:                                              # 0.124（12-11 使用者選「摘要頁表頭下方」）：接線圖也放摘要頁，一打開就看得到
+        summary_wiring(out, kw["page"])
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log(f"⚠ 摘要頁接線圖失敗：{type(e).__name__}: {e}")
     if log:
         log(f"📄 HTML 報告 → {out}")
     return out

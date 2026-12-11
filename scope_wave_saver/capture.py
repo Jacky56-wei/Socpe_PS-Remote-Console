@@ -184,10 +184,12 @@ PLP_HOLD_GUESS_S = 0.5   # Ramp down：VIN 掉到 0 之後 DUT PLP 撐住 RSTn �
 VBUS_DIS_GUESS_S = 2.0   # Ramp down：RSTn ↓ 之後 VBUS 放電到 0 V 的時間（第一次猜；之後由波形量到的值更新）
 VBUS_DIS_MAX_S = 20.0    # 上限（輔時基不會開到超過約 30 s 的畫面）
 VBUS_ZERO_V = 0.2        # VBUS ≤ 這個電壓算「放電到 0 V」（12-08 使用者：主機板漏電改善後 VBUS 殘留約 100 mV → 門檻 0.1 → 0.2 V）
-SLAVE_TB_STD = {"SV10": (0.05, -0.1),  # 12-08：Test ID 10 輔 6104B 標準時基（s/div, Delay s）原 Delay 0.2 s（觸發點第 9 格，前 450 ms、後 50 ms）
+SLAVE_TB_STD = {"SV10": (0.05, 0.0),   # 12-08：Test ID 10 輔 6104B 標準時基（s/div, Delay s）原 Delay 0.2 s（觸發點第 9 格，前 450 ms、後 50 ms）
                 # 12-10 使用者：「Margin case2 bus pg 會拉 low 這個波形沒抓到，要往左再移 300 ms 才能看到 uvlo pg 拉 low 波形」
                 # （PJ2 90 % 已知 PLP FBD 問題：RSTn ↑ 後約 +250 ms BUSPG 拉低）→ Delay 0.2 → −0.1 s：觸發點第 3 格，
                 # 前 150 ms（VIN 上電到 RSTn ↑ 只要幾十 ms）、後 350 ms（看得到 BUSPG 拉低）
+                # 0.124（12-11 使用者：「Test ID 10 · 25 °C 這個 6104 波形都偏右了」→ 問了選「觸發點置中」；
+                # 實機兩輪觸發後 350 ms 幾乎都是平的）→ Delay −0.1 → 0 s：觸發點第 5 格（正中間），前、後各 250 ms
                 # 12-10 使用者：「test id 11 6104 要再往左移 300 ms」（實機 Case 4：觸發 RSTn ↑ 在第 9 格，前面 450 ms 都是 0 V、
                 # VIN ON 脈衝只剩右邊 50 ms 看不到關掉）→ Delay 0.2 → −0.1 s：觸發點第 3 格，前 150 ms、後 350 ms，整段 ON（最長 250 ms）＋關掉都在畫面
                 # 0.116（12-10 使用者：brownout 要記 VBUS 最低／反彈／回升斜率、BUSPG）：輔改用 VIN ↓ 自己觸發（_slave_self_trig）
@@ -1859,7 +1861,7 @@ class Capture:
 
     def _std_slave_timebase(self):
         """12-08 使用者：「我有調到 6104 水平，跑 margin 要調回來正確」→ Test ID 10 開始前輔 6104B 時基一律設成標準值
-        （SLAVE_TB_STD；12-10 起 0.05 s/div、Delay −0.1 s = 觸發點第 3 格，前 150 ms 看上電、後 350 ms 看 BUSPG 會不會拉低）；
+        （SLAVE_TB_STD；0.124 起 0.05 s/div、Delay 0 s = 觸發點第 5 格（正中間），前、後各 250 ms；12-10–0.123 是 Delay −0.1 s、第 3 格）；
         不一樣才送、log 註明原本的。Test ID 11 也設（0.05 s/div、Delay 0.15 s = 觸發點第 8 格，再由 _case_timebase 每個 case 開）。
         12-10「全面檢查波形完整抓取」：原本的記下來（_slave_tb_user＋pending 檔），整輪跑完 _restore_timebase 改回"""
         try:
