@@ -195,12 +195,31 @@ def _AM():
     return AM
 
 
-def download(dev, cfg, label=""):
+def download(dev, cfg, label="", log=None):
     """驗證 → 下載（u2core.arbmodule.download：SYST:ERR? / *OPC? 檢查）→ 把通道切到 ARB 模式。
     2026-12-04 實機：「+309, Cannot initiate, voltage and current in FIXed mode; No transient has been configured」
     → arbmodule.download 只下 ARB 參數，沒下 [SOUR:]VOLT:MODE ARB（N6705C 手冊：要先把 transient 模式設成 ARB
-    才 INIT:TRAN）；通道停在 FIXed（例：電源手動 set_dc 設過 VOLT:MODE FIX、前面板 DC）→ INIT 失敗、26 個 case 一個都沒跑"""
-    cmds = list(_AM().download(dev, cfg, trig="BUS", check=True))
+    才 INIT:TRAN）；通道停在 FIXed（例：電源手動 set_dc 設過 VOLT:MODE FIX、前面板 DC）→ INIT 失敗、26 個 case 一個都沒跑。
+    0.125（12-11 實機：Test ID 10 第 22/70 次「N6705 ARB 下載回報錯誤：-222 Data out of range；-420 Query UNTERMINATED」
+    整輪停掉。前一分鐘 N6705 USB 連斷兩次（14:22:29、14:22:33），重連後對時做到一半失敗 → 錯誤留在 N6705 佇列，
+    下一次下載的 SYST:ERR? 才讀到，算成下載的錯）→ 下載前先把舊錯誤讀掉（log 照列，不藏）；
+    下載本身回報錯誤 → 清佇列、重下載一次（ABOR:TRAN 起整組重送，可重複下）；再錯 → 照舊停止（真的設定／儀器問題）"""
+    from u2core.robust import EnvError, InstrumentLost, syst_err
+    stale = syst_err(dev)
+    if stale and log:
+        log(f"⚠ N6705 下載 ARB 前，錯誤佇列有舊錯誤（不是這次下載造成，多半是 USB 斷線重連時留下的）："
+            f"{'；'.join(stale)} → 已清掉")
+    try:
+        cmds = list(_AM().download(dev, cfg, trig="BUS", check=True))
+    except InstrumentLost:
+        raise
+    except EnvError as e:
+        if log:
+            log(f"⚠ {e} → 清錯誤佇列、重下載一次")
+        syst_err(dev)
+        cmds = list(_AM().download(dev, cfg, trig="BUS", check=True))
+        if log:
+            log(f"✓ N6705 CH{int(cfg.channel)} ARB 重下載成功")
     at = "CURR" if str(getattr(cfg, "arb_type", "VOLT")).upper().startswith("CURR") else "VOLT"
     if getattr(cfg, "shape", "") != "NONE":
         c = f"{at}:MODE ARB,(@{int(cfg.channel)})"

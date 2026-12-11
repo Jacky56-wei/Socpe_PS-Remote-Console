@@ -420,6 +420,7 @@ class Capture:
         self._pw_booted = False                              # 主機已在 PWRDIS L（0 V）開好機、認過碟
         self._pw_vin_up = False                              # 0.116 Test ID 13：DUT VIN（N6705 供電通道）現在是 ON
         self._hostoff = None                                 # 12-07 主機關著上電：{"seq", "done", "th", "box"}
+        self._host_prev = None                               # 0.125：已放開、可能還在等主機連回的開機流程
         self._hold_output = False              # 掉盤停止：N6705 只停 ARB、不關輸出
         self.gate_fails = []                   # 認碟關卡逾時、選「繼續下一個 case」的序號
         self._arb_end = {}                     # 各 ARB 通道上一個 case 結束時的電壓（None = 不知道，例如手動開著）
@@ -985,7 +986,7 @@ class Capture:
         self._arb_cfgs = []                                  # 這次的 ARB（報告的「ARB 波形」單張圖）
         for x in a["chans"]:
             idx, cfg = self._arb_build(seq, x)
-            cmds = self.psu.call(lambda d, cfg=cfg, lb=x.get("label", ""): N.download(d, cfg, lb))
+            cmds = self.psu.call(lambda d, cfg=cfg, lb=x.get("label", ""): N.download(d, cfg, lb, log=self.log))
             self._arb_cfgs.append((x, cfg))
             d_s = float(AM.duration(cfg) or 0.0)
             dur = max(dur, d_s)
@@ -1936,6 +1937,7 @@ class Capture:
         fn = (self.cfg.get("nvme") or {}).get("reboot")
         if not callable(fn) or self.stop_evt.is_set():
             return False
+        self._wait_prev_boot(seq)                                 # 0.125：上一個開機流程還在等主機連回 → 先等完
         ev_off, ev_done, box = threading.Event(), threading.Event(), {}
         boot = self._dut_on_boot()
         ev_armed, ev_on = threading.Event(), threading.Event()
@@ -2246,7 +2248,31 @@ class Capture:
             ho["done"].set()
             if ho.get("armed") is not None:
                 ho["armed"].set()
+            self._host_prev = ho                  # 0.125：下一次關主機前，先等這個開機流程做完（_wait_prev_boot）
         return ho
+
+    PREV_BOOT_MAX_S = 420.0    # 等上一個開機流程最多這麼久（開機流程自己等主機連回最多 180–300 s）
+
+    def _wait_prev_boot(self, seq):
+        """0.125（12-11 實機 14:36：第 1 次 arm 時 6104B USB 斷線 → 照設計先讓主機開機（_host_on_release）→ 8 s 後 6104B 重連、
+        重做第 1 次 → 新的「主機關著」流程看主機沒連著（其實正在開機自檢，上一個開機流程還在等它連回）→ PWR_SW 長按 10 s
+        強制關機，主機在開機自檢中途被斷電）→ 開始新的關主機流程前，上一個開機流程還沒做完 → 先等它做完（主機連回／逾時），
+        之後照常 OS 關機。擷取中斷線、未觸發換下一個這兩條路會留下還在跑的開機流程；正常流程認碟時已經等完，不會多等"""
+        ho = getattr(self, "_host_prev", None)
+        if not ho or not ho["th"].is_alive():
+            self._host_prev = None
+            return
+        self.log(f"⏳ 第 {seq} 次：上一次開機流程還在等主機開機連回 → 等它做完再關主機（不在開機自檢中途強制關機）")
+        t0 = time.monotonic()
+        while ho["th"].is_alive() and time.monotonic() - t0 < self.PREV_BOOT_MAX_S:
+            if self.stop_evt.is_set():
+                raise Stopped()
+            ho["th"].join(0.5)
+        self._host_prev = None
+        if self.stop_evt.is_set():
+            raise Stopped()
+        r = ho["box"].get("r") or (False, "還沒做完（逾時）")
+        self.log(f"⏳ 第 {seq} 次：上一次開機流程做完（{r[1]}；等 {time.monotonic() - t0:.0f} s）→ 開始關主機")
 
     def _wait_boot_edge(self, seq, prog=None):
         """「主機開機瞬間 DUT 上電」：示波器 arm 好 → 讓 PS_ON 拉低 → 等拉低那一刻（最多 120 s）才跑 ARB。
