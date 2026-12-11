@@ -24,8 +24,12 @@ PSON_MIN_OFF_S = 3.0
 PWRSW_MIN_OFF_S = 3.0
 _PWRSW_LAST_OFF = {"t": None}   # pwrsw_press 長按放開的時間（暫停視窗手動按：長按完馬上按短按也要等滿）
 DROP_S = 5.0          # 不等 pclink 偵測斷線（實機要 1 分多鐘）：放開 OFF_S 就拉低開機；開機後再等「斷線 → 連上」
-BOOT_S = 240.0        # 開機到 agent 重新連上最多多久
-RETRY_AFTER_S = 120.0 # 12-08 實機：主機偶爾開機後一直沒回來（平常 50 s；沒接螢幕看不到卡在哪）→ 120 s 還沒回來就 PS_ON 再重開一次
+BOOT_S = 300.0        # 開機到 agent 重新連上最多多久（0.121：240 → 300 s）
+RETRY_AFTER_S = 240.0 # 12-08 實機：主機偶爾開機後一直沒回來（平常 50 s；沒接螢幕看不到卡在哪）→ 還沒回來就再重開一次
+# 0.121（12-11 實機 log：測試主機 ASUS ROG STRIX X870E-E＋Ryzen 7 9700X（AM5、DDR5）。08:26 開機 120 s 沒連回就長按強制關機
+#   再開 → BIOS Q-code 停在 29／30（記憶體 training），使用者 AC 重開、等了幾分鐘才連上（「可以連上比較久」）。
+#   開機被強制中斷後，下一次開機 BIOS 會整套重做記憶體 training，要好幾分鐘；120 s 就再強制關機 = 又打斷 training、越救越久）
+#   → 開機 240 s（4 分）還沒連回才強制重開；強制關機後的那次開機最多等 300 s（5 分，同使用者「最多等 5 分」）
 RETRIES = 1           # 再重開幾次
 # 12-08 實機（Test ID 10 ×3，107.5 % 起）：PS_ON 再重開一次主機還是沒回來，後面每個 case 都一樣 →
 # 使用者：「重試時 DUT 先斷電」→ PS_ON 再重開那次先把 DUT VIN 關掉（retry_off），確認主機本身能開機
@@ -57,7 +61,7 @@ POLL_S = 1.0
 PWRSW_LONG_S = 10.0
 PWRSW_GAP_S = 5.0
 PWRSW_SHORT_S = 0.5
-PWRSW_BOOT_S = 180.0
+PWRSW_BOOT_S = 300.0        # 0.121：自動救是長按強制關機後再開 → BIOS 會重做記憶體 training（AM5 要好幾分鐘），180 → 300 s
 # 12-09 使用者：「保險做法做選單：OS 關機 → PWR_SW 短按開機」→ 每個 case 走跟人手一樣的開關機路徑（主機板自己控 PS_ON），
 # 避免 PS_ON 硬切讓 PCH 電源狀態對不上卡 Q-code 00
 PWRSW_SHUTDOWN_S = 60.0     # 送 OS 關機後最多等多久看到連線斷（心跳偵測慢）；等不到 → 長按強制關機

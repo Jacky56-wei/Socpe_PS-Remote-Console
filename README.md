@@ -9,6 +9,18 @@
 
 ## 更新紀錄
 
+## 0.121 測試主機開機慢（AM5 記憶體 training）時，不要太早強制重開（2026-12-11）
+
+使用者：「bios=29」「現在bios=29/30」「可以連上比較久」。
+
+- 實機 log：測試主機是 ASUS ROG STRIX X870E-E＋Ryzen 7 9700X（AM5、DDR5）。08:26「⏻ 重開主機」開機 120 s 沒連回 → 長按強制關機再開 → BIOS 停在 Q-code 29／30（記憶體 training）。
+  - 開機被強制中斷後，下一次開機 BIOS 會整套重做記憶體 training，要好幾分鐘。120 s 就再強制關機 = 又打斷 training，越救越久。
+- `hostpower`：
+  - `RETRY_AFTER_S` 120 → 240 s：開機 4 分還沒連回才強制重開。
+  - `BOOT_S` 240 → 300 s、`PWRSW_BOOT_S` 180 → 300 s：強制關機後那次開機最多等 5 分（同使用者 12-09「最多等 5 分」）。
+- 「主機關著上電」case 的「180 s 沒認到碟 = FAIL」（使用者 12-08）沒改。
+- 測試：`test_hang_popup_pwrsw`、`test_rescue_takeover`、`test_relay_state_guard`、`test_reboot_*` 照常通過（用參數帶時間，不受預設值影響）。
+
 ## 0.120 單 port 繼電器：PWR_SW 通道超過板子路數直接講清楚／自動改 CH1；💡 主機關著只短按（2026-12-11）
 
 使用者：「等會安排單 port pwrsw relay 接法測試」「PWR SW 沒反應」「起來後，又馬上 power off」。

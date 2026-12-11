@@ -77,6 +77,12 @@ def HP_LONG_S():
     return _HP.PWRSW_LONG_S
 
 
+def HP_BOOT_S():
+    """PWR_SW 自動救後等主機連回的秒數（hostpower.PWRSW_BOOT_S；0.121 改 300 s）"""
+    from . import hostpower as _HP
+    return _HP.PWRSW_BOOT_S
+
+
 # 0.115（12-10 使用者：「明天直接改回 pwrsw 控制好了，pson 就不控制」「直接先改 code」）：每個 case 一律「OS 關機 → PWR_SW 開機」，
 # PS_ON 繼電器完全不動（拿掉 ④ PS_ON 通道／接法、💡 PS_ON、「重開主機」選單；舊設定檔的 rl_ps_*／nvme_reboot_how 不讀）
 REBOOT_TXT = "OS 關機 → PWR_SW 開機"
@@ -2341,8 +2347,9 @@ class WaveSaverUI(tk.Tk):
                       "（主機開著 → 5 秒多後關機；關著 → 開機）。擷取中不能點（主機沒連回時會叫出「測試主機沒連回」視窗）")
         csw = ttk.Checkbutton(rw, text="卡住 → 自動救", variable=self._bv("rl_sw_auto", True))
         csw.pack(side="left", padx=(10, 0))
-        self.Tip(csw, f"開主機 180 s 沒連回（主機卡在 BIOS）→ DUT 先斷電、PWR_SW 長按 {HP_LONG_S():g} s 強制關機、"
-                      "等 5 s、短按開機、等連回（最多 180 s），最多 2 次；救回自動繼續，救不回才跳提示等人。PWR_SW CH = 無 → 不自動救")
+        self.Tip(csw, f"開主機沒連回（主機卡在 BIOS）→ DUT 先斷電、PWR_SW 長按 {HP_LONG_S():g} s 強制關機、"
+                      f"等 5 s、短按開機、等連回（最多 {HP_BOOT_S():g} s：強制關機後 BIOS 會重做記憶體 training），最多 2 次；"
+                      "救回自動繼續，救不回才跳提示等人。PWR_SW CH = 無 → 不自動救")
         rw2 = ttk.Frame(nl)
         rw2.pack(fill="x", pady=(2, 0))
         self.reboot_how_row = rw2
