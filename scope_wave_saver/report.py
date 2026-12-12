@@ -681,11 +681,12 @@ def seq_order_tables(r_head, r_rows):
 # 12-10 使用者：「這個可以跟 MP5519 design spec 弄一個表格實測／spec 對比」「Reset 觸發也要有實際量測表格跟 spec 對比」
 # → 用既有表格（write_summary tables，不改 CSS／版面）。spec 一律 designref.plp_spec（Autotest_tool 單一來源）；
 #   對比欄只標在不在 spec 內，不改 PASS／FAIL（同 Test ID 5／10 的設計值：只當參考）。
-SPEC_HEAD = ["項目", "Spec（min／typ／max）", "實測", "對比（參考，不判）", "量法／出處"]
-RESET_HEAD = ["項目", "Case", "Spec V（min／typ／max）", "實測 VIN（每輪）", "門檻範圍（含步階）", "對比（參考，不判）", "量法／出處"]
+#   0.126（12-13 使用者「實際量測需與 designspec 對齊」）：超出 spec（⚠）→ 那一次認到碟的 PASS 改 WARN（spec_warns），仍不判 FAIL。
+SPEC_HEAD = ["項目", "Spec（min／typ／max）", "實測", "對比（超出 → WARN）", "量法／出處"]
+RESET_HEAD = ["項目", "Case", "Spec V（min／typ／max）", "實測 VIN（每輪）", "門檻範圍（含步階）", "對比（超出 → WARN）", "量法／出處"]
 RESET_HEAD_VBUS = RESET_HEAD[:3] + ["實測（每輪；BUSPG 看 VIN、RSTn 看 VBUS）"] + RESET_HEAD[4:]   # 0.117 U.2 R3150、0.119 M.2 RT5147 都看 VBUS
 RESET_HEAD_EQ1 = RESET_HEAD_VBUS                                                                  # 0.117 的名字（相容）
-BO_HEAD = ["Case", "Dip", "Spec 預期", "實測（每輪）", "對比（參考，不判）"]
+BO_HEAD = ["Case", "Dip", "Spec 預期", "實測（每輪）", "對比（超出 → WARN）"]
 
 
 def _cap_ch(js):
@@ -811,7 +812,7 @@ def mp5519_tables(caps, sp=None):
         ok = sum(str(r[3]).startswith("✓") for r in rows)
         bad = sum("⚠" in str(r[3]) for r in rows)
         typ = sum(str(r[3]).startswith("Δ") for r in rows)
-        tables.append((f"{nm['ic']} 實測／spec 對比（{nm['dut']}；spec = 設計值，只當參考）", SPEC_HEAD, rows, {"wrap": {1, 2, 3, 4}}))
+        tables.append((f"{nm['ic']} 實測／spec 對比（{nm['dut']}；spec = designspec 設計值，超出 → WARN）", SPEC_HEAD, rows, {"wrap": {1, 2, 3, 4}}))
         kp.append(("", f"{nm['ic']} spec 對比", "、".join(x for x in ((f"{ok} 項在 spec 內" if ok else ""),
                                                                       (f"{bad} 項有超出" if bad else ""),
                                                                       (f"{typ} 項 DS 只給 typ（列偏差）" if typ else "")) if x)
@@ -824,9 +825,13 @@ def mp5519_tables(caps, sp=None):
     return tables, kp
 
 
-def _bo_case_def(case, vin, cyc=1):
-    """Test ID 12 case → (dip V, 停留 s, cycle 次數)；case 1–4 = vinsv.ID12_PATTERNS（50 %），5–10 = arbtpl.id12_extra(vin)"""
+def _bo_case_def(case, vin, cyc=1, label=""):
+    """Test ID 12 case → (dip V, 停留 s, cycle 次數)；case 1–4 = vinsv.ID12_PATTERNS（50 %），5–10 = arbtpl.id12_extra(vin)。
+    0.126：case 5–10 的 dip／停留從 designspec 算 → 舊資料重出報告時，先照當時 case 名稱（「Dip 2.5V 100ms（…V）」）"""
     from . import arbtpl as T
+    m = re.search(r"([\d.]+)V ([\d.]+)ms(?:（([\d.]+) V）)?", str(label or "")) if int(case) >= 5 else None
+    if m:
+        return float(m.group(3) or m.group(1)), float(m.group(2)) / 1e3, 1
     try:
         pats = {no: (hold, c) for no, _nm, hold, c in T._SV().ID12_PATTERNS}
     except Exception:  # noqa: BLE001
@@ -862,7 +867,7 @@ def brownout_case_table(caps, sp):
             cyc = int(float(str(_cap_ch(its[0]).get("cyc") or 1)))
         except ValueError:
             cyc = 1
-        d = _bo_case_def(int(case), vin, cyc) if case not in (None, "") else None
+        d = _bo_case_def(int(case), vin, cyc, lab) if case not in (None, "") else None
         if d is None:
             continue
         lv, hold, ncy = d
@@ -1103,13 +1108,13 @@ def reset_trip_table(caps, sp=None):
     if not rows:
         return None
     kp = ("", "Reset 觸發 spec 對比", f"{ok} 項在 spec 內" + (f"、{bad} 項有超出（見 Reset 觸發 實測／spec 對比表）" if bad else ""))
-    return (f"Reset 觸發 實測／spec 對比（{nm['rst_title']}；spec = 設計值，只當參考）", RESET_HEAD_VBUS if any_vbus else RESET_HEAD,
+    return (f"Reset 觸發 實測／spec 對比（{nm['rst_title']}；spec = designspec 設計值，超出 → WARN）", RESET_HEAD_VBUS if any_vbus else RESET_HEAD,
             rows, {"wrap": {2, 3, 4, 5, 6}}), kp
 
 
-RAIL_V_HEAD = ["rail", "來源", "Spec V（min／typ／max）", "實測 V（平均（最小～最大））", "對比（參考，不判）"]
-RAIL_T_HEAD = ["rail", "開始 設計 ms", "開始 實測 ms（平均（最小～最大））", "開始 對比（參考，不判）",
-               "soft-start 設計 ms", "soft-start 實測 ms", "soft-start 對比（參考，不判）"]
+RAIL_V_HEAD = ["rail", "來源", "Spec V（min／typ／max）", "實測 V（平均（最小～最大））", "對比（超出 → WARN）"]
+RAIL_T_HEAD = ["rail", "開始 設計 ms", "開始 實測 ms（平均（最小～最大））", "開始 對比（超出 → WARN）",
+               "soft-start 設計 ms", "soft-start 實測 ms", "soft-start 對比（超出 → WARN）"]
 
 
 def _avg_txt(vs, nd=3, unit=""):
@@ -1245,11 +1250,11 @@ def rail_spec_tables(caps):
     tables, parts = [], []
     if dut == "PJ2":
         ref = DR.load()
-        volt, source, vt = ref["volt"], DR.SOURCE, "PJ2 rail 穩態電壓 實測／spec（RT5147／TPS62826 設計值，只當參考）"
+        volt, source, vt = ref["volt"], DR.SOURCE, "PJ2 rail 穩態電壓 實測／spec（RT5147／TPS62826 設計值，超出 → WARN）"
     else:
         dc = DR.dc_ref(dut="EQ1") or {}
         seq = DR.eq1_seq()
-        volt, source, vt = dc.get("volt") or {}, seq["source"], "EQ1 rail 穩態電壓 實測／spec（EQ1 Power IC 設計值，只當參考）"
+        volt, source, vt = dc.get("volt") or {}, seq["source"], "EQ1 rail 穩態電壓 實測／spec（EQ1 Power IC 設計值，超出 → WARN）"
     if tid != "10":
         rows, ok, n_v = _rail_volt_rows(P, volt, source)
         if rows:
@@ -1259,7 +1264,7 @@ def rail_spec_tables(caps):
     if dut == "EQ1":
         rows, ok_t, n_t, ok_s, n_s = _eq1_timing_rows(up, seq)
         if rows:
-            tables.append(("EQ1 rail 上電順序 實測／spec（以 CORE 開始為 0 ms；PG 串接順序、soft-start 0–100 % 換算；只當參考）",
+            tables.append(("EQ1 rail 上電順序 實測／spec（以 CORE 開始為 0 ms；PG 串接順序、soft-start 0–100 % 換算；超出 → WARN）",
                            RAIL_T_HEAD, rows, {"wrap": {1, 2, 3, 5, 6}}))
             if n_t:
                 parts.append(f"上電順序 {ok_t}/{n_t} 個 rail 對")
@@ -1309,7 +1314,7 @@ def rail_spec_tables(caps):
             ss_d, ss_c = ("—" if not d_ss else f"{d_ss[0]:g}"), "—"
         rows.append([n, st_d, _avg_txt(st, 2) if st else "—", st_c, ss_d, _avg_txt(sv, 3) if sv else "—", ss_c])
     if rows:
-        tables.append(("PJ2 rail 上電時序 實測／spec（以 CORE 開始為 0 ms；RT5147 POR、soft-start 0–100 % 換算；只當參考）",
+        tables.append(("PJ2 rail 上電時序 實測／spec（以 CORE 開始為 0 ms；RT5147 POR、soft-start 0–100 % 換算；超出 → WARN）",
                        RAIL_T_HEAD, rows, {"wrap": {2, 3, 5, 6}}))
         if n_t:
             parts.append(f"開始時間 {ok_t}/{n_t} 個 rail 在 1 個 time slot 內")
@@ -1337,6 +1342,57 @@ def spec_tables(caps):
     t2, k2 = mp5519_tables(caps, sp)
     t3, k3 = rail_spec_tables(caps)                      # 0.117：rail 實測／spec（PJ2 RT5147／TPS62826、EQ1 Power IC）
     return tables + t2 + t3, kp + k2 + k3
+
+
+def _warn_bits(cell):
+    """對比欄 → 只留 ⚠ 那幾段（去掉「（1/1）」計數）"""
+    out = []
+    for part in re.split(r"[；、]", str(cell or "")):
+        if "⚠" in part:
+            t = re.sub(r"\s*\d+/\d+", "", re.sub(r"（\d+/\d+）", "", part)).replace("⚠", "").strip(" （）")
+            if t and t not in out:
+                out.append(t)
+    return out
+
+
+def spec_warns(caps):
+    """0.126（12-13 使用者：「實際量測需與 designspec 對齊」→ 選「超出 spec 判 WARN」）：每一次擷取各自對 designspec
+    （跟附錄 spec 對比表同一套比法：spec_tables([這一次])，Test ID 10 另外用 designref.dc_judge 比各 rail 穩態平均）
+    → {序號: [超出的項目…]}。只拿來把認到碟的 PASS 標成 WARN，不判 FAIL。"""
+    from . import designref as DR
+    out = {}
+    for js in caps or []:
+        seq = js.get("seq")
+        if seq is None:
+            continue
+        why = []
+        try:
+            tabs, _kp = spec_tables([js])
+        except Exception:  # noqa: BLE001
+            tabs = []
+        for _title, head, rows, *_o in tabs:
+            cols = [i for i, h in enumerate(head) if "對比" in str(h)]
+            for r in rows:
+                for i in cols:
+                    if i < len(r):
+                        why += [f"{r[0]} {b}" for b in _warn_bits(r[i])]
+        ch = _cap_ch(js)
+        if str(ch.get("test_id")) == "10" and js.get("means"):    # Test ID 10：各 rail 穩態 vs 設計範圍（VIN 刻意偏離，不比）
+            try:
+                ref = DR.dc_ref(ch.get("vin"))
+            except Exception:  # noqa: BLE001
+                ref = None
+            for n, v in (js.get("means") or {}).items():
+                try:
+                    j = DR.dc_judge(ref, n, float(v))
+                except (TypeError, ValueError):
+                    j = None
+                if j in ("low", "high"):
+                    _t, lo, hi = ref["volt"][n]
+                    why.append(f"{n} {float(v):.4g} V {'低於' if j == 'low' else '高於'} {lo:g}–{hi:g} V")
+        if why:
+            out[str(seq)] = list(dict.fromkeys(why))
+    return out
 
 
 def _power_seq(run_dir, caps, s_rows, col, info, img_src):
@@ -1619,7 +1675,7 @@ _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝
          5: "Reset 階梯：BUSPG（PLP IC PG：M.2 MP5519、U.2 SGM41664）轉態那一刻的 VIN = 觸發電壓（↓ 拉 low、↑ 拉 high；"
             "階梯一階內，真正門檻在上一階和這一階之間）；RSTn 由 Reset IC 看 VBUS（M.2 RT5147 AVIN 接 VBUS、U.2 R3150）"
             "→ 用轉態那一刻的 VBUS 比，當時 VIN 一起記；"
-            "Case 3 半掉電（標稱往下降到底部、停住讓 PLP 放完、再往上回標稱）。設計 VBUS_DET／BUSPG release／Reset 門檻只列參考、不判。",
+            "Case 3 半掉電（標稱往下降到底部、停住讓 PLP 放完、再往上回標稱）。設計 VBUS_DET／BUSPG release／Reset 門檻超出 → 該 case WARN（不判 FAIL）。",
          4: "Power On／Off 後主機重開認到碟、link 不低於開始前＝PASS；rail 順序與 Δt 見附錄 Power Sequence 總表。",
          13: "PWRDIS 每個項目後認到碟、link 不低於開始前＝PASS。"}
 
@@ -1656,6 +1712,10 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
     n = {"PASS": 0, "WARN": 0, "FAIL": 0, "ENV": 0, "REC": 0}
     fails, envs, warns = [], [], []
     hw = _health_warns(s_rows, col, pre)                   # 12-10：AER／SMART 不乾淨 → WARN
+    try:
+        sw = spec_warns(caps)                              # 0.126：量測超出 designspec → WARN
+    except Exception:  # noqa: BLE001
+        sw = {}
     loops = max(len(v) for v in groups.values())
     for key in order:
         its = groups[key]
@@ -1667,8 +1727,10 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
                 links.append("—")
                 continue
             ch, st, why = _cap_state(r, s, tc, col)
-            if st == "PASS" and hw.get(str(tc(r, "序號"))):
-                ch, st, why = "⚠", "WARN", "、".join(hw[str(tc(r, "序號"))])
+            sk = str(tc(r, "序號"))
+            if st == "PASS" and (hw.get(sk) or sw.get(sk)):
+                ch, st = "⚠", "WARN"
+                why = "、".join(list(hw.get(sk) or []) + ([f"超出 designspec：{_cut('、'.join(sw[sk]), 140)}"] if sw.get(sk) else []))
             sym.append(ch)
             # 12-10 使用者：「沒說明到 GEN5/4LANE result」→ 每輪認到的 PCIe link（掉碟／降速…也寫）
             links.append((_nv_txt(s, col) or "—") if s is not None and st in ("PASS", "WARN", "FAIL") else "—")
@@ -1724,7 +1786,7 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
     tot = n["PASS"] + n["WARN"] + n["FAIL"] + n["ENV"]
     parts = [(False, f"認碟 {tot} 次，{n['PASS']} PASS")]
     if n["WARN"]:
-        parts += [(False, "；"), (True, f"WARN {n['WARN']}"), (False, "：" + _cut(warns, 160) + "（認到碟，AER／SMART 有錯誤計數）")]
+        parts += [(False, "；"), (True, f"WARN {n['WARN']}"), (False, "：" + _cut(warns, 160) + "（認到碟，但 AER／SMART 有錯誤計數或量測超出 designspec）")]
     if n["FAIL"]:
         parts += [(False, "；"), (True, f"DUT FAIL {n['FAIL']}"), (False, "：" + _cut(fails, 160))]
     if n["ENV"]:
@@ -1735,7 +1797,7 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
     if not tot:
         parts = [(False, f"{len(order)} 個 case 只記錄波形，沒有認碟判定。")]
     cls = "fail" if n["FAIL"] else "warn" if n["ENV"] or n["WARN"] else "pass" if tot and n["PASS"] == tot else "na"
-    counts = [("PASS", n["PASS"], "pass"), ("WARN（AER／SMART）", n["WARN"], "env"), ("DUT FAIL", n["FAIL"], "fail"),
+    counts = [("PASS", n["PASS"], "pass"), ("WARN（AER／SMART／超出 designspec）", n["WARN"], "env"), ("DUT FAIL", n["FAIL"], "fail"),
               ("環境異常", n["ENV"], "env")]
     if n["REC"]:
         counts.append(("記錄（不認碟）", n["REC"], ""))
@@ -1761,20 +1823,21 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
             "conclusion": {"cls": cls, "parts": parts}, "counts": counts,
             "attention": att, "attention_title": "需關注（只列不是 ✓ 的）",
             "dutline": "｜".join(x for x in dl if x),
-            "legend": "✓ PASS　⚠ WARN（認到碟，AER／SMART 有錯誤計數）　✗ DUT FAIL　! 環境異常（測試主機沒連回等，不計入 DUT）　— 下電／不認碟"
+            "legend": "✓ PASS　⚠ WARN（認到碟，AER／SMART 有錯誤計數或量測超出 designspec）　✗ DUT FAIL　! 環境異常（測試主機沒連回等，不計入 DUT）　— 下電／不認碟"
                       + (f"　PCIe link 基準：{drv['link']}" if drv.get("link") else ""),
             "criteria": _CRIT.get(tid, "每個 case 主機重開後認到碟、link 不低於開始前＝PASS；環境異常不計入 DUT。")
             + _spec_note(caps)
-            + "WARN＝認到碟、link 正常，但 PCIe AER（本次上電後）≠ 0 或 SMART Media errors／Error log 增加（只記錄，不判 FAIL）。"}
+            + "WARN＝認到碟、link 正常，但 PCIe AER（本次上電後）≠ 0、SMART Media errors／Error log 增加，"
+              "或這次量測超出 designspec（附錄 spec 對比表標 ⚠ 的項目；Test ID 10 各 rail 穩態超出設計範圍）（不判 FAIL）。"}
 
 
 def _spec_note(caps):
-    """0.116：一頁式總結的判定依據後面加一句 spec 對比結果（表格在附錄；只當參考，不改判定）；沒有 → """""
+    """0.116：一頁式總結的判定依據後面加一句 spec 對比結果（表格在附錄；0.126 起超出 → 該 case WARN）；沒有 → """""
     try:
         _t, kp = spec_tables(caps or [])
     except Exception:  # noqa: BLE001
         return ""
-    return ("spec 對比（只當參考，不判）：" + "；".join(f"{k[1]} {k[2]}" for k in kp) + "。") if kp else ""
+    return ("spec 對比（超出 designspec 的 case 判 WARN，不判 FAIL）：" + "；".join(f"{k[1]} {k[2]}" for k in kp) + "。") if kp else ""
 
 
 def _cut(t, n):

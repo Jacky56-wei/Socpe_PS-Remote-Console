@@ -2480,7 +2480,8 @@ class Capture:
             (ok if j == "in" else bad).append(f"{n} {v:.4g} V（{lo:g}–{hi:g}）" + ("" if j == "in" else
                                                                                " 偏低" if j == "low" else " 偏高"))
         if ok or bad:                                          # 12-07 對齊 All in Test：Test ID 10 設計值只當參考、不判
-            self.log(f"第 {seq} 次 {ref['dut']} 設計值對照（參考，不判）：" + ("都在設計範圍內" if not bad else "設計範圍外 " + "、".join(bad))
+            self.log(f"第 {seq} 次 {ref['dut']} 設計值對照（超出 → 報告這個 case 認到碟也標 WARN，不判 FAIL）："
+                     + ("都在設計範圍內" if not bad else "⚠ 設計範圍外 " + "、".join(bad))
                      + (f"；範圍內 {len(ok)} 個" if bad and ok else ""))
         v = means.get("VIN")                                   # 12-07「OVP／UVLO spec in」：VIN 碰到哪些保護門檻
         hits = []

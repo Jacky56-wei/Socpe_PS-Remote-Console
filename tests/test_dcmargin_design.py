@@ -92,7 +92,7 @@ class CaptureLog(unittest.TestCase):
         cap, logs = self._cap()
         cap._dc_design_log(3, {"VIN": 3.63, "CORE": 0.80, "NFCORE": 2.5, "RSTn": 1.8})
         self.assertEqual(len(logs), 2)                                   # 設計對照＋VIN 碰到 POK OV 門檻
-        self.assertIn("PJ2 設計值對照（參考，不判）：設計範圍外 CORE 0.8 V（0.7683–0.7917） 偏高", logs[0])
+        self.assertIn("PJ2 設計值對照（超出 → 報告這個 case 認到碟也標 WARN，不判 FAIL）：⚠ 設計範圍外 CORE 0.8 V（0.7683–0.7917） 偏高", logs[0])
         self.assertIn("範圍內 1 個", logs[0])
 
     def test_vin_limits_log(self):
@@ -103,7 +103,7 @@ class CaptureLog(unittest.TestCase):
     def test_all_in_and_eq1(self):
         cap, logs = self._cap(vin="12")
         cap._dc_design_log(1, {"CORE": 0.85, "DDRIO": 1.2})
-        self.assertIn("EQ1 設計值對照（參考，不判）：都在設計範圍內", logs[0])
+        self.assertIn("EQ1 設計值對照（超出 → 報告這個 case 認到碟也標 WARN，不判 FAIL）：都在設計範圍內", logs[0])
 
     def test_other_test_id_silent(self):
         cap, logs = self._cap(tpl="SV3")
