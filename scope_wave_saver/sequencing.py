@@ -10,10 +10,10 @@
   · 低門檻 lo%（預設 10 %）、高門檻 hi%（預設 90 %）× 標稱電壓 → 第一次穿越時間 t_lo、t_hi
       上電 = 往上穿越；下電 = 往下穿越（先過 90 % 再過 10 %）
   · 上升 / 下降時間 = |t_hi − t_lo|；slew rate = (V_hi − V_lo) / (t_hi − t_lo)，V/ms（下電為負值）
-  · 0.126 上電 Rise：t_lo 取 90 % 之前「最後一次」往上穿越 10 %（上電前的雜訊、慢慢墊高的位準不算）；
+  · 0.127 上電 Rise：t_lo 取 90 % 之前「最後一次」往上穿越 10 %（上電前的雜訊、慢慢墊高的位準不算）；
     上電前位準 ≥ 10 % 門檻一半（主機 S5 倒灌：VBUS 0.4 V、GPIO 0.3 V…）→ 10／90 % 改用「上電前位準 → 穩態」的落差（同示波器 RISE）；
     上電時間（Δt）照舊用標稱高門檻穿越
-  · 0.126 VBUS、GPIO（GATE_AFTER_REF）：等參考 rail（VIN）到 90 % 之後才判斷 Rise（gated_rise）
+  · 0.127 VBUS、GPIO（GATE_AFTER_REF）：等參考 rail（VIN）到 90 % 之後才判斷 Rise（gated_rise）
   · 邏輯訊號（RSTn、BUSPG）：上 / 下電時間用單一高準位門檻 V（預設 0.7 × 標稱）；slew 一樣用 10 / 90 %
   · 電流（IBUS）：上電 → 峰值、峰值時間、slew = 10 → 90 % 峰值（A/ms）；下電 → 起始電流 90 → 10 %（A/ms）。不排序
   · 「上 / 下電時間」= 高門檻穿越（basis="hi"，預設；上電 = power good，下電 = 掉出 power good）或低門檻（basis="lo"）
@@ -98,7 +98,7 @@ PRE_MIN_SWING = 0.3  # 落差至少標稱的 30 %（且 ≥ 0.05 V）才算一�
 
 
 def last_rise(t, y, lo, hi):
-    """0.126 上電 Rise 的 10／90 % 穿越 → (t_lo, t_hi)；抓不到 → (None, None)。
+    """0.127 上電 Rise 的 10／90 % 穿越 → (t_lo, t_hi)；抓不到 → (None, None)。
     t_hi = 第一次往上到 hi；t_lo = 那之前「最後一次」往上穿越 lo（同示波器 RISE：量最後那一段上升）。
     原本取「第一次」穿越 lo：上電前的雜訊或慢慢墊高的位準先碰到 lo → t_lo 早好幾十～幾百 ms（12-14 實機 PHYIO 30.5 ms、BUSPG 343.9 ms）"""
     t = np.asarray(t, float)
@@ -189,11 +189,11 @@ def _slew(v_lo, v_hi, t_lo, t_hi):
     return (v_hi - v_lo) / ((t_hi - t_lo) * 1e3)          # V/ms（下電：t_lo > t_hi → 負值）
 
 
-GATE_AFTER_REF = ("VBUS", "GPIO")   # 0.126：這兩個 rail 的上電 Rise 等參考 rail（VIN）到 90 % 之後才判斷
+GATE_AFTER_REF = ("VBUS", "GPIO")   # 0.127：這兩個 rail 的上電 Rise 等參考 rail（VIN）到 90 % 之後才判斷
 
 
 def gated_rise(t, y, t_gate, lo_n, hi_n, top=None, lo_p=0.1, hi_p=0.9, nom=0.0):
-    """0.126（12-14 使用者：「修改 VBUS、GPIO 的 Rise time 判斷條件，VBUS、GPIO 在 VIN（rail）的 Voltage ≥ 90 % 的條件
+    """0.127（12-14 使用者：「修改 VBUS、GPIO 的 Rise time 判斷條件，VBUS、GPIO 在 VIN（rail）的 Voltage ≥ 90 % 的條件
     達成之後，才開始判斷 Rise time」）只看 t ≥ t_gate（VIN 到 90 % 那一刻）之後的波形：
       ① 標稱 10／90 %：90 % 之前最後一次往上穿越 10 % → (t_lo, t_hi, lo_n, hi_n, None)
       ② VIN 90 % 之後一直沒掉到標稱 10 % 以下（上電前墊高、沒被放電到 0）→ 用「VIN 90 % 之後、上升前的最低點 → 穩態」
@@ -232,7 +232,7 @@ def analyze(waves, rails=None, ref="VIN", basis="hi", slave_skew_s=0.0, directio
     rails = rails or default_rails()
     d = detect_direction(waves, rails) if direction in (None, "", "auto") else direction
     up = d == "up"
-    t_gate = None                                             # 0.126：參考 rail（VIN）上電到 90 % 的時間
+    t_gate = None                                             # 0.127：參考 rail（VIN）上電到 90 % 的時間
     if up:
         rv = next((r for r in rails if r.get("name") == ref and r.get("on", True)), None)
         wv = waves.get((rv["model"], int(rv["ch"]))) if rv else None
@@ -299,7 +299,7 @@ def analyze(waves, rails=None, ref="VIN", basis="hi", slave_skew_s=0.0, directio
             row["slew"] = _slew(row["thr_lo"], row["thr_hi"], row["t_lo"], row["t_hi"])
         pre_note = ""
         if up:
-            # 0.126（12-14 使用者：Test ID 4「Rise on 的數值錯誤」）：上電前 rail 就不是 0 V（主機 S5 從 M.2 槽倒灌：
+            # 0.127（12-14 使用者：Test ID 4「Rise on 的數值錯誤」）：上電前 rail 就不是 0 V（主機 S5 從 M.2 槽倒灌：
             # VBUS 約 0.4 V、GPIO 約 0.3 V 高過 10 % 門檻 → 「一開始就高於門檻」Rise 空白；PHYIO 約 0.09 V 貼著門檻、
             # BUSPG 0.1→0.3 V 慢慢爬 → 第一次穿越早幾十～幾百 ms）→ 改同示波器 RISE：
             # 上電前位準 ≥ 低門檻一半 → 10／90 % 用「上電前位準 → 穩態」的落差；都取 90 % 之前最後一次穿越 10 %

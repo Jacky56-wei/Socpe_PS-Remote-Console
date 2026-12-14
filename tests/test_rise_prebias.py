@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.126（2026-12-14 使用者：PJ2 Test ID 4「Rise on 的數值錯誤，是要修正哪個軟體」「rise time 數值錯誤是什麼原因」）
+"""0.127（2026-12-14 使用者：PJ2 Test ID 4「Rise on 的數值錯誤，是要修正哪個軟體」「rise time 數值錯誤是什麼原因」）
 實機 TestID4_Power sequence_PJ2_960GB_A1_20261214_3：上電前 rail 就不是 0 V（主機 S5 從 M.2 槽倒灌）
   · VBUS 約 0.4 V、GPIO 約 0.3 V 高過 10 % 門檻 → 「一開始就高於門檻」→ Rise 空白、次數 0（示波器 P5 VBUS Rise 906 µs）
   · PHYIO 約 0.09 V 貼著 10 % 門檻（0.091 V）→ 雜訊先穿越 → Rise 30.5 ms
@@ -134,7 +134,7 @@ class PreBiasRiseTest(unittest.TestCase):
         self.assertNotIn("VIN ≥ 90 %", row["note"])
 
     def test_no_vin_wave_no_gate(self):
-        """沒有 VIN 波形 → 不卡 VIN 90 %，照 0.126 一般判斷"""
+        """沒有 VIN 波形 → 不卡 VIN 90 %，照 0.127 一般判斷"""
         vn = RL.vnom_for(3.3, 3.3)
         rails = [r for r in SQ.default_rails(vn) if r["name"] in ("VIN", "VBUS")]
         rows = SQ.analyze({("6104B", 2): (T, ramp(0.4, 3.26, rise_10_90=0.0009))}, rails, direction="up")
