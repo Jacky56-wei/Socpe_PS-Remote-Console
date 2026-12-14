@@ -10,6 +10,9 @@
   · 低門檻 lo%（預設 10 %）、高門檻 hi%（預設 90 %）× 標稱電壓 → 第一次穿越時間 t_lo、t_hi
       上電 = 往上穿越；下電 = 往下穿越（先過 90 % 再過 10 %）
   · 上升 / 下降時間 = |t_hi − t_lo|；slew rate = (V_hi − V_lo) / (t_hi − t_lo)，V/ms（下電為負值）
+  · 0.126 上電 Rise：t_lo 取 90 % 之前「最後一次」往上穿越 10 %（上電前的雜訊、慢慢墊高的位準不算）；
+    上電前位準 ≥ 10 % 門檻一半（主機 S5 倒灌：VBUS 0.4 V、GPIO 0.3 V…）→ 10／90 % 改用「上電前位準 → 穩態」的落差（同示波器 RISE）；
+    上電時間（Δt）照舊用標稱高門檻穿越
   · 邏輯訊號（RSTn、BUSPG）：上 / 下電時間用單一高準位門檻 V（預設 0.7 × 標稱）；slew 一樣用 10 / 90 %
   · 電流（IBUS）：上電 → 峰值、峰值時間、slew = 10 → 90 % 峰值（A/ms）；下電 → 起始電流 90 → 10 %（A/ms）。不排序
   · 「上 / 下電時間」= 高門檻穿越（basis="hi"，預設；上電 = power good，下電 = 掉出 power good）或低門檻（basis="lo"）
@@ -87,6 +90,33 @@ def first_cross(t, y, thr, rising=True):
 
 def first_rise(t, y, thr):
     return first_cross(t, y, thr, True)
+
+
+PRE_FRAC = 0.5      # 上電前位準 ≥ 低門檻 × 0.5 → 算「上電前就墊高」，10／90 % 改用「上電前位準 → 穩態」的落差
+PRE_MIN_SWING = 0.3  # 落差至少標稱的 30 %（且 ≥ 0.05 V）才算一段上電
+
+
+def last_rise(t, y, lo, hi):
+    """0.126 上電 Rise 的 10／90 % 穿越 → (t_lo, t_hi)；抓不到 → (None, None)。
+    t_hi = 第一次往上到 hi；t_lo = 那之前「最後一次」往上穿越 lo（同示波器 RISE：量最後那一段上升）。
+    原本取「第一次」穿越 lo：上電前的雜訊或慢慢墊高的位準先碰到 lo → t_lo 早好幾十～幾百 ms（12-14 實機 PHYIO 30.5 ms、BUSPG 343.9 ms）"""
+    t = np.asarray(t, float)
+    ys = _smooth(np.asarray(y, float))
+    if len(ys) < 2:
+        return None, None
+    up_hi = np.where((ys[:-1] < hi) & (ys[1:] >= hi))[0]
+    if not len(up_hi):
+        return None, None
+    i = int(up_hi[0])                                  # ys[i] < hi <= ys[i + 1]
+    below = np.where(ys[: i + 1] < lo)[0]
+    if not len(below):
+        return None, None
+    j = int(below[-1])                                 # ys[j] < lo，j+1 … i+1 都 ≥ lo
+
+    def at(k, thr):
+        y0, y1 = ys[k], ys[k + 1]
+        return float(t[k] + (thr - y0) * (t[k + 1] - t[k]) / (y1 - y0)) if y1 != y0 else float(t[k])
+    return at(j, lo), at(i, hi)
 
 
 def _ends(y):
@@ -220,16 +250,38 @@ def analyze(waves, rails=None, ref="VIN", basis="hi", slave_skew_s=0.0, directio
         row["thr_lo"], row["thr_hi"] = nom * float(r["lo_pct"]) / 100.0, nom * float(r["hi_pct"]) / 100.0
         row["t_lo"], n1 = first_cross(t, y, row["thr_lo"], up)
         row["t_hi"], n2 = first_cross(t, y, row["thr_hi"], up)
+        t_hi_nom = row["t_hi"]                                  # 上電時間（Δt）照舊用標稱高門檻的穿越
         if row["t_lo"] is not None and row["t_hi"] is not None:
             row["rise"] = abs(row["t_hi"] - row["t_lo"])
             row["slew"] = _slew(row["thr_lo"], row["thr_hi"], row["t_lo"], row["t_hi"])
+        pre_note = ""
+        if up:
+            # 0.126（12-14 使用者：Test ID 4「Rise on 的數值錯誤」）：上電前 rail 就不是 0 V（主機 S5 從 M.2 槽倒灌：
+            # VBUS 約 0.4 V、GPIO 約 0.3 V 高過 10 % 門檻 → 「一開始就高於門檻」Rise 空白；PHYIO 約 0.09 V 貼著門檻、
+            # BUSPG 0.1→0.3 V 慢慢爬 → 第一次穿越早幾十～幾百 ms）→ 改同示波器 RISE：
+            # 上電前位準 ≥ 低門檻一半 → 10／90 % 用「上電前位準 → 穩態」的落差；都取 90 % 之前最後一次穿越 10 %
+            ys_ = _smooth(y)
+            v0, v1 = _ends(ys_)
+            top = v_ if v_ is not None else v1
+            lo_p, hi_p = float(r["lo_pct"]) / 100.0, float(r["hi_pct"]) / 100.0
+            pre = v0 >= PRE_FRAC * row["thr_lo"] and top - v0 >= max(0.05, PRE_MIN_SWING * nom)
+            lo_e, hi_e = ((v0 + (top - v0) * lo_p, v0 + (top - v0) * hi_p) if pre else (row["thr_lo"], row["thr_hi"]))
+            e_lo, e_hi = last_rise(t, y, lo_e, hi_e)
+            if e_lo is not None and e_hi is not None:
+                row.update(thr_lo=lo_e, thr_hi=hi_e, t_lo=e_lo, t_hi=e_hi, rise=abs(e_hi - e_lo),
+                           slew=_slew(lo_e, hi_e, e_lo, e_hi))
+                if pre:
+                    row["v_pre"] = v0
+                    pre_note = f"上電前已有 {v0:.3g} V → Rise 用 {v0:.3g}→{top:.3g} V 的 10–90 %"
         if r["kind"] == "logic":
             thr = float(r.get("logic_v") or 0.7 * nom)
             row["t_logic"], row["note"] = first_cross(t, y, thr, up)
             row["t_on"] = row["t_logic"]
+            if pre_note and not row["note"]:
+                row["note"] = pre_note
         else:
-            row["note"] = n1 or n2
-            row["t_on"] = row["t_lo"] if basis == "lo" else row["t_hi"]
+            row["note"] = pre_note or n1 or n2
+            row["t_on"] = row["t_lo"] if basis == "lo" else t_hi_nom
         rows.append(row)
     ref_row = next((x for x in rows if x["name"] == ref and x["t_on"] is not None), None)
     timed = sorted([x for x in rows if x["t_on"] is not None], key=lambda x: x["t_on"])
