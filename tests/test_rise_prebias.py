@@ -43,7 +43,8 @@ class PreBiasRiseTest(unittest.TestCase):
         """VBUS 上電前 0.4 V（> 10 % = 0.33 V）→ 以前 Rise 空白；現在 0.4→3.26 V 的 10–90 % ≈ 0.9 ms"""
         row, vn = run("VBUS", ramp(0.4, 3.26, rise_10_90=0.0009))
         self.assertAlmostEqual(row["rise"] * 1e3, 0.9, delta=0.02)
-        self.assertIn("上電前已有 0.4 V", row["note"])
+        self.assertIn("VIN ≥ 90 %", row["note"])                          # 12-14：等 VIN 到 90 % 之後才判斷
+        self.assertIn("沒掉到 10 % 以下", row["note"])
         self.assertAlmostEqual(row["v_pre"], 0.4, delta=0.01)
         self.assertGreater(row["thr_lo"], 0.4)                          # 10 % 門檻跟著墊高
         # Δt（上電時間）照舊：標稱 90 %（2.97 V）那一刻
@@ -52,9 +53,9 @@ class PreBiasRiseTest(unittest.TestCase):
         self.assertAlmostEqual(row["t_on"], t_nom, delta=5e-6)
 
     def test_gpio_prebias(self):
-        row, _ = run("GPIO", ramp(0.3, 1.79, rise_10_90=0.0001))
+        row, _ = run("GPIO", ramp(0.3, 1.79, rise_10_90=0.0001), model="8208HD", ch=3)
         self.assertAlmostEqual(row["rise"] * 1e3, 0.1, delta=0.01)
-        self.assertIn("上電前已有", row["note"])
+        self.assertIn("VIN ≥ 90 %", row["note"])
 
     def test_phyio_noise_near_threshold(self):
         """PHYIO 上電前 0.085 V、偶爾有雜訊碰到 0.12 V（> 0.091 V）→ 以前 Rise ≈ 30 ms；現在取最後一次穿越 ≈ 0.07 ms"""
@@ -96,6 +97,51 @@ class PreBiasRiseTest(unittest.TestCase):
         row = rows[0]
         self.assertAlmostEqual(row["thr_lo"], 0.33, places=6)
         self.assertNotIn("v_pre", row)
+
+    # ---- 12-14 使用者：「VBUS、GPIO 在 VIN（rail）的 Voltage ≥ 90 % 的條件達成之後，才開始判斷 Rise time」 ----
+    def test_vbus_dips_after_vin90_uses_nominal(self):
+        """VIN 到 90 % 之後 VBUS 先被放電到 0、再上電 → 用標稱 10／90 %（0.33／2.97 V），從 0 V 那段上升算"""
+        def pre(t):
+            return np.where(t >= EDGE - 0.001, 0.0, 0.4)                 # 上電前 0.4 V，上升前 1 ms 掉到 0
+        full = 0.0009 / 0.8
+        row, vn = run("VBUS", ramp(0.0, 3.26, rise_10_90=0.0009, pre=pre))
+        exp = (0.9 * 3.3 - 0.1 * 3.3) / 3.26 * full
+        self.assertAlmostEqual(row["rise"], exp, delta=3e-6)
+        self.assertAlmostEqual(row["thr_lo"], 0.33, places=6)
+        self.assertNotIn("v_pre", row)
+        self.assertIn("VIN ≥ 90 %", row["note"])
+        self.assertNotIn("沒掉到", row["note"])
+
+    def test_glitch_before_vin90_ignored(self):
+        """VIN 到 90 % 之前 VBUS 有一根到 3 V 的突波 → 不算；Rise 量 +6 ms 真正那段"""
+        def pre(t):
+            return np.where((t >= -0.020) & (t < -0.0199), 3.0, 0.0)
+        row, _ = run("VBUS", ramp(0.0, 3.26, rise_10_90=0.0009, pre=pre))
+        self.assertGreater(row["t_lo"], EDGE - 1e-4)
+        self.assertLess(row["rise"] * 1e3, 1.0)
+        self.assertGreater(row["t_gate"], 0.001)
+
+    def test_gpio_gated_dip(self):
+        def pre(t):
+            return np.where(t >= EDGE - 0.0005, 0.02, 0.3)
+        row, _ = run("GPIO", ramp(0.02, 1.79, rise_10_90=0.0001, pre=pre), model="8208HD", ch=3)
+        self.assertLess(row["rise"] * 1e3, 0.12)
+        self.assertGreater(row["t_lo"], EDGE - 1e-4)
+
+    def test_other_rails_not_gated(self):
+        row, _ = run("CORE", ramp(0.0, 0.78, rise_10_90=0.00007), model="8208HD", ch=1)
+        self.assertNotIn("t_gate", row)
+        self.assertNotIn("VIN ≥ 90 %", row["note"])
+
+    def test_no_vin_wave_no_gate(self):
+        """沒有 VIN 波形 → 不卡 VIN 90 %，照 0.126 一般判斷"""
+        vn = RL.vnom_for(3.3, 3.3)
+        rails = [r for r in SQ.default_rails(vn) if r["name"] in ("VIN", "VBUS")]
+        rows = SQ.analyze({("6104B", 2): (T, ramp(0.4, 3.26, rise_10_90=0.0009))}, rails, direction="up")
+        row = next(x for x in rows if x["name"] == "VBUS")
+        self.assertNotIn("t_gate", row)
+        self.assertAlmostEqual(row["rise"] * 1e3, 0.9, delta=0.02)
+        self.assertIn("上電前已有", row["note"])
 
     def test_last_rise_basic(self):
         y = np.repeat(np.array([0, 0.2, 0, 0.5, 1, 2, 3, 3, 3, 3], float), 20)   # 每點 20 個取樣（不被 5 點平滑抹掉）

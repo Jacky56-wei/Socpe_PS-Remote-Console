@@ -13,6 +13,7 @@
   · 0.126 上電 Rise：t_lo 取 90 % 之前「最後一次」往上穿越 10 %（上電前的雜訊、慢慢墊高的位準不算）；
     上電前位準 ≥ 10 % 門檻一半（主機 S5 倒灌：VBUS 0.4 V、GPIO 0.3 V…）→ 10／90 % 改用「上電前位準 → 穩態」的落差（同示波器 RISE）；
     上電時間（Δt）照舊用標稱高門檻穿越
+  · 0.126 VBUS、GPIO（GATE_AFTER_REF）：等參考 rail（VIN）到 90 % 之後才判斷 Rise（gated_rise）
   · 邏輯訊號（RSTn、BUSPG）：上 / 下電時間用單一高準位門檻 V（預設 0.7 × 標稱）；slew 一樣用 10 / 90 %
   · 電流（IBUS）：上電 → 峰值、峰值時間、slew = 10 → 90 % 峰值（A/ms）；下電 → 起始電流 90 → 10 %（A/ms）。不排序
   · 「上 / 下電時間」= 高門檻穿越（basis="hi"，預設；上電 = power good，下電 = 掉出 power good）或低門檻（basis="lo"）
@@ -188,6 +189,40 @@ def _slew(v_lo, v_hi, t_lo, t_hi):
     return (v_hi - v_lo) / ((t_hi - t_lo) * 1e3)          # V/ms（下電：t_lo > t_hi → 負值）
 
 
+GATE_AFTER_REF = ("VBUS", "GPIO")   # 0.126：這兩個 rail 的上電 Rise 等參考 rail（VIN）到 90 % 之後才判斷
+
+
+def gated_rise(t, y, t_gate, lo_n, hi_n, top=None, lo_p=0.1, hi_p=0.9, nom=0.0):
+    """0.126（12-14 使用者：「修改 VBUS、GPIO 的 Rise time 判斷條件，VBUS、GPIO 在 VIN（rail）的 Voltage ≥ 90 % 的條件
+    達成之後，才開始判斷 Rise time」）只看 t ≥ t_gate（VIN 到 90 % 那一刻）之後的波形：
+      ① 標稱 10／90 %：90 % 之前最後一次往上穿越 10 % → (t_lo, t_hi, lo_n, hi_n, None)
+      ② VIN 90 % 之後一直沒掉到標稱 10 % 以下（上電前墊高、沒被放電到 0）→ 用「VIN 90 % 之後、上升前的最低點 → 穩態」
+         的落差算 10／90 % → (t_lo, t_hi, lo, hi, 最低點)
+    抓不到 → None"""
+    t = np.asarray(t, float)
+    y = np.asarray(y, float)
+    m = t >= t_gate
+    if int(m.sum()) < 20:
+        return None
+    tg, yg = t[m], y[m]
+    a, b = last_rise(tg, yg, lo_n, hi_n)
+    if a is not None and b is not None:
+        return a, b, lo_n, hi_n, None
+    ys = _smooth(yg)
+    top = float(top) if top is not None else _ends(ys)[1]
+    k = np.where(ys >= 0.5 * (float(ys[0]) + top))[0]           # 上升前那段 = 到「起點和穩態中間」之前
+    if not len(k) or int(k[0]) < 2:
+        return None
+    base = float(np.min(ys[: int(k[0])]))
+    if top - base < max(0.05, PRE_MIN_SWING * float(nom or 0.0)):
+        return None
+    lo, hi = base + (top - base) * lo_p, base + (top - base) * hi_p
+    a, b = last_rise(tg, yg, lo, hi)
+    if a is None or b is None:
+        return None
+    return a, b, lo, hi, base
+
+
 def analyze(waves, rails=None, ref="VIN", basis="hi", slave_skew_s=0.0, direction="auto"):
     """waves: {(model, ch): (t, y)} → rows。
 
@@ -197,6 +232,14 @@ def analyze(waves, rails=None, ref="VIN", basis="hi", slave_skew_s=0.0, directio
     rails = rails or default_rails()
     d = detect_direction(waves, rails) if direction in (None, "", "auto") else direction
     up = d == "up"
+    t_gate = None                                             # 0.126：參考 rail（VIN）上電到 90 % 的時間
+    if up:
+        rv = next((r for r in rails if r.get("name") == ref and r.get("on", True)), None)
+        wv = waves.get((rv["model"], int(rv["ch"]))) if rv else None
+        if wv is not None and float(rv.get("nom") or 0.0) > 0:
+            tv = np.asarray(wv[0], float) + (slave_skew_s if rv["model"] == SLAVE_DEF else 0.0)
+            t_gate, _ = first_cross(tv, np.asarray(wv[1], float),
+                                    float(rv["nom"]) * float(rv.get("hi_pct", 90)) / 100.0, True)
     rows = []
     for r in rails:
         if not r.get("on", True):
@@ -264,15 +307,32 @@ def analyze(waves, rails=None, ref="VIN", basis="hi", slave_skew_s=0.0, directio
             v0, v1 = _ends(ys_)
             top = v_ if v_ is not None else v1
             lo_p, hi_p = float(r["lo_pct"]) / 100.0, float(r["hi_pct"]) / 100.0
-            pre = v0 >= PRE_FRAC * row["thr_lo"] and top - v0 >= max(0.05, PRE_MIN_SWING * nom)
-            lo_e, hi_e = ((v0 + (top - v0) * lo_p, v0 + (top - v0) * hi_p) if pre else (row["thr_lo"], row["thr_hi"]))
-            e_lo, e_hi = last_rise(t, y, lo_e, hi_e)
-            if e_lo is not None and e_hi is not None:
-                row.update(thr_lo=lo_e, thr_hi=hi_e, t_lo=e_lo, t_hi=e_hi, rise=abs(e_hi - e_lo),
-                           slew=_slew(lo_e, hi_e, e_lo, e_hi))
-                if pre:
-                    row["v_pre"] = v0
-                    pre_note = f"上電前已有 {v0:.3g} V → Rise 用 {v0:.3g}→{top:.3g} V 的 10–90 %"
+            if r["name"] in GATE_AFTER_REF and t_gate is not None:
+                # 12-14 使用者：VBUS、GPIO 等 VIN ≥ 90 % 之後才判斷 Rise（之前的位準、突波都不算）
+                row["t_gate"] = t_gate
+                g = gated_rise(t, y, t_gate, row["thr_lo"], row["thr_hi"], top, lo_p, hi_p, nom)
+                gate_txt = f"{ref} ≥ 90 %（{t_gate * 1e3:.3f} ms）之後才判斷 Rise"
+                if g:
+                    e_lo, e_hi, lo_e, hi_e, base = g
+                    row.update(thr_lo=lo_e, thr_hi=hi_e, t_lo=e_lo, t_hi=e_hi, rise=abs(e_hi - e_lo),
+                               slew=_slew(lo_e, hi_e, e_lo, e_hi))
+                    pre_note = gate_txt
+                    if base is not None:
+                        row["v_pre"] = base
+                        pre_note += f"；之後最低 {base:.3g} V（沒掉到 10 % 以下）→ 用 {base:.3g}→{top:.3g} V 的 10–90 %"
+                else:
+                    row.update(t_lo=None, rise=None, slew=None)
+                    pre_note = gate_txt + "：之後抓不到 10 → 90 % 的上升"
+            else:
+                pre = v0 >= PRE_FRAC * row["thr_lo"] and top - v0 >= max(0.05, PRE_MIN_SWING * nom)
+                lo_e, hi_e = ((v0 + (top - v0) * lo_p, v0 + (top - v0) * hi_p) if pre else (row["thr_lo"], row["thr_hi"]))
+                e_lo, e_hi = last_rise(t, y, lo_e, hi_e)
+                if e_lo is not None and e_hi is not None:
+                    row.update(thr_lo=lo_e, thr_hi=hi_e, t_lo=e_lo, t_hi=e_hi, rise=abs(e_hi - e_lo),
+                               slew=_slew(lo_e, hi_e, e_lo, e_hi))
+                    if pre:
+                        row["v_pre"] = v0
+                        pre_note = f"上電前已有 {v0:.3g} V → Rise 用 {v0:.3g}→{top:.3g} V 的 10–90 %"
         if r["kind"] == "logic":
             thr = float(r.get("logic_v") or 0.7 * nom)
             row["t_logic"], row["note"] = first_cross(t, y, thr, up)

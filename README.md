@@ -9,7 +9,7 @@
 
 ## 更新紀錄
 
-## 0.126 上電 Rise time 修正：上電前 rail 就墊高（VBUS／GPIO 空白、PHYIO 30.5 ms、BUSPG 343.9 ms）（2026-12-14）
+## 0.126 上電 Rise time 修正：VBUS、GPIO 等 VIN ≥ 90 % 之後才判斷；上電前墊高的 rail 用落差、取最後一次穿越（2026-12-14）
 
 使用者：「Rise on 的數值錯誤，是要修正哪個軟體」「rise time 數值錯誤是什麼原因」。
 
@@ -23,8 +23,16 @@
   - t_lo 取 90 % 之前「最後一次」往上穿越 10 % 的時間（`sequencing.last_rise`）。
   - 上電前位準 ≥ 10 % 門檻的一半 → 10／90 % 改用「上電前位準 → 穩態」的落差。該列備註「上電前已有 x V → Rise 用 x→y V 的 10–90 %」。
   - 不變：上電時間（Δt，標稱高門檻穿越）、電壓、下電 Fall；一般從 0 V 上來的 rail 結果跟以前一樣。
+- **VBUS、GPIO 等 VIN ≥ 90 % 之後才判斷 Rise**（16:33 使用者：「修改 VBUS、GPIO 的 Rise time 判斷條件，VBUS、GPIO 在 VIN（rail）的 Voltage ≥ 90 % 的條件達成之後，才開始判斷 Rise time」）：
+  - 只看 VIN 到 90 %（標稱 3.3 V × 90 % = 2.97 V）那一刻之後的波形；之前的墊高位準、突波都不算。
+  - 之後有掉到標稱 10 % 以下（例如被放電到 0）→ 照標稱 10／90 %（VBUS 0.33／2.97 V、GPIO 0.18／1.62 V）。
+  - 一直沒掉下去 → 用「VIN 90 % 之後、上升前的最低點 → 穩態」的落差算 10／90 %。
+  - 備註「VIN ≥ 90 %（x ms）之後才判斷 Rise」；抓不到就空白並寫原因。
+  - 其他 rail 照上面的一般判斷。沒有 VIN 波形就不卡。`sequencing.gated_rise`、`GATE_AFTER_REF`。
 - 這份報告的原始波形沒有存（只有圖），要重跑 Test ID 4 才會是新數值。
-- 測試：`tests/test_rise_prebias.py`（新，7 項）：VBUS 0.4 V 墊高 → 0.9 ms、Δt 不變；GPIO；PHYIO 門檻附近雜訊 → 0.07 ms；BUSPG 慢爬＋掉到 0 → < 1.5 ms；乾淨 rail 跟以前一字不差；下電不動；`last_rise` 基本。
+- 測試：`tests/test_rise_prebias.py`（新，12 項）：
+  - 一般判斷：VBUS 0.4 V 墊高 → 0.9 ms、Δt 不變；PHYIO 門檻附近雜訊 → 0.07 ms；BUSPG 慢爬＋掉到 0 → < 1.5 ms；乾淨 rail 跟以前一字不差；下電不動；`last_rise` 基本。
+  - VIN 90 %：VBUS 被放電到 0 → 用標稱門檻；VIN 90 % 前的 3 V 突波不算；GPIO 掉到 0 再上；一直沒掉 → 用落差；其他 rail 不卡；沒 VIN 波形不卡。
 
 ## 0.125 N6705 下載 ARB 前先清掉舊錯誤、下載報錯自動重下載一次；斷線重做 case 時先等主機開機連回，不在開機自檢中途強制關機（2026-12-11）
 
