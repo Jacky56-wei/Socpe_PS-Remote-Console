@@ -294,6 +294,45 @@ def rescan(host, wait_s=2.0, remove_bdfs=None):
     return rc, (out or "").strip(), (err or "").strip()
 
 
+# 0.130（12-15 使用者：主機開著認不到 → 「直接做」link reset 再認碟）：碟的上一層 PCIe 埠（root port／switch 下行埠）
+# Secondary Bus Reset = Bridge Control（3Eh）bit 6 拉 1 再放 0（PCIe hot reset）。先把碟從 PCIe 樹移除（driver 卡住一起解掉），
+# reset 後等 1 s 再 rescan。碟已經從 sysfs 消失 → 找 secondary_bus_number = 碟的 bus 的那個埠
+LINK_RESET_SH = r"""bdf={bdf}; bus={bus}
+rp=$(basename "$(dirname "$(readlink -f /sys/bus/pci/devices/$bdf 2>/dev/null)")" 2>/dev/null)
+case "$rp" in [0-9a-f][0-9a-f][0-9a-f][0-9a-f]:*) ;; *) rp=""
+  for d in /sys/bus/pci/devices/*; do [ "$(cat $d/secondary_bus_number 2>/dev/null)" = "$bus" ] && rp=$(basename $d) && break; done;; esac
+[ -n "$rp" ] || {{ echo NO_ROOT_PORT; exit 3; }}
+[ -e /sys/bus/pci/devices/$bdf ] && echo 1 | sudo -n tee /sys/bus/pci/devices/$bdf/remove >/dev/null
+sudo -n setpci -s $rp 3e.w=40:40 && sleep 0.05 && sudo -n setpci -s $rp 3e.w=00:40 || {{ echo SETPCI_FAIL; exit 4; }}
+sleep 1
+echo 1 | sudo -n tee /sys/bus/pci/rescan >/dev/null
+echo RP=$rp"""
+
+
+def link_reset(host, bdfs):
+    """0.130：主機開著、碟沒回應 → 對碟上一層 PCIe 埠做 Secondary Bus Reset 再 rescan（LINK_RESET_SH）。
+    分出「link reset 就回來」跟「要斷電重開才回來」。→ (成功, 說明)；Windows（w2agent）沒有這個動作"""
+    if _win(host):
+        return False, "Windows 測試主機不支援 link reset（只有 Linux u2agent）"
+    if isinstance(host, SimHost):
+        return True, "示範：link reset（模擬）"
+    bdfs = [b for b in (bdfs or []) if _BDF_RE.match(str(b or ""))]
+    if not bdfs:
+        return False, "不知道碟的 PCIe 位址（BDF，開始前認碟時記下）→ 不能 link reset"
+    msgs, ok_all = [], True
+    for bdf in bdfs:
+        rc, out, _e = host.run(LINK_RESET_SH.format(bdf=bdf, bus=int(bdf.split(":")[1], 16)), timeout=60)
+        txt = str(out or "").strip()
+        m = re.search(r"RP=(\S+)", txt)
+        if rc in (0, None) and m:
+            msgs.append(f"{bdf} 上一層 {m.group(1)} Secondary Bus Reset → rescan")
+        else:
+            ok_all = False
+            msgs.append(f"{bdf}：" + ("找不到上一層 PCIe 埠" if "NO_ROOT_PORT" in txt else
+                                       "setpci 失敗（要 root／pciutils）" if "SETPCI_FAIL" in txt else f"rc={rc} {txt[:120]}"))
+    return ok_all, "；".join(msgs)
+
+
 def list_drives(host):
     """→ list[dict]；示範主機回傳 SIM_DRIVES。"""
     if isinstance(host, SimHost):

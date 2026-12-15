@@ -20,7 +20,7 @@ except Exception:  # noqa: BLE001
     HAVE_U2 = False
 
 
-def _run(sim_seq, gate_s, cases=(0, 1), pre=False, gate_fail=None, extra_nvme=None, events=None, tpl="SV11", p=None):
+def _run(sim_seq, gate_s, cases=(0, 1), pre=False, gate_fail=None, extra_nvme=None, events=None, tpl="SV10", p=None):
     from scope_wave_saver.capture import Capture
     from scope_wave_saver.lecroy import SimBus, SimScope
     from scope_wave_saver.link import Link
@@ -32,7 +32,8 @@ def _run(sim_seq, gate_s, cases=(0, 1), pre=False, gate_fail=None, extra_nvme=No
     for ln in list(links.values()) + [psu]:
         ln.start()
         assert ln.wait_up(timeout=10)
-    p = p or {"vin": "12", "t": "10/20", "on0": "0.2s"}
+    # 0.130：Test ID 11 改成主機開著認碟（認不到先 link reset），這裡測通用的「認到才跑」→ 改用 Test ID 10（U.2 12 V）
+    p = p or {"vin": "12", "pct": "90/100/110", "dwell": "0.05s"}
     cfg = dict(count=len(cases), trig_timeout_s=0, base=tempfile.mkdtemp(), prefix="g",
                chans={"8208HD": [(8, "RSTn")], "6104B": [(1, "VIN")]},
                fmt={"png": True, "trc": False, "csv": True, "npz": False}, legend="",
@@ -143,9 +144,8 @@ class RebootEachCaseTest(unittest.TestCase):
                 calls.append(during_off())
             return True, "測試主機已重開（模擬）"
         ev = []
-        # 0.129：Test ID 11 改成主機一直開著（case 間不重開）→ 這個通用功能改用 Test ID 10（U.2 12 V）測
-        cap, rows, logs = _run("ok,ok,ok,ok", gate_s=30, cases=(0, 1, 2), extra_nvme={"reboot_each": fake_reboot}, events=ev,
-                               tpl="SV10", p={"vin": "12", "pct": "90/100/110", "dwell": "0.05s"})
+        # 0.129：Test ID 11 改成主機一直開著（case 間不重開）→ 這個通用功能用 Test ID 10（U.2 12 V）測
+        cap, rows, logs = _run("ok,ok,ok,ok", gate_s=30, cases=(0, 1, 2), extra_nvme={"reboot_each": fake_reboot}, events=ev)
         # 12-07：重開主機的進度帶「下一個」case → UI 不會把剛跑完那列蓋成「▶ 認碟中 0:00」
         pr = [d for k, d in ev if k == "progress"]
         rb = [i for i, d in enumerate(pr) if d.get("state") == "reboot"]

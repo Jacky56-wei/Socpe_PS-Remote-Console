@@ -97,17 +97,19 @@ def _cap(t_list="40/730"):
 class CaseFlow(unittest.TestCase):
     def setUp(self):
         self._pend = C._tb_pending_path
-        C._tb_pending_path = lambda: os.path.join(os.path.dirname(__file__), "_tmp_tb_pending_tid11.json")
+        C._tb_pending_path = lambda role="slave": os.path.join(os.path.dirname(__file__), f"_tmp_tb_pending_tid11_{role}.json")
 
     def tearDown(self):
-        try:
-            os.remove(C._tb_pending_path())
-        except OSError:
-            pass
+        for role in ("slave", "master"):
+            try:
+                os.remove(C._tb_pending_path(role))
+            except OSError:
+                pass
         C._tb_pending_path = self._pend
 
     def test_t_off_and_timebase(self):
         cap = _cap()
+        cap._arb_on = lambda: True                                            # 實機（不是示範模式）→ 主收輔 AUX OUT
         self.assertAlmostEqual(cap._tid11_t(1), 0.04)
         self.assertAlmostEqual(cap._tid11_t(2), 0.73)
         ss = cap.links["slave"]
@@ -115,9 +117,12 @@ class CaseFlow(unittest.TestCase):
         self.assertEqual((ss.td, ss.dl), (0.05, -0.15))
         cap._case_timebase(2)
         self.assertEqual((ss.td, ss.dl), (0.2, -0.6))
+        ms = cap.links["master"]
+        self.assertEqual((ms.td, ms.dl), (0.2, -0.6))                         # 0.130：主時基跟輔一樣（OFF 那一刻對齊）
         self.assertTrue(any("OFF t 730 ms" in x for x in cap.logs), cap.logs)
         cap._restore_timebase()
         self.assertEqual((ss.td, ss.dl), (0.05, -0.15))
+        self.assertEqual((ms.td, ms.dl), (0.01, -0.0016))                     # 主改回使用者時基
 
     def test_gate_before_off(self):
         cap = _cap()
@@ -188,6 +193,7 @@ class HostOnFlow(unittest.TestCase):
             cap.reboots.append(kw)
             cap._nv.after = True
             return True, "重開 OK"
+        cap.lr_after = NV.DROP
         cap.cfg["nvme"] = {"gate": True, "gate_s": 0.2, "gate_fail": gate_fail, "reboot": reboot,
                            "reboot_each": reboot}
 
@@ -202,7 +208,14 @@ class HostOnFlow(unittest.TestCase):
 
             def wait(self, seq):
                 return {"result": NV.OK, "found": 1} if self.after else {"result": NV.DROP, "found": 0}
+
+            def link_reset_check(self, seq, bdfs=None):
+                self.kicks.append("link reset")
+                ok = cap.lr_after == NV.OK
+                return True, "0000:01:00.0 上一層 0000:00:01.1 Secondary Bus Reset → rescan", (
+                    {"result": NV.OK, "found": 1, "link": "32GT/s x4"} if ok else {"result": NV.DROP, "found": 0})
         cap._nv = _NV()
+        cap._nv.kicks = []
         return cap, NV
 
     def test_no_hotplug_off_for_tid11(self):
@@ -226,7 +239,28 @@ class HostOnFlow(unittest.TestCase):
         self.assertEqual(res["reboot"]["after"], NV.OK)                       # 重開後認到（給下一個 case）
         self.assertIn("主機沒重開，VIN 回復後", res["detail"])
         self.assertFalse(cap._nohot)                                          # 不切成「主機關著上電」
-        self.assertGreaterEqual(len([k for k in cap._nv.kicks if k == "等認到才跑下一個"]), 1)   # 有先主機開著 rescan
+        self.assertEqual(cap._nv.kicks[0], "link reset")                     # 0.130：先 link reset 再認碟
+        self.assertEqual(res["link_reset"]["after"], NV.DROP)
+        self.assertIn("link reset（Secondary Bus Reset）後仍認不到", res["detail"])
+        self.assertIn("重開測試主機後認到 OK", res["detail"])
+
+    def test_link_reset_recovers_no_reboot(self):
+        """12-15 使用者：「認到：記 pass，註明『link reset 後認到、不用重開主機』」"""
+        cap, NV = self._cap()
+        cap.lr_after = NV.OK
+        res = cap._nvme_gate(4, {"result": NV.DROP, "found": 0, "attempts": 2})
+        self.assertEqual(res["result"], NV.OK)                                # link reset 後認到 = PASS
+        self.assertEqual(cap.gate_fails, [])
+        self.assertEqual(res["link_reset"]["first"], NV.DROP)
+        self.assertIn("自動認碟 2 次認不到 → link reset 後認到、不用重開主機", res["detail"])
+        self.assertEqual(cap.reboots, [])                                     # link reset 就回來 → 不重開主機
+
+    def test_stop_keeps_scene(self):
+        cap, NV = self._cap(gate_fail="stop")
+        res = cap._nvme_gate(5, {"result": NV.DROP, "found": 0})
+        self.assertNotIn("link reset", cap._nv.kicks)                         # 「停止」= 留現場，不 link reset、不重開
+        self.assertEqual(cap.reboots, [])
+        self.assertTrue(cap.stop_evt.is_set())
 
     def test_found_after_arb_is_pass(self):
         cap, NV = self._cap()
@@ -238,6 +272,105 @@ class HostOnFlow(unittest.TestCase):
         cap, _NV = self._cap()
         cap._reboot_between(1, 5)
         self.assertEqual(cap.reboots, [])
+
+
+class RevSync(unittest.TestCase):
+    """0.130（12-15「直接做」「6104 aux out to 8208 ext 明天 cable 加上」）：輔 VIN ↓ → AUX OUT → 主 EXT，兩台在 OFF 那一刻對齊"""
+    def _cap(self):
+        cap = _cap()
+        cap._arb_on = lambda: True
+        cap.links["slave"].dev = type("D", (), {"sim": False})()
+        cap.links["master"].dev = type("D", (), {"sim": False})()
+        return cap
+
+    def test_trigger_cmds(self):
+        cap = self._cap()
+        self.assertTrue(cap._rev_sync())
+        ms, ss = cap.links["master"], cap.links["slave"]
+        cap._apply_trig(ms)
+        self.assertEqual(ms.sent[-3:], ["TRIG_SELECT EDGE,SR,EX10,HT,OFF", "EX10:TRIG_LEVEL 0.5", "EX10:TRIG_SLOPE POS"])
+        cap._apply_slave_trig(ss)
+        self.assertIn("TRIG_SELECT EDGE,SR,C1,HT,OFF", ss.sent)                # 輔 C1 VIN ↓
+        self.assertIn("AUXILIARY_OUTPUT TRIGGER_OUT", ss.sent)                 # 輔 AUX OUT = Trigger Out
+        self.assertTrue(any("6104B 背板 AUX OUT ──BNC── 8208HD EXT" in x for x in cap.logs), cap.logs)
+
+    def test_fallback_and_demo(self):
+        cap = self._cap()
+        cap._rev_off = True                                                    # 線沒接 → 之後主改回 RSTn ↓
+        self.assertFalse(cap._rev_sync())
+        ms = cap.links["master"]
+        cap._apply_trig(ms)
+        self.assertNotIn("TRIG_SELECT EDGE,SR,EX10,HT,OFF", ms.sent)
+        demo = _cap()
+        demo._arb_on = lambda: True
+        demo.links["master"].dev = type("D", (), {"sim": True})()
+        self.assertFalse(demo._rev_sync())                                     # 示範模式不用
+
+    def test_rstn_dropped(self):
+        cap = self._cap()
+        cap.cfg["chans"]["8208HD"] = [(8, "RSTn")]
+        t = np.linspace(-0.1, 0.4, 5001)
+        hi = np.full_like(t, 1.8)
+        self.assertFalse(cap._rstn_dropped({("8208HD", 8): (t, hi)}))         # 一直 H = 沒 reset
+        lo = np.where((t > 0.2) & (t < 0.25), 0.0, 1.8)
+        self.assertTrue(cap._rstn_dropped({("8208HD", 8): (t, lo)}))          # OFF 後拉低 = reset
+        self.assertIsNone(cap._rstn_dropped({}))
+
+    def test_brownout_reset_unknown(self):
+        cap = self._cap()
+        cap._m_reset = None
+        cap.cfg["chans"]["6104B"] = [(1, "VIN"), (2, "VBUS"), (3, "BUSPG")]
+        t = np.linspace(-0.1, 0.4, 5001)
+        off = (t >= 0.0) & (t < 0.01)
+        w = {("6104B", 1): (t, np.where(off, 0.0, 3.3)), ("6104B", 2): (t, np.where(off, 2.91, 3.25)),
+             ("6104B", 3): (t, np.where(off, 0.0, 3.3))}
+        r = cap._brownout(1, w, True)
+        self.assertIsNone(r["reset"])
+        self.assertIn("不確定", r["verdict"])
+
+    def test_wiring_note(self):
+        from scope_wave_saver import wiringspec as WS
+        sec = WS.guide_sections({"arb": {"chans": [{"tpl": "SV11", "p": {"vin": "3.3"}}]}, "chans": {}})
+        txt = "\n".join(x for _h, ls in sec for x in ls)
+        self.assertIn("6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT", txt)
+
+
+class LinkResetHost(unittest.TestCase):
+    """0.130 nvmehost.link_reset：Linux 測試主機對碟上一層 PCIe 埠做 Secondary Bus Reset 再 rescan"""
+    class _H:
+        def __init__(self, out="RP=0000:00:01.1", rc=0, win=False):
+            self.out, self.rc, self.cmds, self.is_windows = out, rc, [], win
+
+        def run(self, cmd, timeout=30):
+            self.cmds.append((cmd, timeout))
+            return self.rc, self.out, ""
+
+    def test_ok(self):
+        from scope_wave_saver import nvmehost as NH
+        h = self._H()
+        ok, msg = NH.link_reset(h, ["0000:01:00.0"])
+        self.assertTrue(ok, msg)
+        self.assertIn("0000:00:01.1 Secondary Bus Reset", msg)
+        cmd = h.cmds[0][0]
+        self.assertIn("bdf=0000:01:00.0; bus=1", cmd)
+        self.assertIn("setpci -s $rp 3e.w=40:40", cmd)                         # Bridge Control bit 6 = 1
+        self.assertIn("setpci -s $rp 3e.w=00:40", cmd)                         # 再放 0
+        self.assertIn("/sys/bus/pci/rescan", cmd)
+        self.assertGreaterEqual(h.cmds[0][1], 60)
+
+    def test_errors(self):
+        from scope_wave_saver import nvmehost as NH
+        self.assertFalse(NH.link_reset(self._H("NO_ROOT_PORT", 3), ["0000:01:00.0"])[0])
+        self.assertIn("setpci 失敗", NH.link_reset(self._H("SETPCI_FAIL", 4), ["0000:01:00.0"])[1])
+        self.assertFalse(NH.link_reset(self._H(), [])[0])                      # 不知道 BDF
+        self.assertFalse(NH.link_reset(self._H(win=True), ["0000:01:00.0"])[0])   # Windows 不支援
+
+    def test_auto_rescan_demo(self):
+        from scope_wave_saver import nvmecheck as NC
+        ar = NC.AutoRescan({"on": True, "auto": True, "sim": True}, log=lambda *_: None)
+        ok, msg, res = ar.link_reset_check(1, ["0000:01:00.0"])
+        self.assertTrue(ok, msg)
+        self.assertEqual(res["phase"], "link reset 後")
 
 
 class GuiSlope(unittest.TestCase):
