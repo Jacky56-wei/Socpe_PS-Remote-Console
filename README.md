@@ -9,6 +9,24 @@
 
 ## 更新紀錄
 
+## 0.132 全部 Test ID 的 case ARB 一個 Excel，一次匯入（2026-12-15）
+
+使用者：「ARB test case 優化用 excel 一次性匯入所有行為 by each test id test case」
+
+- 以前：「⇩ 匯出…／⇧ 匯入…」一次只處理目前的 Test ID（每個 case 一張工作表 Case01…），改 7 個 Test ID 要匯出、匯入 7 次。
+- 新按鈕「⇩ 全部 Test ID…」（case 表上方，在「⇩ 匯出…」旁邊）：
+  - Test ID 3／4／5／10／11／12／13 的每個 case 存成一個 Excel（`全部TestID_ARB.xlsx`）。
+  - 「總表」：Test ID、名稱、Case、條件、Point、長度、已編輯、工作表。工作表名稱可以點，直接跳過去。
+  - 每個 case 一張工作表 `TID11_Case01`…，內容跟原本一樣是 N6705 ARB 點表（VALUE／TIME／TRIGGER），用目前各 Test ID 的參數和已編輯的 case 匯出。
+- 「⇧ 匯入…」選這個檔：
+  - 依工作表名稱的 Test ID＋Case，一次套回所有 Test ID 的各 case，同樣檢查 N6705 限制。
+  - 沒改的 case 不標「已編輯」；log 列出各 Test ID 套了幾個。
+  - 切到別的 Test ID，剛匯入的覆寫還在。
+  - 舊的單一 Test ID 檔（Case01…）照樣套到目前的 Test ID。
+- 測試：
+  - `tests/test_arb_xlsx_all.py`：工作表名稱、全部匯出再讀回跟 CSV 一樣、改格子讀到新值、總表連結、舊檔照讀。
+  - `tests/gui_smoke_simple.py`：「⇩ 全部 Test ID…」按鈕真的有顯示，同一列按鈕沒被擠掉；全部匯出 → 改 Test ID 5、11 各一個 case → 一次匯入兩個都套上 → 切到 Test ID 5 還在。
+
 ## 0.131 Test ID 11：「認不到時」設「停止」也先 link reset 再判（2026-12-15）
 
 使用者：「check 現在測試」

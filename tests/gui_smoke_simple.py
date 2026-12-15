@@ -234,6 +234,46 @@ class SimpleGuiTest(unittest.TestCase):
         a._case_ovr_clear()
         self.assertEqual(a.tv_case.item("1", "values")[5], "Test ID 定義")
 
+    def test_case_arb_export_all_import(self):
+        """0.132（12-15「ARB test case 優化用 excel 一次性匯入所有行為 by each test id test case」）：
+        「⇩ 全部 Test ID…」按鈕真的有顯示；全部 Test ID 一個 Excel → 改 Test ID 5、11 各一個 case → 一次匯入兩個都套上；
+        切到 Test ID 5 覆寫還在"""
+        a = self.app
+        a._pick_tpl("SV11")
+        self._spin(0.6)
+        for w in (a.btn_case_exp_all, a.btn_case_exp, a.btn_case_imp):
+            self.assertTrue(self._shown(w), w)
+            self.assertGreater(w.winfo_width(), 20, w)
+        bar = a.nametowidget(a.btn_case_exp_all.winfo_parent())      # 同一列的按鈕（全選／全不選／還原全部…）沒被擠掉
+        for w in bar.winfo_children():
+            if w.winfo_class() == "TButton":
+                self.assertTrue(self._shown(w) and w.winfo_width() > 20, w.cget("text"))
+        x0 = min(w.winfo_rootx() for w in bar.winfo_children() if w.winfo_class() == "TButton")
+        self.assertGreaterEqual(x0, bar.winfo_rootx())                # 沒有跑出左邊界
+        x = os.path.join(self.tmp, "全部TestID_ARB.xlsx")
+        self.assertEqual(a._case_export_all(x), [x])
+        from openpyxl import load_workbook
+        wb = load_workbook(x)
+        tids = sorted({int(n.split("_")[0][3:]) for n in wb.sheetnames if n.startswith("TID")})
+        self.assertEqual(tids, [3, 4, 5, 10, 11, 12, 13])
+        for nm in ("TID11_Case02", "TID5_Case01"):
+            ws = wb[nm]
+            r0 = next(r for r in range(1, ws.max_row + 1) if ws.cell(r, 1).value == "VALUE")
+            ws.cell(r0 + 1, 1).value = 1.234
+        wb.save(x)
+        self.assertEqual(a._case_import([x]), 2)                  # 其他 case 跟定義一樣 → 不標
+        self.assertEqual(a.tv_case.item("1", "values")[5], "✎ 已編輯")
+        self.assertEqual(a.tv_case.item("0", "values")[5], "Test ID 定義")
+        self.assertEqual(sorted(a._case_ovr.get("SV5", {})), ["0"])
+        a._pick_tpl("SV5")
+        self._spin(0.6)
+        self.assertEqual(a.tv_case.item("0", "values")[5], "✎ 已編輯")   # 切過去覆寫還在
+        self.assertEqual(a.tv_case.item("1", "values")[5], "Test ID 定義")
+        a._case_ovr_clear()
+        a._pick_tpl("SV11")
+        self._spin(0.3)
+        a._case_ovr_clear()
+
     def test_rail_table_after_capture(self):
         """各 rail Rise／Fall／Δt 整理表：擷取後有 12 條 rail、表頭短到不用橫捲"""
         import time
