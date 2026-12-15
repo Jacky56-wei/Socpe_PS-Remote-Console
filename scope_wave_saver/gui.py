@@ -732,6 +732,11 @@ class WaveSaverUI(tk.Tk):
         self.v_ff_note = tk.StringVar(self, value="")
         self.lb_ff_note = ttk.Label(ffr, textvariable=self.v_ff_note, foreground="#57606a")
         self.lb_ff_note.pack(side="left", padx=(10, 0))
+        # 0.133（12-15 使用者：「測試進度預估完成時間，開始測試後，出現並放在 DUT 選項旁空白處」）：開始測試才 pack
+        self.v_eta = tk.StringVar(self, value="")
+        self.lb_eta = tk.Label(ffr, textvariable=self.v_eta, font=(self.fam, 13, "bold"), fg="#0958d9", bg="#E6F0FF",
+                               padx=12, pady=6, justify="left")
+        self.Tip(self.lb_eta, "預估完成時間：每次擷取的時間先用預估值，跑完第一個之後改用這次實際的平均；排程 → 全部 Test ID 跑完的時間")
         self.Tip(ffr, "選 DUT 規格 → 各 Test ID 的 VIN、Test ID 5 Reset 門檻／步階（含半掉電）、Test ID 10 margin %、"
                       "Test ID 12 case 5–10 dip 一次換好；報告 spec 對比 M.2 對 PJ2（MP5519／RT5147）、U.2 對 EQ1（SGM41664／R3150）。\n"
                       f"每次開程式預設 M.2；選 M.2 時 N6705 任何設定 > {T.M2_MAX_V:g} V 一律拒絕。")
@@ -981,6 +986,55 @@ class WaveSaverUI(tk.Tk):
         d = (t.date() - today).days
         return t.strftime("%H:%M") if d <= 0 else ("明天 " if d == 1 else t.strftime("%m/%d ")) + t.strftime("%H:%M")
 
+    def _eta_text(self):
+        """0.133 → 「⏱ 預估完成 10:46（剩約 27 分）　排程 1/2 · 第 3 / 20 次」；沒在測試 → None"""
+        cap = self.cap
+        running = cap is not None and cap.running
+        s = getattr(self, "_sched", None)
+        now = time.time()
+        N = int(((cap.cfg or {}) if cap is not None else {}).get("count") or 0)
+        done = int(getattr(cap, "done", 0) or 0) if cap is not None else 0
+        where = f"第 {min(done + 1, N)} / {N} 次" if running and N > 0 else ""
+        if s is not None:
+            eta = self._sched_eta(s["items"])
+            if not eta:
+                return None
+            at = eta[-1][1]
+            where = f"排程 {s['i'] + 1}/{len(s['items'])}" + (f" · {where}" if where else "")
+        elif running:
+            if N <= 0:
+                return "⏱ 一直跑到按停止（沒有預估完成時間）"
+            t00 = getattr(self, "_run_t00", None)
+            per = ((time.monotonic() - t00) / done) if done and t00 is not None else self._sched_per_cap()
+            at = now + max(N - done, 0) * per
+        else:
+            return None
+        return f"⏱ 預估完成 {self._at_txt(at)}（剩約 {self._dur_txt(max(at - now, 0))}）" + (f"　{where}" if where else "")
+
+    def _eta_show(self, final=None):
+        """0.133：DUT 規格旁的預估完成時間。final = 結束時的文字（完成／停止）；沒在測試又沒有 final → 不動"""
+        lb = getattr(self, "lb_eta", None)
+        if lb is None:
+            return
+        txt = final if final is not None else self._eta_text()
+        if txt is None:
+            return
+        self.v_eta.set(txt)
+        lb.configure(fg="#0958d9" if final is None else ("#1a7f37" if txt.startswith("✓") else "#57606a"),
+                     bg="#E6F0FF" if final is None else ("#DAFBE1" if txt.startswith("✓") else "#EEF1F4"))
+        try:
+            if not lb.winfo_ismapped():
+                lb.pack(side="left", padx=(18, 0))
+        except tk.TclError:
+            pass
+
+    def _eta_final(self, ok, t0_mono=None):
+        """測試結束（沒有下一個排程項）→ 「✓ 完成 20:15（共 27 分）」／「■ 已停止 20:15」"""
+        import datetime as _dt
+        now = _dt.datetime.now().strftime("%H:%M")
+        el = f"（共 {self._dur_txt(time.monotonic() - t0_mono)}）" if t0_mono is not None else ""
+        self._eta_show(final=f"✓ 完成 {now}{el}" if ok else f"■ 已停止 {now}{el}")
+
     def _sched_eta(self, items):
         """每一項 → (估計秒數, 預計完成時刻 epoch, case 數)。跑中：目前這項用剩下的次數，之前的用實際完成時間"""
         s = getattr(self, "_sched", None)
@@ -1105,6 +1159,7 @@ class WaveSaverUI(tk.Tk):
 
     def _sched_end(self, msg):
         s, self._sched = self._sched, None
+        self._eta_final(msg.startswith("✓"), (s or {}).get("t0"))
         try:
             self.btn_sched.configure(state="normal")
         except tk.TclError:
@@ -4352,6 +4407,7 @@ class WaveSaverUI(tk.Tk):
         self.v_rail_note.set("擷取中…")
         self.cap.start()
         self._prog_tick()                 # 要在 cap.start() 之後：之前 running 還是 False，計時器一開始就停掉（12-04 實機）
+        self._eta_show()                  # 0.133：開始測試 → DUT 規格旁出現預估完成時間
 
     def _wiring_spec(self, cfg):
         from . import wiringspec as WS
@@ -4547,6 +4603,7 @@ class WaveSaverUI(tk.Tk):
             self.v_prog.set(self._prog_text(d.get("n", 0), N, st, d.get("msg", ""), d))
             if self._run_t0 is not None:
                 self._case_mark(self._run_case, f"▶ {self.STATE_SHORT.get(st, st)} {self._mmss(self._run_t0)}", "st_run")
+        self._eta_show()
         try:
             self.after(1000, self._prog_tick)
         except tk.TclError:
@@ -4722,6 +4779,9 @@ class WaveSaverUI(tk.Tk):
                 self.v_status.set(f"✗ 擷取停止：{d.get('msg', '')}")
             if getattr(self, "_sched", None) is not None and not self._temp_active:
                 self._sched_after(kind, stopped_here=drop_stop)
+            elif not self._temp_active:                       # 0.133：單次測試結束 → 完成／停止
+                stopped = bool(getattr(getattr(self.cap, "stop_evt", None), "is_set", lambda: False)())
+                self._eta_final(kind == "finished" and not drop_stop and not stopped, getattr(self, "_run_t00", None))
 
     def pick_run_dir(self, ask=None):
         """12-09：匯出 HTML 前選整輪資料夾（預設最近一次擷取；重開程式後、或資料夾搬走了也能重產）→ 路徑／""（取消、不是整輪資料夾）"""
