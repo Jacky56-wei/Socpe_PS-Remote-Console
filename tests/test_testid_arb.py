@@ -75,17 +75,19 @@ class TestIdTemplateTest(unittest.TestCase):
         self.assertEqual(got, [v for _pct, v in SV.MARGIN])
         self.assertAlmostEqual(T.vmax("SV10", p), 14.4)
 
-    def test_sv11_off_first_then_on_t(self):
-        c = T.build("SV11", _defaults("SV11"), idx=4)   # case 5：t 150 ms
-        self.assertEqual(c.steps[0][0], 0.0)            # 先 OFF（t 計時起點前）
+    def test_sv11_on_off_t_back_to_vin(self):
+        """0.128（12-15「Test ID 11 on-off-on 要回到 dut 供電電壓」）：VIN 停留 → 0 V OFF t → 回到 VIN（保持）"""
+        c = T.build("SV11", _defaults("SV11"), idx=4)   # case 5：OFF t 150 ms
+        self.assertEqual(c.steps[0][0], 12.0)           # DUT 供電電壓
         self.assertAlmostEqual(c.steps[0][1], 2.0)
-        self.assertEqual(c.steps[1][0], 12.0)
-        self.assertAlmostEqual(c.steps[1][1], 0.150)    # ON t
-        self.assertEqual(c.steps[2][0], 0.0)            # OFF 2 s
-        self.assertAlmostEqual(c.steps[2][1], 2.0)
+        self.assertEqual(c.steps[1][0], 0.0)            # OFF t
+        self.assertAlmostEqual(c.steps[1][1], 0.150)
+        self.assertEqual(c.steps[2][0], 12.0)           # 回到 DUT 供電電壓
+        self.assertEqual(len(c.steps), 3)
+        self.assertTrue(c.last_value)
         d = T.describe("SV11", _defaults("SV11"), 4)
         self.assertEqual((d["test_id"], d["case"]), (11, 5))
-        self.assertIn("boost", d["point"])
+        self.assertIn("OFF t 150 ms", d["point"])
 
     def test_sv5_steps_cross_reset_threshold(self):
         p = _defaults("SV5")
@@ -234,14 +236,14 @@ class ForcedCaptureTest(unittest.TestCase):
             return list(csv.DictReader(f))
 
     def test_sv11_vin_on_width(self):
-        """12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ 每次擷取 P 量測多一列 VIN WID（ON 時間）"""
+        """12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ 每次擷取 P 量測多一列 VIN WID（0.128 起 = OFF 時間）"""
         p = _defaults("SV11", t="150")
         cap, logs = self._run("SV11", p)
         rows = self._rows(cap, "P量測整理.csv")
         wid = [r for r in rows if r["參數"] == "WID"]
         self.assertTrue(wid, [r["參數"] for r in rows][:12])
         self.assertTrue(all(r["示波器"] == "6104B" and r["訊號"] == "VIN" and r["P"] == "P7" for r in wid), wid[:1])
-        self.assertTrue(any("VIN ON 時間" in x for x in logs), logs[-8:])
+        self.assertTrue(any("VIN OFF 時間" in x for x in logs), logs[-8:])
 
     def test_sv10_no_trigger_forced_and_saved(self):
         p = _defaults("SV10", pct="90/110", dwell="0.05s")
@@ -281,15 +283,15 @@ class ForcedCaptureTest(unittest.TestCase):
         self.assertEqual(glob.glob(os.path.join(cap.run_dir, "000*_*")), [])
         self.assertFalse(any("Auto scale" in x for x in logs))
 
-    def test_sv11_triggered_and_na_rows(self):
-        p = _defaults("SV11", t="10", off="0.2s")
-        cap, _logs = self._run("SV11", p)
+    def test_sv11_slave_vin_trigger_no_na_rows(self):
+        """0.128：輔 VIN ↓ 自己觸發（OFF 那一刻）；case 編號 = OFF t 順序，不再補舊表 case 7–10 的 N/A 列"""
+        p = _defaults("SV11", t="10", on0="0.2s")
+        cap, logs = self._run("SV11", p)
         rows = self._rows(cap, "TestID_結果.csv")
-        self.assertEqual(rows[0]["觸發"], "主觸發")
-        self.assertEqual(rows[0]["Point"], "Immediate after ON (1)")
-        self.assertEqual([r["Case"] for r in rows[1:]], ["7", "8", "9", "10"])
-        self.assertTrue(all(r["PC recognition"] == "N/A" and "UART" in r["Notes"] for r in rows[1:]))
-
+        self.assertEqual([r["Case"] for r in rows], ["1"])
+        self.assertIn("OFF t 10 ms", rows[0]["Point"])
+        self.assertTrue(rows[0]["觸發"].startswith("輔 VIN ↓ 觸發"), rows[0]["觸發"])
+        self.assertTrue(any("Test ID 11：輔 6104B 改用 C1 VIN 下降" in x for x in logs), logs[-12:])
 
 if __name__ == "__main__":
     unittest.main()

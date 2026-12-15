@@ -9,6 +9,27 @@
 
 ## 更新紀錄
 
+## 0.128 Test ID 11 ON-OFF-ON 改成 DUT 供電電壓 → OFF t → 回到供電電壓，觸發在 OFF 那一刻（2026-12-15）
+
+使用者：「Test ID 11 on-off-on 要回到 dut 供電電壓」「pattern 要改」→ 選「3.3 V → OFF t → 回 3.3 V（觸發在 OFF 那一刻）」
+
+- ARB pattern（`arbtpl` SV11）：
+  - 新：VIN（DUT 供電電壓）停「OFF 前 ON 停留」（預設 2 s）→ 0 V 停 OFF t → 回到 VIN 並保持（ARB 結束停在 VIN，DUT 繼續有電）。
+  - 舊（0.127 以前）：0 V 2 s → VIN 維持 t → 0 V 2 s → VIN。
+  - 參數「t ON 時間」改成「t OFF 時間（ms）」，值照用（例 10/20/…/1000）；「OFF 時間」改成「OFF 前 ON 停留」。
+  - case 名稱改「OFF t 10 ms」等；舊 pattern 匯入／編輯過的 case（第一段是 0 V）不再套用，改用新 pattern。
+- 觸發（`capture`）：
+  - 輔 6104B 改用 C1 VIN 下降（標稱 95 %）自己觸發 = OFF 那一刻（同 Test ID 12）；主照舊 RSTn ↓。
+  - OFF 比 PLP 撐住短 → DUT 不 reset、主不觸發 → 主強制擷取，輔波形照存（兩台時間不對齊，報告圖標註）。
+  - 輔觸發點第 2 格（標準 0.05 s/div、Delay −0.15 s：前 100 ms、後 400 ms）；每個 case 依 OFF t 開時基，觸發後包住 1.3 × OFF t ＋ 100 ms（例 OFF 730 ms → 0.2 s/div）。
+  - P Mean 兩台都取觸發前（OFF 前的 DUT 供電電壓）。
+  - 拿掉舊的「學 OFF → RSTn ↓ 時間」與「Mean 取 VIN ON 那段」。
+- 量測：
+  - 輔 VIN Width 照留：LeCroy Width 看第一個轉態（HDO6000 操作手冊：第一個是下降 → 量下降到上升）→ 量到的就是 VIN OFF 時間；PC 計算改成同一規則。
+  - 跑 Test ID 12 的 VIN dip 分析（VBUS 最低／反彈／回升、BUSPG、DUT 有沒有 reset、判讀）。
+- 報告：Test ID 11 說明、判定說明改新 pattern；摘要「關鍵實測」改「VIN OFF x ms｜判讀」（舊資料照舊顯示 VIN ON／OFF→RSTn↓）。
+- 測試：`tests/test_tid11_off_trigger.py` 改寫（pattern 三段、舊匯入不套用、時基、Mean 在 OFF 前、輔 VIN ↓ 觸發、Width = OFF 時間）。
+
 ## 0.125 N6705 下載 ARB 前先清掉舊錯誤、下載報錯自動重下載一次；斷線重做 case 時先等主機開機連回，不在開機自檢中途強制關機（2026-12-11）
 
 使用者：「中止?」「為何第一個 case 又跑了」「示波器圖」

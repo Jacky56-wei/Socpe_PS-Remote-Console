@@ -18,7 +18,9 @@ Test ID（2026-11-29 使用者：「這個 UI tool 定義給 3/5/10/11/12 用即
         Rise／Fall、Δt（Rail 時序整理）與設計值；流程、波形、報告同 Test ID 3 的一個 t1（標籤也寫「t1 … ms Ramp up／down」）
   SV5   Reset IC：Falling 階梯（VIN → 結束 V）、Rising 階梯（0 → 結束 V），每階 = 步階 V × 停留（STA；預設 resetprofile.PARAMS）
   SV10  Voltage margin：80–120 % 每個準位一次（vinsv.margin_levels；12 V 用表列電壓），停留後維持該準位
-  SV11  Instant ON/OFF：0 V OFF → VIN 維持 t → 0 V 2 s → VIN（vinsv.instant_steps；case 1–6，7–10 需 DUT UART → N/A）
+  SV11  Instant ON/OFF：0.128（12-15 使用者：「Test ID 11 on-off-on 要回到 dut 供電電壓」「pattern 要改」→ 選「3.3 V → OFF t
+        → 回 3.3 V」）：VIN（DUT 供電電壓）ON 停留 → 0 V OFF t → 回到 VIN 並保持（ARB 結束停在最後值）；t = OFF 時間。
+        舊版（0.127 以前）是 0 V 2 s → VIN 維持 t → 0 V 2 s → VIN（t = ON 時間，vinsv.instant_steps）
   SV12  Brownout：intermediate potential 4 個 pattern（vinsv.id12_pattern_steps，6 V／3.3 V 板 1.65 V，cycle 預設 10）
   SV13  PWRDIS（12-09 使用者：「把 pwrdis 加進來這個 UI 內，會透過 6705 ARB 去控制 pwrdis，M.2 會由主板供電」）：
         N6705 的 PWRDIS 通道只打 PWRDIS（L = 0 V 不 disable、H = 3.3 V disable）。
@@ -73,8 +75,8 @@ FIELDS = {
     "SV10": [("vin", "VIN 標稱", VIN_DEF, "V", False),
              ("pct", "VIN margin %", "90/92.5/95/100/105/107.5/110", "", True),
              ("dwell", "每個準位停留", "3s", "s", False)],
-    "SV11": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("t", "t ON 時間（ms）", "10/20/30/40/150/250", "", True),
-             ("off", "OFF 時間", "2s", "s", False)],
+    "SV11": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("t", "t OFF 時間（ms）", "10/20/30/40/150/250", "", True),
+             ("on0", "OFF 前 ON 停留", "2s", "s", False)],
     # 0.116（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」）：1–4 規範＋5–10 看 PLP 門檻／撐住時間（ID12_EXTRA）
     "SV12": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("pat", "Pattern", "1/2/3/4/5/6/7/8/9/10", "", True),
              ("cyc", "Cycle 次數", "10", "n", False)],
@@ -330,14 +332,16 @@ def tid_cases(tpl, p):
                                                                                 [v, dwell, 0, f"VIN {pct:g} %"]], ch, v, True)})
         return out
     if tpl == "SV11":
-        off = num(p.get("off", "2s"), "s")
-        pts = {round(t_ms / 1000.0, 9): (no, pt) for no, t_ms, pt in SV.ID11_CASES}
+        # 0.128（12-15 使用者：「Test ID 11 on-off-on 要回到 dut 供電電壓」「pattern 要改」→ 選「3.3 V → OFF t → 回 3.3 V」）：
+        # VIN（DUT 供電電壓）ON 停留 on0 → 0 V OFF t → 回到 VIN 並保持（ARB 結束停在最後值）。t = OFF 時間；
+        # 輔 6104B 用 VIN ↓ 自己觸發（OFF 那一刻），主照舊 RSTn ↓（OFF 比 PLP 撐住久才 reset）
+        on0 = num(p.get("on0", "2s"), "s")
         for k, t in enumerate(_ms_list(p.get("t", "")), 1):
-            no, pt = pts.get(round(t, 9), (None, f"t {t * 1e3:g} ms（使用者填入，非表上 case）"))
-            # 前面先 0 V（OFF 時間）→ ON 的那一刻 = t 計時起點（同 vinsv.id11_captest_config「VIN OFF 2 s → ON」）
-            steps = lambda t=t, pt=pt: ([[0.0, off, 0, "OFF（t 計時起點前）"]]
-                                        + SV.instant_steps(t, off_s=off, vin=vin, point=pt))
-            out.append({"case": no if no is not None else k, "label": f"t {t * 1e3:g} ms", "point": pt,
+            pt = f"VIN {vin:g} V → OFF t {t * 1e3:g} ms → 回到 {vin:g} V"
+            steps = lambda t=t: [[vin, on0, 0, f"ON {vin:g} V（DUT 供電電壓）"],
+                                 [0.0, t, 0, f"OFF t {t * 1e3:g} ms"],
+                                 [vin, SV.TOOL_DWELL_S, 0, f"回到 {vin:g} V（保持）"]]
+            out.append({"case": k, "label": f"OFF t {t * 1e3:g} ms", "point": pt,
                         "make": lambda ch, steps=steps: SV._udef("SV11", steps(), ch, vin, True)})
         return out
     if tpl == "SV12":
@@ -479,10 +483,26 @@ def n_sweep(tpl, p):
     return 1
 
 
+OLD_SV11_MARK = "OFF（t 計時起點前）"   # 0.127 以前 Test ID 11 pattern 第一段的註記（0 V → ON t → 0 V → ON）
+
+
 def case_override(p, idx):
-    """2026-12-02 使用者：「每個 test case ARB 可匯出編輯跟匯入」→ p["override"] = {"<idx>": ArbConfig.to_dict()}"""
+    """2026-12-02 使用者：「每個 test case ARB 可匯出編輯跟匯入」→ p["override"] = {"<idx>": ArbConfig.to_dict()}
+    0.128：Test ID 11 pattern 改成 ON → OFF t → ON；舊 pattern（第一段 0 V「OFF（t 計時起點前）」）改的 case 不再套用"""
     d = (p or {}).get("override") or {}
-    return d.get(str(idx)) or d.get(idx)
+    o = d.get(str(idx)) or d.get(idx)
+    if o and _old_sv11(o):
+        return None
+    return o
+
+
+def _old_sv11(o):
+    try:
+        st = (o or {}).get("steps") or []
+        return (o or {}).get("name") == "SV11" and bool(st) and float(st[0][0]) == 0.0 and \
+            len(st[0]) > 3 and str(st[0][3]).startswith(OLD_SV11_MARK)
+    except (TypeError, ValueError, IndexError):
+        return False
 
 
 def case_rows(tpl, p):
