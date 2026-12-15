@@ -21,6 +21,11 @@ SVG_NAME = "接線圖.svg"
 CAP_SUFFIX = "（依本輪設定自動產生）"
 
 
+# 0.130（12-15 使用者：「6104 aux out to 8208 ext 明天 cable 加上」）：Test ID 11 輔 VIN ↓ 觸發 → 輔 AUX OUT → 主 EXT
+REV_NOTE = ("Test ID 11 另接一條 BNC：6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（外部觸發輸入）。"
+            "輔在 OFF 那一刻（VIN ↓）觸發、同時觸發主，兩台時間對齊；沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓")
+
+
 def _num(x, dflt=0.0):
     try:
         return float(str(x).lower().replace("v", "").split("/")[0].strip())
@@ -115,6 +120,8 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
                         + ("；M.2 > 6 V 一律拒絕" if ff == "M2" else ""))
     if tpl == T.PWRDIS:
         notes.append("輔 6104B C4 平常是 IBUS（關閉）→ Test ID 13 探棒改勾 PWRDIS IO；程式自動打開 C4、名稱＋Label 改 PWRDIS，跑完改回 IBUS（關閉）")
+    if tpl == "SV11":
+        notes.append(REV_NOTE)
     rows_all = [(int(c), str(n), "") for m in chans for c, n in chans[m]]
     notes += [W.label_note(rows_all), W.GND_NOTE]
     n = (cfg.get("arb") or {}).get("nsweep") or 1
@@ -228,7 +235,8 @@ def guide_sections(cfg, relay=None):
     out.append(("3. 輔示波器 HDO6104B（SLAVE，USB 接中控 PC）", sl))
     out.append(("4. 主 → 輔觸發同步（BNC）",
                 ["8208HD 背板 AUX OUT（Trigger Out）──BNC── 6104B EXT（外部觸發輸入）",
-                 "程式連線後自動設定：主 TriggerOut、輔 EX10 0.5 V ↑；兩台時間軸才對得上"]))
+                 "程式連線後自動設定：主 TriggerOut、輔 EX10 0.5 V ↑；兩台時間軸才對得上"]
+                + ([REV_NOTE] if tpl == "SV11" else [])))
     rch = str(relay.get("ch") or "").strip()
     if rch and rch not in ("無", "0"):
         wr = str(relay.get("wr") or "NO").upper()

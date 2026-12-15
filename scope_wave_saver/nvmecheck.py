@@ -282,6 +282,7 @@ class AutoRescan:
         self._job = None            # (seq, thread, box)
         self._rng = random.Random(self.cfg.get("sim_seed"))
         self._seq_list = [s for s in str(self.cfg.get("sim_seq") or "").replace("，", ",").split(",") if s.strip()]
+        self.last_bdfs = []         # 0.130：最近一次認到的碟 PCIe 位址（link reset 用）
 
     @property
     def enabled(self):
@@ -312,11 +313,40 @@ class AutoRescan:
             except Exception:  # noqa: BLE001
                 pass
         if res is not None:
+            bd = [d.get("bdf") for d in res.get("drives") or [] if d.get("bdf")]
+            if bd:
+                self.last_bdfs = bd
             res["seq"], res["phase"] = seq, phase
             res["time"] = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
             if sim and scenario and scenario != "ok":
                 res["detail"] = (res.get("detail") or "") + f"（模擬情境：{scenario}）"
         box["res"] = res
+
+    def link_reset_check(self, seq, bdfs=None):
+        """0.130：主機開著認不到 → link reset（nvmehost.link_reset）→ 再 run_check（rescan＋輪詢＋判定），同步做完。
+        → (link reset 有沒有做成, 說明, 認碟結果 / None)"""
+        sim = bool(self.cfg.get("sim", True))
+        h, res = None, None
+        try:
+            h = NH.SimHost("ok") if sim else NH.agent_host(self.cfg.get("agent"))
+            ok, msg = NH.link_reset(h, bdfs if bdfs is not None else self.last_bdfs)
+            if ok:
+                n = dict(self.n, timeout_s=min(self.n["timeout_s"], 1.5)) if sim else self.n
+                slp = (lambda s: time.sleep(min(s, 0.15))) if sim else self.sleep
+                res = run_check(h, n, self.baseline, sleep=slp, stop_evt=self.stop_evt, log=self.log)
+        except Exception as e:  # noqa: BLE001
+            ok, msg = False, f"link reset 失敗：{type(e).__name__}: {e}"
+        finally:
+            try:
+                if h is not None:
+                    h.close()
+            except Exception:  # noqa: BLE001
+                pass
+        if res is not None:
+            res["seq"], res["phase"] = seq, "link reset 後"
+            res["time"] = _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")
+            self.write_log(res)
+        return ok, msg, res
 
     def kick(self, seq, phase, delay_s=0.0):
         """開始背景檢查。delay_s = 距離現在還要等多久才開始 rescan（含 settle）。"""

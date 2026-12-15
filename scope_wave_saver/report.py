@@ -1617,7 +1617,8 @@ _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝
          10: "每個 VIN 準位主機重開後認到碟、link 不低於開始前＝PASS；VIN 實測為輔示波器 P Mean（穩態段）；"
              "BUSPG ↓ = RSTn ↑ 後 BUSPG 拉低的時間、H = BUSPG 拉高到被 UVLO 拉低維持多久（UVLO PG，只記錄不判）。",
          11: "主機在 OS、認到碟 → ARB（VIN → OFF t → 回到 VIN）→ 主機不重開直接重掃：認到碟、link 不低於開始前＝PASS；"
-             "認不到＝FAIL（之後重開主機恢復，才跑下一個 case）；"
+             "認不到 → 先 link reset（Secondary Bus Reset）再認碟：認到、link 不低於開始前＝PASS（註明 link reset 後認到、不用重開主機）；"
+             "仍認不到＝FAIL（重開主機恢復，再跑下一個 case）；"
              "VIN OFF 時間為輔示波器 P7 Width−（WIDN，50 % 下降 → 上升）。",
          12: "每個 brownout pattern 後主機重開認到碟、link 不低於開始前＝PASS；"
              "VBUS 最低 = dip 後掉到最低、反彈 = 最低點後（VIN 還沒回來）回升到的值、回升 = VIN 回來後 VBUS 10–90 % 斜率；"

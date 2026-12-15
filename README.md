@@ -9,6 +9,34 @@
 
 ## 更新紀錄
 
+## 0.130 Test ID 11：認不到先 link reset 再認碟；輔 AUX OUT → 主 EXT，兩台都在 OFF 那一刻觸發（2026-12-15）
+
+使用者：（看到主機畫面 `nvme 0000:01:00.0: Unable to change power state from D3cold to D0, device inaccessible`）→ 兩個建議都「直接做」；「6104 aux out to 8208 ext 明天 cable 加上」
+
+- **認不到先 link reset**（`nvmehost.link_reset`、`nvmecheck.AutoRescan.link_reset_check`、`capture._link_reset`）：
+  - 實機 09:17：OFF 10 ms 後 DUT 沒 reset（RSTn 沒掉、PLP 接手），但主機讀碟的 PCIe config 全是 FF（device inaccessible）。
+  - VIN 回復後主機自動認碟（含重試）認不到 → 測試主機對碟上一層 PCIe 埠做 Secondary Bus Reset（Bridge Control 3Eh bit 6 = 1 → 0，PCIe hot reset）。
+  - 做法：先把碟從 PCIe 樹移除，再 setpci，等 1 s，然後 rescan、認碟。
+  - 碟已從 sysfs 消失時，用 secondary_bus_number 找上一層 PCIe 埠。碟的位址用最近一次認到的。
+  - link reset 後認到 → 記 PASS（12-15 使用者：「認到：記 pass，註明『link reset 後認到、不用重開主機』」），detail 註明，不重開主機就跑下一個 case；link 比開始前低照樣算降速／降寬 FAIL。
+  - 仍認不到 → 照舊重開主機恢復。
+  - 「認不到時」選「停止」→ 不 link reset、不重開，留現場。
+  - Windows 測試主機不支援（只有 Linux u2agent）。
+- **輔 AUX OUT → 主 EXT**（要多接一條 BNC：6104B 背板 AUX OUT ──BNC── 8208HD EXT；原本 8208 AUX OUT → 6104 EXT 照留）：
+  - Test ID 11 輔 6104B 用 VIN ↓ 觸發，並把 AUX OUT 設成 Trigger Out。
+  - 主 8208HD 改 EX10 0.5 V ↑ 觸發（8208HD datasheet：觸發來源有 Ext、Ext/10；HDO6000 操作手冊：AUX OUT 的 Trigger Out 可觸發另一台示波器）。
+  - 兩台都在 OFF 那一刻觸發、時間對齊。主時基每個 case 跟輔一樣，跑完改回；程式中途關掉的話，下次開始擷取時改回。
+  - DUT 有沒有 reset：看主 RSTn 觸發後有沒有掉到觸發前的 50 % 以下。
+  - 線沒接（主收不到觸發）→ 第一個 case 主強制擷取、「reset 不確定」，log 提醒接線；之後的 case 主改回 RSTn ↓（同 0.129）。
+  - 示範模式照舊。
+  - 接線圖、接線步驟第 4 項加這條線。
+- 報告：Test ID 11 判定說明加 link reset。
+- 測試：`tests/test_tid11_off_trigger.py` 26 項。新增：
+  - link reset 後認到記 PASS、不重開主機；「停止」不動現場；
+  - 主 EX10、輔 AUX OUT 指令；線沒接改回 RSTn ↓；示範模式不用；
+  - RSTn 判 reset；reset 不確定；
+  - link reset 指令、錯誤、Windows 不支援；接線說明。
+
 ## 0.129 Test ID 11：主機在 OS 認到碟 → ARB → 主機不重開直接認碟；P7 改 Width−（VIN OFF 時間）（2026-12-15）
 
 使用者：「P7 數值沒有抓到」「test id 11 進入 os 後，認到 disk，再做 arb 控制，再做認碟」「目的為 os 認到 disk 後，vin 不穩定再回復，驗證能否再認到 disk」
