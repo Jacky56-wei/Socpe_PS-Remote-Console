@@ -624,12 +624,15 @@ def health_table(s_head, s_rows, t_head=(), t_rows=(), pre=None):
              "警告溫度時間", "臨界溫度時間"], rows, {})
 
 
-def seq_order_tables(r_head, r_rows):
+def seq_order_tables(r_head, r_rows, design=None):
     """12-09 使用者：「Test ID 4 可自動量測 VIN－Each rail time slot；each rail rise time；fall time 嗎？然後按前後排在 report 內」
     → rail_時序整理.csv（railstat）→ 兩張表，依實測先後排：
       · Power On 順序：Δt 上電（參考 rail＝VIN → 該 rail 到 90 %／邏輯門檻）由小到大＋ Rise time（10→90 %）＋穩態電壓
       · Power Off 順序：Δt 下電（參考 rail 開始掉 → 該 rail 掉到門檻）由小到大＋ Fall time（90→10 %）
-    每格「平均（最小～最大）」ms；參考 rail 排第一（0）；沒量到的排最後寫「—（沒量到）」；電流 rail（IBUS）不排"""
+    每格「平均（最小～最大）」ms；參考 rail 排第一（0）；沒量到的排最後寫「—（沒量到）」；電流 rail（IBUS）不排。
+    0.139（12-16 使用者：「Sequence rail 量測時 要有 each rail：delta time／rise／fall 表格數據，並增加一欄 design spec 範圍」）：
+    design = designref.rail_design(dut)（PJ2／EQ1）→ 兩張表最後多一欄「Design spec 範圍」（上電：電壓、開始（以 CORE 開始為 0）、
+    Rise 10–90 % 換算；下電：電壓、設計沒給下電順序／Fall）；設計值只對照、不判"""
     rh = {h: i for i, h in enumerate(r_head)}
 
     def g(r, k):
@@ -655,8 +658,12 @@ def seq_order_tables(r_head, r_rows):
 
     rails = [r for r in r_rows if g(r, "類型") != "電流" and "(A)" not in str(r[0])]
     out = []
-    for key, tm, title in (("Δt 上電", "Rise time", "Power On 順序（VIN → 各 rail time slot，依實測先後；Rise = 10 → 90 %）"),
-                           ("Δt 下電", "Fall time", "Power Off 順序（VIN → 各 rail time slot，依實測先後；Fall = 90 → 10 %）")):
+    from .designref import DESIGN_NOTE
+    dn = f"；{DESIGN_NOTE}（設計時間以 CORE 開始為 0，Δt 以 VIN 為 0）" if design else ""
+    for key, tm, title, ph in (("Δt 上電", "Rise time", "Power On 順序（VIN → 各 rail time slot，依實測先後；Rise = 10 → 90 %"
+                                + dn + "）", "up"),
+                               ("Δt 下電", "Fall time", "Power Off 順序（VIN → 各 rail time slot，依實測先後；Fall = 90 → 10 %"
+                                + dn + "）", "down")):
         def k_(r, key=key):
             m = g(r, f"{key} 平均 ms")
             if m == "參考":
@@ -672,10 +679,21 @@ def seq_order_tables(r_head, r_rows):
             if o[0] < 2:
                 k += 1
             dt = cell(r, key)
-            rows.append([str(k) if o[0] < 2 else "—", r[0], f"{g(r, '示波器')} {g(r, 'CH')}".strip(),
-                         "0（參考）" if dt == "參考" else (dt or "—（沒量到）"), cell(r, tm) or "—", volt(r) or "—"])
-        out.append((title, ["順序", "rail", "示波器 CH", f"{key} ms（平均（最小～最大））", f"{tm} ms", "電壓 V"], rows, {}))
+            row = [str(k) if o[0] < 2 else "—", r[0], f"{g(r, '示波器')} {g(r, 'CH')}".strip(),
+                   "0（參考）" if dt == "參考" else (dt or "—（沒量到）"), cell(r, tm) or "—", volt(r) or "—"]
+            if design:
+                row.append((design.get(_rail_key(r[0])) or {}).get(ph) or "—")
+            rows.append(row)
+        head = ["順序", "rail", "示波器 CH", f"{key} ms（平均（最小～最大））", f"{tm} ms", "電壓 V"]
+        out.append((title, head + (["Design spec 範圍"] if design else []), rows, {"wrap": {6}} if design else {}))
     return out
+
+
+def _rail_key(name):
+    """rail 表的名稱（可能帶「（輔）」、型號、空白）→ 設計表的鍵（CORE、VIN、RSTn…）"""
+    import re
+    n = re.split(r"[（( ·]", str(name or "").strip(), 1)[0]
+    return {"P_1V8": "GPIO", "DDR_VPP": "DDRVPP"}.get(n.upper(), n if n in ("RSTn", "BUSPG", "VBUS") else n.upper())
 
 
 # ------------------------------------------------------------------------------------------ 0.116 spec 對比表
@@ -2002,7 +2020,9 @@ def build(run_dir, out=None, log=None):
         if log:
             log(f"⚠ spec 對比表失敗：{type(e).__name__}: {e}")
     try:
-        tables += seq_order_tables(r_head, r_rows) if str(info.get("test_id") or "") == "4" else []
+        if str(info.get("test_id") or "") == "4":
+            from . import designref as DR                   # 0.139：每個 rail 多一欄 Design spec 範圍（PJ2／EQ1）
+            tables += seq_order_tables(r_head, r_rows, DR.rail_design(DR.dc_dut(_run_vin(caps))) or None)
     except Exception as e:  # noqa: BLE001
         if log:
             log(f"⚠ Test ID 4 上／下電順序表失敗：{type(e).__name__}: {e}")

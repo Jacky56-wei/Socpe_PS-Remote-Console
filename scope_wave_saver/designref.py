@@ -561,6 +561,88 @@ def compare_rows(ref, meas=None):
     return rows
 
 
+RISE_FRAC = 0.8            # 設計 soft-start = 0 → 100 %（線性斜坡）；表格量 10 → 90 % → ≈ 0.8 × soft-start
+DESIGN_NOTE = "Design spec 範圍 = 設計值（非正式規格），只對照、不判 PASS／FAIL"
+
+
+def _vr(v):
+    """(typ, min, max) → 'min–max V'；沒有範圍 → ''"""
+    try:
+        return f"{float(v[1]):.4g}–{float(v[2]):.4g} V" if v and v[1] is not None and v[2] is not None else ""
+    except (TypeError, ValueError, IndexError):
+        return ""
+
+
+def _rise_txt(ss, note=""):
+    """soft-start (typ／min, max) ms（0–100 %）→ 'Rise 10–90 % a–b ms（SS …）'"""
+    if not ss:
+        return ""
+    a, b = float(ss[0]), float(ss[1])
+    if b > a:
+        return f"Rise 10–90 % {RISE_FRAC * a:.3g}–{RISE_FRAC * b:.3g} ms（SS {a:g}–{b:g} ms{note}）"
+    return f"Rise 10–90 % ≈ {RISE_FRAC * a:.3g} ms（SS {a:g} ms{note}）"
+
+
+def rail_design(dut):
+    """0.139（12-16 使用者：「Sequence rail 量測時 要有 each rail：delta time／rise／fall 表格數據，並增加一欄 design spec 範圍」）
+    → {rail: {"up": 上電設計範圍文字, "down": 下電設計範圍文字}}；dut 不是 PJ2／EQ1 → {}。設計值非正式規格、只對照。
+      PJ2：電壓 = dut_power JSON；開始 = RT5147 POR time slot（以 CORE 開始為 0，±1 slot 0.25 ms）；soft-start = RT5147／TPS62826
+           （designref.load，同「PJ2 rail 上電時序 實測／spec」表）；RSTn = CORE POK ＋ 8 ms
+      EQ1：電壓 = dut_power JSON；上電 = PG 串接順序（第幾組）＋ soft-start 範圍；RSTn = 最後一顆 DC/DC 後約 14 ms（designref.eq1_seq）
+      下電：兩個 DUT 的設計都沒給下電順序／Fall time → 只寫電壓、「設計沒給」
+    表格的 Δt 以 VIN 為基準、設計時間以 CORE 開始為基準（設計沒有 VIN → CORE 的時間）→ 文字寫明基準"""
+    out = {}
+    if dut == "PJ2":
+        ref = load()
+        volt, start, ss = ref["volt"], ref["start"], ref["ss"]
+        for n in ORDER + ("VBUS", "BUSPG"):
+            vt = _vr(volt.get(n))
+            if n == "VIN":
+                up = f"{vt}（M.2 3.3 V ±5 %）" if vt else "M.2 3.3 V ±5 %"
+            elif n == "RSTn":
+                up = f"release：CORE POK ＋ {ref['rst'] - start.get('CORE', 0.0) - (ss.get('CORE') or (0.25,))[0]:g} ms" \
+                     f"（約 CORE 開始後 {ref['rst']:.2f} ms，RT5147 nRESET）"
+            elif n in ("VBUS", "BUSPG"):
+                up = "VBUS ≈ VIN（MP5519 e-fuse）；門檻見 MP5519 spec 對比表" if n == "VBUS" else "MP5519 PG；門檻見 MP5519 spec 對比表"
+            else:
+                if n == "CORE":
+                    st = "開始 0 ms（基準，RT5147 time slot）"
+                elif n == "NFIO":
+                    st = f"開始 NFCORE PG 後（約 CORE ＋{start.get('NFIO', 0):.2f} ms，TPS62826 EN）"
+                elif n == "GPIO":
+                    st = "開始依 P_SB（TPS62826 EN ← 主機 3.3 V aux）"
+                elif n in start:
+                    st = f"開始 CORE ＋{start[n]:.2f} ms（±{RAIL_SLOT_MS:g} ms，RT5147 time slot）"
+                else:
+                    st = ""
+                note = ("，TPS62826 tSS 1.25 ms 扣 EN 延遲 0.25 ms，估算" if n in ("NFIO", "GPIO")
+                        else "，LDO" if n == "DDRVPP" else "")
+                up = "｜".join(x for x in (vt, st, _rise_txt(ss.get(n), note)) if x)
+            down = "｜".join(x for x in ((vt if n not in ("RSTn", "VBUS", "BUSPG") else ""), "下電順序／Fall time：設計沒給") if x)
+            out[n] = {"up": up or "—", "down": down}
+        return out
+    if dut == "EQ1":
+        volt = (dc_ref(dut="EQ1") or {}).get("volt") or {}
+        seq = eq1_seq()
+        grp = {n: i + 1 for i, g in enumerate(seq["groups"]) for n in g}
+        for n in ("VIN", "CORE", "DDRVPP", "GPIO", "DDRIO", "NFIO", "NFCORE", "PHYIO", "RSTn", "VBUS", "BUSPG"):
+            vt = _vr(volt.get(n))
+            if n == "VIN":
+                up = vt or "U.2 12 V"
+            elif n == "RSTn":
+                up = f"release：最後一顆 DC/DC 之後約 {seq['rst_after_ms']:g} ms（R3150 Reset IC 看 VBUS）"
+            elif n in ("VBUS", "BUSPG"):
+                up = "SGM41664 PLP；門檻見 PLP spec 對比表"
+            else:
+                g = grp.get(n)
+                st = ("上電第 1 組（VIN 後第一個）" if g == 1 else f"上電第 {g} 組（第 {g - 1} 組 PG 後才開始）" if g else "")
+                up = "｜".join(x for x in (vt, st, _rise_txt(seq["ss"].get(n))) if x)
+            down = "｜".join(x for x in ((vt if n not in ("RSTn", "VBUS", "BUSPG") else ""), "下電順序／Fall time：設計沒給") if x)
+            out[n] = {"up": up or "—", "down": down}
+        return out
+    return out
+
+
 def _design_curve(ref, n, t):
     """設計斜坡（0–1 正規化）：開始前 0、soft-start 內線性、之後 1；RSTn = release 時跳 1；VIN = 0 之前就在"""
     if n == "VIN":

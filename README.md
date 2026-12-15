@@ -9,6 +9,18 @@
 
 ## 更新紀錄
 
+## 0.139 Test ID 4 上／下電順序表加「Design spec 範圍」欄（2026-12-16）
+
+使用者：「Sequence rail 量測時 要有 each rail：delta time／rise／fall 表格數據，並增加一欄 design spec 範圍」
+
+- Test ID 4 報告的「Power On 順序」（每個 rail Δt 上電＋Rise time＋電壓）、「Power Off 順序」（Δt 下電＋Fall time＋電壓）兩張表最後多一欄 **Design spec 範圍**（`designref.rail_design(dut)`；DUT 依 VIN 標稱自動選 PJ2／EQ1，其他 DUT 不加欄）：
+  - PJ2：電壓範圍（dut_power JSON）｜開始時間（RT5147 POR time slot，以 CORE 開始為 0，±0.25 ms；NFIO = NFCORE PG 後、GPIO 依 P_SB）｜Rise 10–90 % = 設計 soft-start（0–100 %）× 0.8，括號寫原本 SS｜RSTn = CORE POK ＋ 8 ms。
+  - EQ1：電壓範圍｜上電第幾組（PG 串接）｜Rise 10–90 % 換算｜RSTn = 最後一顆 DC/DC 之後約 14 ms。
+  - 下電那張：電壓範圍＋「下電順序／Fall time：設計沒給」（兩個 DUT 設計都沒有下電時序，不自己編）。
+  - 表題註明：設計值（非正式規格），只對照、不判；設計時間以 CORE 開始為 0、Δt 以 VIN 為 0（設計沒有 VIN → CORE 的時間）。
+  - 設計值跟「PJ2／EQ1 rail 實測／spec」表同一個來源（designref.load／eq1_seq／dc_ref → All in Test u2core.designspec、dut_power JSON）。
+- 測試：`tests/test_tid4_powerseq.py` 加設計欄內容（PJ2／EQ1、沒在設計表的 rail、沒給設計時跟以前一樣）、示範模式整段跑 Test ID 4 報告有這一欄。
+
 ## 0.138 上下實圖時間格對齊（主時基跟輔）；接線圖畫出 Test ID 11／12 反向觸發線（2026-12-16）
 
 使用者：「接線圖要更新」「確認上下疊圖時 輔波形要在主波形前 這樣時序才一致，不是只有記錄」
