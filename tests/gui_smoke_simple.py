@@ -235,6 +235,50 @@ class SimpleGuiTest(unittest.TestCase):
         a._case_ovr_clear()
         self.assertEqual(a.tv_case.item("1", "values")[5], "Test ID 定義")
 
+    def test_eta_next_to_dut(self):
+        """0.133（12-15「測試進度預估完成時間，開始測試後，出現並放在 DUT 選項旁空白處」）：
+        開始前看不到；開始測試 → DUT 規格按鈕同一列、右邊真的顯示「⏱ 預估完成 hh:mm（剩約 …）」；跑完 → 「✓ 完成 hh:mm」"""
+        import time
+        a = self.app
+        a._pick_tpl("SV11")
+        self._spin(0.6)
+        self.assertFalse(a.lb_eta.winfo_ismapped())                    # 還沒開始：不佔空間
+        a._case_all(False)
+        a._case_off["SV11"].discard(0)
+        a._case_fill()
+        a.v["folder"].set(self.tmp)
+        a.start_arb_capture(loops=1)
+        self._spin(1.2)
+        self.assertTrue(self._shown(a.lb_eta))
+        self.assertGreater(a.lb_eta.winfo_width(), 100)
+        self.assertIn("⏱ 預估完成", a.v_eta.get())
+        self.assertIn("剩約", a.v_eta.get())
+        self.assertIn("第 1 / 1 次", a.v_eta.get())
+        ff = a.ff_btns[next(iter(a.ff_btns))]
+        self.assertEqual(a.lb_eta.winfo_parent(), ff.winfo_parent())   # 跟 DUT 規格按鈕同一列
+        last = max(b.winfo_rootx() + b.winfo_width() for b in a.ff_btns.values())
+        self.assertGreater(a.lb_eta.winfo_rootx(), last)               # 在按鈕右邊
+        row = a.nametowidget(a.lb_eta.winfo_parent())
+        self.assertLessEqual(a.lb_eta.winfo_rootx() + a.lb_eta.winfo_width(), row.winfo_rootx() + row.winfo_width())
+        t = time.time()
+        while a.cap.running and time.time() - t < 90:
+            self._spin(0.2)
+        self._spin(0.5)
+        self.assertTrue(self._shown(a.lb_eta))
+        self.assertTrue(a.v_eta.get().startswith("✓ 完成"), a.v_eta.get())
+        # 排程：全部跑完的時間
+        a.v["sched"].set("11")
+        a.sched_start()
+        self._spin(1.2)
+        self.assertIn("排程 1/1", a.v_eta.get())
+        a._sched["stop"] = True
+        a.stop_capture() if hasattr(a, "stop_capture") else a.cap.stop()
+        t = time.time()
+        while (a.cap.running or a._sched is not None) and time.time() - t < 90:
+            self._spin(0.2)
+        self._spin(3.5)
+        self.assertTrue(a.v_eta.get().startswith("■ 已停止"), a.v_eta.get())
+
     def test_case_arb_export_all_import(self):
         """0.132（12-15「ARB test case 優化用 excel 一次性匯入所有行為 by each test id test case」）＋0.132（「每個 case 要在同一個 sheet」）：
         「⇩ 全部 Test ID…」按鈕真的有顯示；全部 Test ID 一個 Excel、每個 Test ID 一張工作表 → 改 Test ID 5、11 各一個 case
