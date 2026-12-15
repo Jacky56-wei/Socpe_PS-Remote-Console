@@ -9,6 +9,22 @@
 
 ## 更新紀錄
 
+## 0.131 Test ID 11：「認不到時」設「停止」也先 link reset 再判（2026-12-15）
+
+使用者：「check 現在測試」
+
+- 實機 09:49（0.130）：
+  - Case 1 OFF 10 ms：P7 VIN OFF 9.968 ms；BUSPG 拉低 14.2 ms 後回 H。
+  - 8208 EXT 線還沒接 → 主強制擷取、reset 不確定（照設計）。
+  - 主機開著認碟：u2agent 指令 30 s 逾時（碟沒回應）。
+  - 「認不到時」= 停止 → 沒做 link reset 就停在第 1 個 case。
+- 改：link reset 是 Test ID 11 流程的一部分，「停止」也做。
+  - link reset 後認到 → PASS，繼續下一個 case。
+  - 仍認不到 → 照「認不到時」處理：停止 = 留現場、不重開主機；記 FAIL、繼續 = 重開主機恢復。
+- log／detail：Test ID 11 停止時改寫「VIN 回復後主機開著自動認碟 N 次認不到、link reset 後仍認不到 → 停止」，不再寫「等 0 s、rescan 0 次」。
+- 輔觸發 log：主收輔 AUX OUT 時改寫「→ AUX OUT → 主 EXT 一起觸發」，不再寫「主照舊 RSTn ↓、兩台時間不對齊」。
+- 測試：`tests/test_tid11_off_trigger.py`「停止」也 link reset：認到 PASS 不停；認不到停止、不重開主機。
+
 ## 0.130 Test ID 11：認不到先 link reset 再認碟；輔 AUX OUT → 主 EXT，兩台都在 OFF 那一刻觸發（2026-12-15）
 
 使用者：（看到主機畫面 `nvme 0000:01:00.0: Unable to change power state from D3cold to D0, device inaccessible`）→ 兩個建議都「直接做」；「6104 aux out to 8208 ext 明天 cable 加上」
