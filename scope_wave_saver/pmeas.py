@@ -24,16 +24,21 @@ INST_MAX = {"8208HD": 12, "6104B": 8}
 MATH_MAX = {"8208HD": 12, "6104B": 8}
 # 兩台 datasheet 都列的參數（Maximum / Minimum / Mean / Peak-to-Peak / Rise / Fall / Width / Frequency / Delay / Δ Time@level；
 # V×I 用 Math Product）。Autotest_tool 已在 WR8208HD 實機確認：Rise、Fall、Max、Min、Mean、PkPk、Delay；其餘依手冊（未實機確認）
-SUPPORTED = {"8208HD": set(PARAMS_ALL := ["MAX", "MIN", "MEAN", "PKPK", "RISE", "FALL", "WID", "FREQ", "DELAY", "DTLEV",
-                                          "W_MEAN", "W_MAX", "W_MIN"]),
+SUPPORTED = {"8208HD": set(PARAMS_ALL := ["MAX", "MIN", "MEAN", "PKPK", "RISE", "FALL", "WID", "WIDN", "FREQ", "DELAY",
+                                          "DTLEV", "W_MEAN", "W_MAX", "W_MIN"]),
              "6104B": set(PARAMS_ALL)}
 HW_VERIFIED = {"8208HD": {"MAX", "MIN", "MEAN", "PKPK", "RISE", "FALL", "DELAY"}, "6104B": set()}
-PARAMS = ["MAX", "MIN", "MEAN", "PKPK", "RISE", "FALL", "WID", "FREQ", "DELAY", "DTLEV", "W_MEAN", "W_MAX", "W_MIN"]
+PARAMS = ["MAX", "MIN", "MEAN", "PKPK", "RISE", "FALL", "WID", "WIDN", "FREQ", "DELAY", "DTLEV", "W_MEAN", "W_MAX", "W_MIN"]
 ENGINE = {"MAX": "Maximum", "MIN": "Minimum", "MEAN": "Mean", "PKPK": "PeakToPeak", "RISE": "Rise", "FALL": "Fall",
-          "WID": "Width", "FREQ": "Frequency", "DELAY": "Delay", "DTLEV": "DeltaTimeAtLevel",
+          "WID": "Width", "WIDN": "WidthNegative", "FREQ": "Frequency", "DELAY": "Delay", "DTLEV": "DeltaTimeAtLevel",
           "W_MEAN": "Mean", "W_MAX": "Maximum", "W_MIN": "Minimum"}
 UNIT = {"MAX": "V", "MIN": "V", "MEAN": "V", "PKPK": "V", "FREQ": "Hz", "W_MEAN": "W", "W_MAX": "W", "W_MIN": "W"}
 POWER = ("W_MEAN", "W_MAX", "W_MIN")
+# 0.129（12-15 實機 Test ID 11：P7 width(VIN) 顯示 ---）：MAUI Remote Control and Automation Manual 的 PACU 參數表
+# 「Width 50% positive slope WID」「Width 50% negative slope WIDN」→ Width 只量正脈衝；負脈衝（VIN OFF）要 WIDN。
+# 手冊只給 PACU 代碼 → 設定用 PACU（不猜 ParamEngine 名稱），讀回 ParamEngine 接受下面幾種寫法
+PACU_CODE = {"WIDN": "WIDN"}
+ENGINE_ALIAS = {"WIDN": {"WIDTHNEGATIVE", "WIDTHN", "WIDN", "NEGATIVEWIDTH", "WIDTHNEG"}}
 DEF_LEVEL = {"RISE": "10,90", "FALL": "90,10", "DTLEV": "90,90"}
 TOL_PCT = 1.0
 NONE = "—"
@@ -64,9 +69,8 @@ FIXED_DT = (9, 10, "90,90")           # Δ Time：CH9 → CH10
 
 
 # 2026-12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ Test ID 11（Instant ON/OFF）多一列 CH9 VIN Width。
-# 0.128（12-15 pattern 改 VIN → OFF t → 回到 VIN）：LeCroy Width 看第一個轉態（HDO6000 操作手冊 Width：第一個是下降
-# → 負脈衝，量下降 → 上升）→ 同一列量的就是 VIN OFF 時間；PC 計算照同一規則
-TPL_EXTRA = {"SV11": [(9, "WID")]}
+# 0.129（12-15 pattern 改 VIN → OFF t → 回到 VIN；實機 Width 顯示 ---）→ 改 Width−（WIDN，50 % 下降 → 上升）= VIN OFF 時間
+TPL_EXTRA = {"SV11": [(9, "WIDN")]}
 
 
 def fixed_rows(model, nch=None, tpl=None):
@@ -244,7 +248,19 @@ def warnings(slots):
 
 # ---------------------------------------------------------------- 本機計算（pmtable.local）
 def _bt(y):
-    return float(np.percentile(y, 2)), float(np.percentile(y, 98))
+    """PC 用的 base／top：2 %／98 % 分位。0.129（12-15 實機 Test ID 11 OFF 10 ms 只佔畫面 2 %：2 % 分位落在邊緣上，
+    VIN Rise PC 214 µs vs 示波器 35.65 µs）→ 一群（中點以下或以上）不到 5 % 的窄脈衝，改用兩群各自的中位數
+    （接近示波器 top／base 直方圖取兩個最常見準位）"""
+    lo, hi = float(np.percentile(y, 2)), float(np.percentile(y, 98))
+    mn, mx = float(np.min(y)), float(np.max(y))
+    if mx - mn <= 0:
+        return lo, hi
+    mid = 0.5 * (mn + mx)
+    below = y < mid
+    nb = int(np.count_nonzero(below))
+    if 0 < nb < 0.05 * y.size or 0 < y.size - nb < 0.05 * y.size:
+        return float(np.median(y[below])), float(np.median(y[~below]))
+    return lo, hi
 
 
 def _cross(t, y, lv, rising, start=0):
@@ -310,14 +326,13 @@ def local(sl, waves):
             return None
         tb = _cross(t, y, lvl(b if up else a), up, max(0, int(np.searchsorted(t, ta)) - 1))
         return None if tb is None else tb - ta
-    if p == "WID":
-        # 同 LeCroy Width：第一個 50 % 轉態是上升 → 上升到下降；是下降（0.128 Test ID 11 VIN OFF）→ 下降到上升
-        up, dn = _cross(t, y, lvl(50), True), _cross(t, y, lvl(50), False)
-        first_up = dn is None or (up is not None and up <= dn)
-        ta = up if first_up else dn
+    if p in ("WID", "WIDN"):
+        # WID = 正脈衝（50 % 上升 → 下降）；WIDN = 負脈衝（50 % 下降 → 上升，0.129 Test ID 11 VIN OFF），同 MAUI 手冊
+        up = p == "WID"
+        ta = _cross(t, y, lvl(50), up)
         if ta is None:
             return None
-        tb = _cross(t, y, lvl(50), not first_up, max(0, int(np.searchsorted(t, ta)) - 1))
+        tb = _cross(t, y, lvl(50), not up, max(0, int(np.searchsorted(t, ta)) - 1))
         return None if tb is None else tb - ta
     if p == "FREQ":
         mid = lvl(50)
@@ -378,7 +393,10 @@ def setup_cmds(slots, im):
         cmds.append(f"VBS 'app.Measure.P{i}.View = {'True' if sl else 'False'}'")
         if not sl:
             continue
-        cmds.append(f'VBS \'app.Measure.P{i}.ParamEngine = "{ENGINE[sl["param"]]}"\'')
+        if sl["param"] in PACU_CODE:                         # 0.129：手冊只有 PACU 代碼（WIDN）
+            cmds.append(f"PACU {i},{PACU_CODE[sl['param']]},C{sl['ch1']}")
+        else:
+            cmds.append(f'VBS \'app.Measure.P{i}.ParamEngine = "{ENGINE[sl["param"]]}"\'')
         if sl["param"] in POWER:
             cmds.append(f'VBS \'app.Measure.P{i}.Source1 = "{fm[(sl["ch1"], sl["ch2"])]}"\'')
             continue
@@ -443,6 +461,8 @@ def readback(query, slots, im):
                 got = _vq(query, f"app.Measure.P{i}.{k}")
                 a = _NUM.search(got) if k.startswith("Operator.Percent") else None
                 ok = (abs(float(a.group()) - float(v)) < 1e-6) if a else got.upper() == str(v).upper()
+                if k == "ParamEngine" and sl["param"] in ENGINE_ALIAS:
+                    ok = got.upper() in ENGINE_ALIAS[sl["param"]]
                 if not ok:
                     bad.append(f"P{i} {k}：要 {v} / 示波器 {got or '?'}")
         except Exception as e:  # noqa: BLE001
@@ -471,6 +491,7 @@ def read(query, slots, im):
 
 
 _REV = {v.upper(): k for k, v in ENGINE.items() if k not in POWER}
+_REV.update({a: k for k, al in ENGINE_ALIAS.items() for a in al})
 
 
 def read_setup(query, model):

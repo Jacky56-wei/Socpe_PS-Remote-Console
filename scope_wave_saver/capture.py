@@ -593,8 +593,8 @@ class Capture:
             m = ln.model
             try:
                 slots = PM.parse(PM.fixed_rows(m, tpl=tpl), m, NCH.get(m, 8))   # 12-10：Test ID 11 加 VIN Width（0.128 起 = OFF 時間）
-                if any(s_["param"] == "WID" for s_ in slots):
-                    self.log(f"{m}：Test ID 11 加量 VIN OFF 時間（Width 50 %，第一個轉態是下降 → 量下降到上升）")
+                if any(s_["param"] in ("WID", "WIDN") for s_ in slots):
+                    self.log(f"{m}：Test ID 11 加量 VIN OFF 時間（Width− 50 %，下降 → 上升）")
                 # 12-07：Mean 只算穩定段（觸發 ↑ → 觸發後到右緣；↓ → 左緣到觸發前），用這台目前的 T/div／Delay
                 gate = ln.call(lambda d, s=slope: PM.mean_gate(_tnum(d.q("TIME_DIV?")), _tnum(d.q("TRIG_DELAY?")), s))
                 PM.apply_gate(slots, gate)
@@ -676,7 +676,7 @@ class Capture:
             if sig not in NAMES.get(m, []):
                 continue
             v = r["示波器值"] if r["示波器值"] is not None else r["PC 計算"]
-            name = {"MEAN": "Mean", "RISE": "Rise", "WID": "OFF 時間",
+            name = {"MEAN": "Mean", "RISE": "Rise", "WID": "ON 時間", "WIDN": "OFF 時間",
                     "DELTA_TIME": "Δt→" + r["訊號"].split(" → ")[-1]}.get(r["參數"], r["參數"])
             out.setdefault((m, NAMES[m].index(sig) + 1), []).append(f"{r['P']} {name} {FG.pm_text(v, r['單位'])}")
         return out
@@ -713,7 +713,7 @@ class Capture:
         def fmt(r):
             from . import figs as FG
             return FG.pm_text(r["示波器值"] if r["示波器值"] is not None else r["PC 計算"], r["單位"])
-        tm = [f"{r['訊號']} {({'RISE': 'Rise', 'WID': 'OFF 時間'}).get(r['參數'], 'Δt')} {fmt(r)}" for r in rows if r["參數"] != "MEAN"]
+        tm = [f"{r['訊號']} {({'RISE': 'Rise', 'WID': 'ON 時間', 'WIDN': 'OFF 時間'}).get(r['參數'], 'Δt')} {fmt(r)}" for r in rows if r["參數"] != "MEAN"]
         if tm:
             self.log(f"第 {seq} 次 P 量測：" + "、".join(tm))
         cols = list(rows[0])
@@ -1490,6 +1490,8 @@ class Capture:
         cfg = self.cfg.get("nvme") or {}
         if not (cfg.get("gate") and callable(cfg.get("reboot")) and self._arb_on()) or self._is_pwrdis():
             return False
+        if self._hoston_tid():                                # 0.129 Test ID 11：主機一直開著，ARB 後主機開著認碟
+            return False
         if self._nohot is None:
             try:
                 p = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("p") or {}
@@ -1499,6 +1501,15 @@ class Capture:
             if self._nohot:
                 self.log("M.2（VIN < 6 V）槽不支援熱插拔：ARB 上電後主機開著不 rescan（一定認不到），直接重開主機再認碟")
         return bool(self._nohot)
+
+    def _hoston_tid(self):
+        """0.129（12-15 使用者：「test id 11 進入 os 後，認到 disk，再做 arb 控制，再做認碟」
+        「目的為 os 認到 disk 後，vin 不穩定再回復，驗證能否再認到 disk」）→ Test ID 11：主機一直開著（不走 M.2「主機關著上電」、
+        case 間不重開），ARB（VIN → OFF t → 回到 VIN）後主機開著 rescan 認碟；認不到 = FAIL（不算「重開後認到」PASS）"""
+        try:
+            return bool(self._arb_on()) and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") == "SV11"
+        except Exception:  # noqa: BLE001
+            return False
 
     def _ramp_t1(self, seq):
         """Test ID 3（12-09 起含 Test ID 4 Power sequence）這次 case 的 t1（秒）；不是 Ramp → None"""
@@ -2270,7 +2281,8 @@ class Capture:
         except (TypeError, ValueError):
             limit = 120.0
         t0, k, first = time.monotonic(), 0, res.get("result")
-        skip = not pre and bool(self._nohot) and callable(cfg.get("reboot"))      # 12-07：M.2 不再主機開著 rescan
+        hoston = self._hoston_tid()                                              # 0.129 Test ID 11：主機開著認碟
+        skip = not pre and bool(self._nohot) and callable(cfg.get("reboot")) and not hoston   # 12-07：M.2 不再主機開著 rescan
         while not skip and not self.stop_evt.is_set() and time.monotonic() - t0 < limit:
             k += 1
             if prog:
@@ -2294,7 +2306,8 @@ class Capture:
         if rb is not None and not pre:
             after = (rb.get("res") or {}).get("result") if rb.get("ok") else None
             reb = {"ok": bool(rb.get("ok")), "msg": rb.get("msg", ""), "after": after}
-            if rb.get("ok") and seen(rb.get("res")):
+            if rb.get("ok") and seen(rb.get("res")) and not hoston:
+                # 0.129 Test ID 11 不走這裡：要驗的就是主機不重開能不能再認到 → 重開後才認到照樣記 FAIL（重開只為下一個 case）
                 # 2026-12-07 使用者：「不可能全都認不到碟」→ 實機 Test ID 10（M.2，Linux 測試主機）每個 case 都是：
                 # ARB 上電後主機開著 rescan 認不到，PS_ON 重開（主機斷電期間 DUT 也上下電、回到這個 case 的 VIN）就認到 Gen5 x4。
                 # 這台主機的 M.2 槽不支援熱插拔：DUT 在主機開著時上電，PCIe 不會重新訓練，rescan 看不到——不是 DUT 在這個 VIN 不行。
@@ -2324,7 +2337,8 @@ class Capture:
             if rb is not None:
                 rbt = ("；重開測試主機後" + ({NV.OK: "認到 OK"}.get(res["reboot"]["after"], f"仍{res['reboot']['after'] or '認不到'}")
                                                   if rb.get("ok") else f"沒完成：{rb.get('msg', '')}"))
-            res["detail"] = ((res.get("detail") or "") + f"（等 {waited:.0f} s、rescan {k} 次仍認不到 → 記 FAIL{rbt}、繼續下一個 case）").strip()
+            res["detail"] = ((res.get("detail") or "") + ("（主機沒重開，VIN 回復後" if hoston else "（")
+                             + f"等 {waited:.0f} s、rescan {k} 次仍認不到 → 記 FAIL{rbt}、繼續下一個 case）").strip()
             res["gate"] = {"first": first, "rescans": k, "wait_s": round(waited, 1), "timeout": True, "next": True}
             self.gate_fails.append(seq)
             self.log(f"✗ 第 {seq} 次：等 {waited:.0f} s 仍認不到 NVMe → 記 FAIL，繼續下一個 case（下一個 case 重新上電）")
@@ -2375,6 +2389,8 @@ class Capture:
             return
         if self._nohot and callable(cfg.get("reboot")):
             return                                           # 12-07：下一個 case 開始時主機會關著上電（不用另外重開）
+        if self._hoston_tid():
+            return                                           # 0.129 Test ID 11：主機一直開著（在 OS、認到碟）才跑下一個 ARB
         if self._is_pwrdis():
             return                                           # 12-09 PWRDIS：每個 case 結束已重開主機認碟
         # 12-07：帶下一個 case → UI 標在下一列「▶ 重開主機 m:ss」（不蓋掉剛跑完那列的 ✓／✗）
