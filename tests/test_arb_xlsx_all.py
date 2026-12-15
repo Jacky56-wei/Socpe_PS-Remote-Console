@@ -1,6 +1,7 @@
 # -*- coding: utf-8 -*-
-"""0.132（12-15「ARB test case 優化用 excel 一次性匯入所有行為 by each test id test case」）→ 0.132（「每個 case 要在同一個 sheet」）：
-全部 Test ID 一個 Excel、所有 case 同一張工作表「ARB」→ read_sheets 讀回 (Test ID, Case, CSV)，點跟原本一樣"""
+"""0.132（12-15「ARB test case 優化用 excel 一次性匯入所有行為 by each test id test case」「每個 case 要在同一個 sheet」
+「Test id test case 分 sheet」）：全部 Test ID 一個 Excel、每個 Test ID 一張工作表（那個 Test ID 的 case 都在同一張）
+→ read_sheets 讀回 (Test ID, Case, CSV)，點跟原本一樣"""
 from __future__ import annotations
 
 import os
@@ -34,18 +35,19 @@ class ArbXlsxAllTest(unittest.TestCase):
         self.assertEqual(AX.sheet_name(3), "Case03")
         self.assertEqual(AX.sheet_name(3, 11), "TID11_Case03")
 
-    def test_roundtrip_all_one_sheet(self):
+    def test_roundtrip_all_sheet_per_tid(self):
         from openpyxl import load_workbook
         g = _groups()
         x = os.path.join(tempfile.mkdtemp(), "全部TestID_ARB.xlsx")
         AX.export_all_xlsx(x, "全部 Test ID", g)
         wb = load_workbook(x)
-        self.assertEqual(wb.sheetnames, ["ARB"])
-        ws = wb["ARB"]
-        self.assertEqual(ws.freeze_panes, "A5")
-        self.assertTrue(ws.auto_filter.ref.startswith("A4:I"))
-        firsts = [(ws.cell(r, 1).value, ws.cell(r, 2).value) for r in range(5, ws.max_row + 1) if ws.cell(r, 5).value == 1]
-        self.assertEqual(firsts, [(t, c[0]) for t, _n, cs in g for c in cs])  # 每個 case 第一列，照 Test ID、Case 順序
+        self.assertEqual(wb.sheetnames, ["Test ID 5", "Test ID 11"])     # 每個 Test ID 一張
+        for tid, _n, cs in g:
+            ws = wb[AX.tid_sheet(tid)]
+            self.assertEqual(ws.freeze_panes, "A5")
+            self.assertTrue(ws.auto_filter.ref.startswith("A4:I"))
+            firsts = [(ws.cell(r, 1).value, ws.cell(r, 2).value) for r in range(5, ws.max_row + 1) if ws.cell(r, 5).value == 1]
+            self.assertEqual(firsts, [(tid, c[0]) for c in cs])          # 這個 Test ID 每個 case 的第一列，照 Case 順序
         got = AX.read_sheets(x)
         self.assertEqual(len(got), sum(len(c) for _t, _n, c in g))
         back = {(t, n): txt for t, n, txt in got}

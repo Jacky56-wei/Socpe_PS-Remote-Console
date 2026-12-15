@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
-"""0.100（12-10「6705 ARB 匯入匯出可以用 Excel 在同一份表格嗎？比較好整理」）→ 0.132（12-15「每個 case 要在同一個 sheet」）：
-所有 case 在同一張工作表「ARB」（一列一個點）→ 匯入 → 解析出的點表跟 N6705 CSV 一樣；改格子 → 匯入讀到新值；
+"""0.100（12-10「6705 ARB 匯入匯出可以用 Excel 在同一份表格嗎？比較好整理」）→ 0.132（12-15「每個 case 要在同一個 sheet」
+「Test id test case 分 sheet」）：每個 Test ID 一張工作表、那個 Test ID 的所有 case 在同一張（一列一個點）→ 匯入 → 解析出的點表跟 N6705 CSV 一樣；改格子 → 匯入讀到新值；
 插入的列 Test ID／Case 留空 = 上一列的 case；舊格式（每個 case 一張工作表）照樣能讀"""
 from __future__ import annotations
 
@@ -49,8 +49,8 @@ class ArbXlsxTest(unittest.TestCase):
         path = os.path.join(tempfile.mkdtemp(), "a.xlsx")
         AX.export_xlsx(path, "Test ID 11", cases, tid=11)
         wb = load_workbook(path)
-        self.assertEqual(wb.sheetnames, ["ARB"])                            # 所有 case 同一張
-        ws = wb["ARB"]
+        self.assertEqual(wb.sheetnames, ["Test ID 11"])                     # 這個 Test ID 的所有 case 同一張
+        ws = wb["Test ID 11"]
         self.assertEqual([c.value for c in ws[4]], AX.HEAD)
         n_pts = sum(len(AX.steps_of(c[5])) for c in cases)
         self.assertEqual(ws.max_row - 4, n_pts)                             # 一列一個點
@@ -72,6 +72,13 @@ class ArbXlsxTest(unittest.TestCase):
         self.assertAlmostEqual(u[-1][1], 0.003)
         b, _w = AM.parse_csv(AX.import_xlsx(path)[2], T.build("SV11", p, ch=3, idx=1))
         self.assertEqual(AM.to_udef(b), AM.to_udef(AM.parse_csv(cases[1][5], T.build("SV11", p, ch=3, idx=1))[0]))
+        # Test ID 欄整個清掉 → 用工作表名稱「Test ID 11」
+        wb = load_workbook(path)
+        ws = wb["Test ID 11"]
+        for r in range(5, ws.max_row + 1):
+            ws.cell(r, 1).value = None
+        wb.save(path)
+        self.assertEqual({t for t, _n, _x in AX.read_sheets(path)}, {11})
 
     def test_old_format_still_reads(self):
         """0.100 每個 case 一張工作表（Case01…）、0.132 TID11_Case01…"""
