@@ -1533,6 +1533,38 @@ class Capture:
         ms = (getattr(self, "links", None) or {}).get("master")
         return ms is not None and not bool(getattr(getattr(ms, "dev", None), "sim", False))
 
+    PG_RST_TIDS = ("SV3", "SV4", "SV5", "SV10")
+
+    def _pg_rst(self, seq, waves, s_ok):
+        """0.134（12-15 使用者：「Margin/sequence rail/ramp 要多 BUSPG L to H - RSTn L to H 時間 delta」「Reset 測試也要」）：
+        Test ID 3／4／5／10：輔 BUSPG 第一次 L→H 到主 RSTn 第一次 L→H 的時間差；
+        兩台要同步觸發（輔沒觸發／各自觸發 → 不算）"""
+        from . import wavecheck as WC
+        try:
+            tpl = str(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") or "") if self._arb_on() else ""
+        except Exception:  # noqa: BLE001
+            tpl = ""
+        if tpl not in self.PG_RST_TIDS or not s_ok or getattr(self, "_unsync", False):
+            return None
+        ms, ss = self.links["master"], self.links["slave"]
+        ch_r = next((c for c, nm in (self.cfg.get("chans") or {}).get(ms.model, []) if nm == "RSTn"), None)
+        ch_p = next((c for c, nm in (self.cfg.get("chans") or {}).get(ss.model, []) if nm == "BUSPG"), None)
+        wr = waves.get((ms.model, ch_r)) if ch_r is not None else None
+        wp = waves.get((ss.model, ch_p)) if ch_p is not None else None
+        if wr is None or wp is None:
+            return None
+        try:
+            r = WC.pg_rst_dt(wp[0], wp[1], wr[0], wr[1])
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 第 {seq} 次 BUSPG ↑ → RSTn ↑ 計算失敗：{type(e).__name__}: {e}")
+            return None
+        if not r:
+            return None
+        f = lambda v: "—" if v is None else f"{v:.3f} ms"  # noqa: E731
+        self.log(f"第 {seq} 次 BUSPG L→H → RSTn L→H：Δt " + ("—（畫面內沒有兩個都拉高）" if r["dt_ms"] is None else f"{r['dt_ms']:+.3f} ms")
+                 + f"（BUSPG ↑ {f(r['buspg_ms'])}、RSTn ↑ {f(r['rstn_ms'])}，相對觸發；> 1 V 算 H）")
+        return r
+
     def _rstn_dropped(self, waves):
         """0.130 主 EXT 觸發（OFF 那一刻）：觸發後 RSTn 有沒有掉到觸發前的 50 % 以下（= DUT reset）；看不出來 → None"""
         import numpy as np
@@ -2910,7 +2942,7 @@ class Capture:
                      + (f"、反彈到 {f(vb.get('rebound'))} V" if vb.get("rebound") is not None else "、沒有反彈")
                      + (f"、全程最低 {f(vb.get('low_all'))} V" if vb.get("low_all") is not None and vb.get("min") is not None
                         and vb["low_all"] < vb["min"] - 0.05 else "")
-                     + (f"；回升 {f(vb.get('rise_vpms'), 2)} V/ms（{f(vb.get('rise_from'), 2)} → {f(vb.get('end'), 2)} V，"
+                     + (f"；VIN 回來後 {WC.rise_label(vb)} {f(vb.get('rise_vpms'), 2)} V/ms（{f(vb.get('rise_from'), 2)} → {f(vb.get('end'), 2)} V，"
                         f"10–90 % {f(vb.get('rise_t1090_ms'), 2)} ms"
                         + (f"，VIN 回升後 {f(vb.get('rise_lag_ms'), 1)} ms 才開始" if vb.get("rise_lag_ms") is not None else "")
                         + "）" if vb.get("rise_vpms") is not None else "；畫面內沒看到回升"))
@@ -3557,6 +3589,7 @@ class Capture:
             self._m_reset = self._rstn_dropped(waves)
         brown = self._brownout(seq, waves, s_ok)                    # 0.116 Test ID 12：VBUS 最低／反彈／回升、BUSPG、有沒有 reset
         trips = self._trip_volts(seq, waves, s_ok)                  # 0.116 Test ID 5：BUSPG／RSTn 拉 low／拉 high 觸發電壓
+        pg_rst = self._pg_rst(seq, waves, s_ok)                     # 0.134 Test ID 3／4／5／10：BUSPG ↑ → RSTn ↑ Δt
         if trips:                                                   # 0.119：Reset 觸發放大圖（RSTn 轉態那一刻的 VBUS）
             de0 = ((arb_info or {}).get("channels") or [{}])[0]
             rp = self._reset_zoom(seq, waves, trips, folder, wpre, title=f"#{seq}　{de0.get('case_label') or ''}")
@@ -3660,6 +3693,8 @@ class Capture:
             info["brownout"] = brown                             # 0.116 Test ID 12
         if trips:
             info["trips"] = trips                                # 0.116 Test ID 5
+        if pg_rst:
+            info["pg_rst"] = pg_rst                              # 0.134 BUSPG ↑ → RSTn ↑ Δt
         if plp:
             info["plp"] = plp                                    # 0.116 MP5519 實測點（報告 spec 對比表）
         if rail_spec:

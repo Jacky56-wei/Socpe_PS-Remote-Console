@@ -9,6 +9,22 @@
 
 ## 更新紀錄
 
+## 0.134 Test ID 3／4／5／10 加 BUSPG↑→RSTn↑ Δt；Test ID 12 列 VBUS 回 3.3 V 斜率（2026-12-15）
+
+使用者：「Margin/sequence rail/ramp 要多 BUSPG L to H - RSTn L to H 時間 delta」「Reset 測試也要」「Brown out 要量 vin 返回時，VBus 掉電後反彈回來 3.3v 斜率」
+
+- **BUSPG↑→RSTn↑ Δt**（Test ID 3 Ramp、4 Power Sequence、5 Reset、10 Margin）：
+  - 每次擷取算輔 BUSPG 第一次 L→H、主 RSTn 第一次 L→H，Δt = RSTn − BUSPG（正值 = RSTn 晚拉高）。
+  - > 1 V 算 H（同 BUSPG 拉低判讀）；拉高後要維持 ≥ 50 µs 才算，毛刺不算；Test ID 5 半掉電（一開始 H → 掉 L → 再拉 H）取再拉 H 那次。
+  - log：「第 N 次 BUSPG L→H → RSTn L→H：Δt +x ms（BUSPG ↑ a ms、RSTn ↑ b ms，相對觸發）」；summary JSON 存 `pg_rst`。
+  - 報告結果總表主要實測後面接「BUSPG↑→RSTn↑ +x ms」（多輪寫範圍）；判定說明補一句定義。只記錄不判。
+  - 兩台各自觸發（時間不對齊）或輔沒觸發 → 不算；Ramp down／Power Off 沒有拉高 → 不列。
+- **Test ID 12 VBUS 回 3.3 V 斜率**：原本的「回升」改名寫清楚 = VIN 回來後 VBUS 從低點回到標稱的 10–90 % 斜率（V/ms）。
+  - 結果總表主要實測：「VBUS 回 3.3 V 斜率 x V/ms」（3 位有效數字）。
+  - Brownout 各 case 預期 vs 實測表的實測欄也加上（含從幾 V 回到幾 V、10–90 % 時間）；log 同名。
+  - U.2（EQ1）自動寫「回 12 V」。
+- 測試：`tests/test_pg_rst_dt.py`（L→H 抓法、毛刺、半掉電、只算 Test ID 3／4／5／10、不同步不算、報告文字、12 V 標題）；`tests/test_brownout_reset.py` 改新名稱。
+
 ## 0.131 Test ID 11：「認不到時」設「停止」也先 link reset 再判（2026-12-15）
 
 使用者：「check 現在測試」

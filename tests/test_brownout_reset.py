@@ -197,7 +197,7 @@ class CaptureHooksTest(unittest.TestCase):
         self.assertIn("第 7 次 VBUS：最低 2.70", txt)
         self.assertIn("反彈到 2.95", txt)
         self.assertIn("全程最低 0.30", txt)
-        self.assertIn("回升 1.99", txt)
+        self.assertIn("VBUS 回 3.3 V 斜率 1.99", txt)
         self.assertIn("第 7 次 BUSPG：dip 後", txt)
         self.assertIsNone(_cap("SV10")._brownout(7, self._waves(VB_RESTART, PG_RESTART), True))   # 只有 Test ID 12
 
@@ -475,7 +475,7 @@ class ReportKeyTest(unittest.TestCase):
         sc = self._sc(12, [{"seq": 1, "brownout": bo[0]}, {"seq": 2, "brownout": bo[1]}])
         k = sc["rows"][0][5]
         self.assertIn("VBUS 最低 2.70 V→反彈 2.95 V", k)
-        self.assertIn("回升 2 V/ms", k)
+        self.assertIn("VBUS 回 3.3 V 斜率 1.99 V/ms", k)
         self.assertIn("BUSPG L 229 ms", k)
         self.assertIn("PLP 重開（DUT reset）", k)
         self.assertIn("rebuck", sc["criteria"])

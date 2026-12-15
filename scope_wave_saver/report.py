@@ -897,8 +897,12 @@ def brownout_case_table(caps, sp):
             f = ((js.get("plp") or {}).get("pg_fall") or {})
             end = {"down": f"PLP 放完 {f.get('plp_ms') or 0:.0f} ms", "up": f"VIN 接回 {f.get('plp_ms') or 0:.0f} ms",
                    "end": "畫面結束還在 PLP"}.get(f.get("plp_end"), "")
+            vb = b.get("vbus") or {}
+            # 0.134（12-15「Brown out 要量 vin 返回時，VBus 掉電後反彈回來 3.3v 斜率」）
+            slope = (f"{_WC().rise_label(vb)} {vb['rise_vpms']:.3g} V/ms（{vb.get('rise_from', 0):.2f}→{vb.get('end', 0):.2f} V，"
+                     f"10–90 % {vb.get('rise_t1090_ms', 0):.3g} ms）") if vb.get("rise_vpms") is not None else ""
             meas.append("、".join(x for x in (("BUSPG ↓" if fell else "BUSPG 一直 H"), end if fell else "",
-                                               "DUT reset" if reset else "沒 reset") if x))
+                                               "DUT reset" if reset else "沒 reset", slope) if x))
             c1 = ("✓ 沒接手" if not fell else "⚠ VBUS_DET 以上就接手") if take == "不接手" else \
                  ("✓ 接手" if fell else "⚠ 低於 VBUS_DET 沒接手") if take == "接手" else ("接手" if fell else "沒接手") + "（臨界）"
             if not fell:
@@ -1543,8 +1547,24 @@ def _t0100(slew):
     return float(slew["t1090_ms"]) / 0.8 if slew.get("t1090_ms") is not None else None
 
 
+def _WC():
+    from . import wavecheck as WC   # 0.134：VBUS 回標稱斜率標題（report 不在 import 時載入 numpy）
+    return WC
+
+
 def _key_of(tid, label, jss):
-    """12-10「一目了然」：每個 Test ID 一個最重要的實測（3 輪寫範圍）"""
+    """12-10「一目了然」：每個 Test ID 一個最重要的實測（3 輪寫範圍）。
+    0.134（12-15「Margin/sequence rail/ramp 要多 BUSPG L to H - RSTn L to H 時間 delta」「Reset 測試也要」）：
+    Test ID 3／4／5／10 後面接「BUSPG↑→RSTn↑ Δt」"""
+    base = _key_of_base(tid, label, jss)
+    if tid in (3, 4, 5, 10):
+        dt = _rng([(js.get("pg_rst") or {}).get("dt_ms") for js in jss], "{:+.2f}", "ms")
+        if dt:
+            return "｜".join(x for x in (base, f"BUSPG↑→RSTn↑ {dt}") if x)
+    return base
+
+
+def _key_of_base(tid, label, jss):
     down = "down" in str(label).lower() or any(js.get("direction") == "下電" for js in jss)
     sl = [js.get("slew") or {} for js in jss]
     if tid == 3:
@@ -1583,12 +1603,12 @@ def _key_of(tid, label, jss):
         pg = [x.get("buspg") or {} for x in bo if x.get("dip")]
         mn = _rng([x.get("min") for x in vb], "{:.2f}", "V")
         rb = _rng([x.get("rebound") for x in vb], "{:.2f}", "V")
-        sp = _rng([x.get("rise_vpms") for x in vb], "{:.2g}", "V/ms")
+        sp = _rng([x.get("rise_vpms") for x in vb], "{:.3g}", "V/ms")
         lo = _rng([x.get("low_ms") for x in pg], "{:.3g}", "ms")
         pgt = (f"BUSPG L {lo}" if lo else
                "BUSPG 一直 H" if pg and all(x.get("was_high") and not x.get("fell") for x in pg) else "")
         vd = sorted({x.get("verdict") for x in bo if x.get("verdict")})
-        parts = [(f"VBUS 最低 {mn}" + (f"→反彈 {rb}" if rb else "")) if mn else "", f"回升 {sp}" if sp else "", pgt,
+        parts = [(f"VBUS 最低 {mn}" + (f"→反彈 {rb}" if rb else "")) if mn else "", f"{_WC().rise_label(next((x for x in vb if x.get('rise_vpms') is not None), {}))} {sp}" if sp else "", pgt,
                  "／".join(vd)]
         return "｜".join(x for x in parts if x)
     if tid == 5:
@@ -1613,22 +1633,27 @@ def _key_of(tid, label, jss):
     return f"VIN rise {r}" if r else ""
 
 
-_CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝PASS；Ramp down 下電後 DUT 沒電不認碟，只記錄波形（PLP 撐住、fall time）。",
+_CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝PASS；Ramp down 下電後 DUT 沒電不認碟，只記錄波形（PLP 撐住、fall time）。"
+            "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（> 1 V 算 H，只記錄不判）。",
          10: "每個 VIN 準位主機重開後認到碟、link 不低於開始前＝PASS；VIN 實測為輔示波器 P Mean（穩態段）；"
-             "BUSPG ↓ = RSTn ↑ 後 BUSPG 拉低的時間、H = BUSPG 拉高到被 UVLO 拉低維持多久（UVLO PG，只記錄不判）。",
+             "BUSPG ↓ = RSTn ↑ 後 BUSPG 拉低的時間、H = BUSPG 拉高到被 UVLO 拉低維持多久（UVLO PG，只記錄不判）；"
+             "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（> 1 V 算 H，只記錄不判）。",
          11: "主機在 OS、認到碟 → ARB（VIN → OFF t → 回到 VIN）→ 主機不重開直接重掃：認到碟、link 不低於開始前＝PASS；"
              "認不到 → 先 link reset（Secondary Bus Reset）再認碟：認到、link 不低於開始前＝PASS（註明 link reset 後認到、不用重開主機）；"
              "仍認不到＝FAIL（重開主機恢復，再跑下一個 case）；"
              "VIN OFF 時間為輔示波器 P7 Width−（WIDN，50 % 下降 → 上升）。",
          12: "每個 brownout pattern 後主機重開認到碟、link 不低於開始前＝PASS；"
-             "VBUS 最低 = dip 後掉到最低、反彈 = 最低點後（VIN 還沒回來）回升到的值、回升 = VIN 回來後 VBUS 10–90 % 斜率；"
+             "VBUS 最低 = dip 後掉到最低、反彈 = 最低點後（VIN 還沒回來）回升到的值、"
+             "VBUS 回 3.3 V 斜率（U.2 回 12 V）= VIN 回來後 VBUS 從低點回到標稱的 10–90 % 斜率（V/ms）；"
              "BUSPG L = 拉低到拉回 H 多久；主 RSTn ↓ 有觸發 = DUT reset（PLP 重開），沒觸發 = 直接回復（rebuck）。只記錄不判；"
              "輔用 VIN ↓、主用 RSTn ↓ 各自觸發，兩台時間不對齊。",
          5: "Reset 階梯：BUSPG（PLP IC PG：M.2 MP5519、U.2 SGM41664）轉態那一刻的 VIN = 觸發電壓（↓ 拉 low、↑ 拉 high；"
             "階梯一階內，真正門檻在上一階和這一階之間）；RSTn 由 Reset IC 看 VBUS（M.2 RT5147 AVIN 接 VBUS、U.2 R3150）"
             "→ 用轉態那一刻的 VBUS 比，當時 VIN 一起記；"
-            "Case 3 半掉電（標稱往下降到底部、停住讓 PLP 放完、再往上回標稱）。設計 VBUS_DET／BUSPG release／Reset 門檻只列參考、不判。",
-         4: "Power On／Off 後主機重開認到碟、link 不低於開始前＝PASS；rail 順序與 Δt 見附錄 Power Sequence 總表。",
+            "Case 3 半掉電（標稱往下降到底部、停住讓 PLP 放完、再往上回標稱）。設計 VBUS_DET／BUSPG release／Reset 門檻只列參考、不判。"
+            "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（> 1 V 算 H，只記錄不判）。",
+         4: "Power On／Off 後主機重開認到碟、link 不低於開始前＝PASS；rail 順序與 Δt 見附錄 Power Sequence 總表；"
+            "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（> 1 V 算 H，只記錄不判）。",
          13: "PWRDIS 每個項目後認到碟、link 不低於開始前＝PASS。"}
 
 
