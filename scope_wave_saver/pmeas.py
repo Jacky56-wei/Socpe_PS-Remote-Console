@@ -63,8 +63,9 @@ FIXED_RISE_CH = (9, 10)               # CH9 VIN、CH10 VBUS
 FIXED_DT = (9, 10, "90,90")           # Δ Time：CH9 → CH10
 
 
-# 2026-12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ Test ID 11（Instant ON/OFF）多一列
-# CH9 VIN Width（50 % 上升 → 50 % 下降 = VIN ON 時間，對 ARB 的 t ON 10/20/30/40/150/250 ms）
+# 2026-12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ Test ID 11（Instant ON/OFF）多一列 CH9 VIN Width。
+# 0.128（12-15 pattern 改 VIN → OFF t → 回到 VIN）：LeCroy Width 看第一個轉態（HDO6000 操作手冊 Width：第一個是下降
+# → 負脈衝，量下降 → 上升）→ 同一列量的就是 VIN OFF 時間；PC 計算照同一規則
 TPL_EXTRA = {"SV11": [(9, "WID")]}
 
 
@@ -310,10 +311,13 @@ def local(sl, waves):
         tb = _cross(t, y, lvl(b if up else a), up, max(0, int(np.searchsorted(t, ta)) - 1))
         return None if tb is None else tb - ta
     if p == "WID":
-        ta = _cross(t, y, lvl(50), True)
+        # 同 LeCroy Width：第一個 50 % 轉態是上升 → 上升到下降；是下降（0.128 Test ID 11 VIN OFF）→ 下降到上升
+        up, dn = _cross(t, y, lvl(50), True), _cross(t, y, lvl(50), False)
+        first_up = dn is None or (up is not None and up <= dn)
+        ta = up if first_up else dn
         if ta is None:
             return None
-        tb = _cross(t, y, lvl(50), False, max(0, int(np.searchsorted(t, ta)) - 1))
+        tb = _cross(t, y, lvl(50), not first_up, max(0, int(np.searchsorted(t, ta)) - 1))
         return None if tb is None else tb - ta
     if p == "FREQ":
         mid = lvl(50)

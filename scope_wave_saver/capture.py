@@ -195,25 +195,27 @@ SLAVE_TB_STD = {"SV10": (0.05, 0.0),   # 12-08：Test ID 10 輔 6104B 標準時�
                 # 0.116（12-10 使用者：brownout 要記 VBUS 最低／反彈／回升斜率、BUSPG）：輔改用 VIN ↓ 自己觸發（_slave_self_trig）
                 # → 0.5 s/div、Delay −2 s = 觸發點第 1 格：前 0.5 s 看 dip 前、後 4.5 s 包住 3 s dip、PLP 撐住約 180 ms 放完再接回
                 "SV12": (0.5, -2.0),
-                "SV11": (0.05, 0.15)}   # 12-10 再改：「test id 11：示波器要抓 arb off 那時間」→ 觸發 RSTn ↓（OFF），觸發點第 8 格；
-                                         # 每個 case 再依 t ON＋PLP 撐住時間開輔時基（tid11_timebase）
-TID11_HOLD_GUESS_S = 0.2   # Test ID 11：VIN OFF 之後 DUT PLP 撐住 RSTn 的時間（第一次猜；之後每個 case 由波形量到的值更新）
+                # 0.128（12-15 使用者：「Test ID 11 on-off-on 要回到 dut 供電電壓」→ VIN → OFF t → 回到 VIN，觸發在 OFF 那一刻）：
+                # 輔改用 VIN ↓ 自己觸發（同 Test ID 12），觸發點第 2 格：前 100 ms 看 OFF 前的 VIN、後 400 ms 包住 OFF t ＋ 回到 VIN；
+                # 每個 case 再依 OFF t 開輔時基（tid11_timebase）
+                "SV11": (0.05, -0.15)}
 SLAVE_TRIG_FRAC = 0.95     # 0.116 Test ID 12：輔用 VIN 下降觸發，準位 = 標稱 95 %（3.3 V → 3.135 V；case 5 dip 到 3.0 V 也觸發得到）
 TID5_HALF_TB = (0.5, -1.5)  # 0.116 Test ID 5 半掉電 case：輔 0.5 s/div、觸發點（RSTn ↓）第 2 格 → 前 1 s 看往下的階梯、後 4 s 看往上回到 3.3 V
-TID11_TRIG_DIV = 8.0       # Test ID 11 輔觸發點（RSTn ↓ = ARB OFF 之後）放第 8 格：前 8 格看整段 VIN ON＋OFF、後 2 格看關掉後
+TID11_TRIG_DIV = 2.0       # 0.128 Test ID 11 輔觸發點（VIN ↓ = OFF 那一刻）放第 2 格：前 2 格看 OFF 前、後 8 格看 OFF t ＋ 回到 VIN
+TID11_AFTER_S = 0.1        # 0.128 回到 VIN 之後至少再看 100 ms（DUT reset 的 case：VBUS 重新上電、BUSPG 拉高）
 PRE_STEADY_DIV = 0.8     # Ramp down：VIN 開始掉之前至少留 0.8 格穩態（P Mean 量 VIN 下電前電壓、slew 抓起點電壓）
 RAMP_UP_PRE_K = 1.25     # Ramp up：觸發（RSTn ↑，VIN 快到頂）前至少包住 1.25 × t1
 
 
-def tid11_timebase(t_on, hold, td0):
-    """12-10 使用者：「test id 11：示波器要抓 arb off 那時間」→ 主觸發 RSTn ↓（ARB OFF 之後 PLP 撐住 hold 才拉低），
-    輔觸發點放第 TID11_TRIG_DIV 格，觸發前要包住整段 VIN ON（t_on）＋ hold（× 1.3）＋ 0.5 格 OFF 前的 0 V。
+def tid11_timebase(t_off, td0):
+    """0.128（12-15 使用者：「Test ID 11 on-off-on 要回到 dut 供電電壓」，觸發在 OFF 那一刻）：輔 VIN ↓ 觸發，
+    觸發點放第 TID11_TRIG_DIV 格，觸發後要包住 OFF t（× 1.3）＋ 回到 VIN 之後 TID11_AFTER_S。
     T/div 取 1-2-5、不小於使用者／標準設的 td0。→ (T/div, Delay)"""
-    need = 1.3 * (max(t_on, 0.0) + max(hold, 0.0))
-    pre = TID11_TRIG_DIV - 0.5
+    need = 1.3 * max(t_off, 0.0) + TID11_AFTER_S
+    post = 10.0 - TID11_TRIG_DIV
     td = float(td0 or 0.05)
     k = 0
-    while td * pre < need and k < 40:
+    while td * post < need and k < 40:
         td = _next125(td)
         k += 1
     return td, round((TID11_TRIG_DIV - 5.0) * td, 9)
@@ -590,9 +592,9 @@ class Capture:
         for ln in self.links.values():
             m = ln.model
             try:
-                slots = PM.parse(PM.fixed_rows(m, tpl=tpl), m, NCH.get(m, 8))   # 12-10：Test ID 11 加 VIN Width（ON 時間）
+                slots = PM.parse(PM.fixed_rows(m, tpl=tpl), m, NCH.get(m, 8))   # 12-10：Test ID 11 加 VIN Width（0.128 起 = OFF 時間）
                 if any(s_["param"] == "WID" for s_ in slots):
-                    self.log(f"{m}：Test ID 11 加量 VIN ON 時間（Width 50 %）")
+                    self.log(f"{m}：Test ID 11 加量 VIN OFF 時間（Width 50 %，第一個轉態是下降 → 量下降到上升）")
                 # 12-07：Mean 只算穩定段（觸發 ↑ → 觸發後到右緣；↓ → 左緣到觸發前），用這台目前的 T/div／Delay
                 gate = ln.call(lambda d, s=slope: PM.mean_gate(_tnum(d.q("TIME_DIV?")), _tnum(d.q("TRIG_DELAY?")), s))
                 PM.apply_gate(slots, gate)
@@ -674,7 +676,7 @@ class Capture:
             if sig not in NAMES.get(m, []):
                 continue
             v = r["示波器值"] if r["示波器值"] is not None else r["PC 計算"]
-            name = {"MEAN": "Mean", "RISE": "Rise", "WID": "ON 時間",
+            name = {"MEAN": "Mean", "RISE": "Rise", "WID": "OFF 時間",
                     "DELTA_TIME": "Δt→" + r["訊號"].split(" → ")[-1]}.get(r["參數"], r["參數"])
             out.setdefault((m, NAMES[m].index(sig) + 1), []).append(f"{r['P']} {name} {FG.pm_text(v, r['單位'])}")
         return out
@@ -711,7 +713,7 @@ class Capture:
         def fmt(r):
             from . import figs as FG
             return FG.pm_text(r["示波器值"] if r["示波器值"] is not None else r["PC 計算"], r["單位"])
-        tm = [f"{r['訊號']} {({'RISE': 'Rise', 'WID': 'ON 時間'}).get(r['參數'], 'Δt')} {fmt(r)}" for r in rows if r["參數"] != "MEAN"]
+        tm = [f"{r['訊號']} {({'RISE': 'Rise', 'WID': 'OFF 時間'}).get(r['參數'], 'Δt')} {fmt(r)}" for r in rows if r["參數"] != "MEAN"]
         if tm:
             self.log(f"第 {seq} 次 P 量測：" + "、".join(tm))
         cols = list(rows[0])
@@ -1093,7 +1095,7 @@ class Capture:
 
     ARB_PHASE = {"RAMP": "ARB Ramp 上電後", "BROWNOUT": "Brownout 恢復後", "ONOFFON": "ON-OFF-ON 的 ON 之後",
                  "SV3": "Test ID 3 ARB 結束後", "SV4": "Test ID 4 上電後", "SV5": "Test ID 5 ARB 結束後", "SV10": "Test ID 10 準位停留後",
-                 "SV11": "Test ID 11 再 ON 之後", "SV12": "Test ID 12 恢復後"}
+                 "SV11": "Test ID 11 回到 VIN 之後", "SV12": "Test ID 12 恢復後"}
 
     # ---------------------------------------------------------------- 沒觸發 → 強制擷取 ＋ Auto scale
     def _force(self, link, wait_s=FORCE_WAIT_S):
@@ -1264,8 +1266,9 @@ class Capture:
             w.writerows(extra)
 
     def _tid_finish(self):
-        """Test ID 11：表上 case 7–10（127 s 級，需 DUT UART 下 CAP test）本工具不跑 → 結果表列 N/A"""
-        if not self._tid_rows or self._tid_rows[0][1] != "Test ID 11":
+        """Test ID 11：表上 case 7–10（127 s 級，需 DUT UART 下 CAP test）本工具不跑 → 結果表列 N/A。
+        0.128 起 Test ID 11 改 VIN → OFF t → 回到 VIN，case 編號 = 使用者填的 OFF t 順序，跟舊表 case 7–10（ON 時間）對不上 → 不再補列"""
+        if True or not self._tid_rows or self._tid_rows[0][1] != "Test ID 11":
             return
         from . import arbtpl as T
         try:
@@ -1513,7 +1516,7 @@ class Capture:
             return None
 
     def _tid11_t(self, seq):
-        """Test ID 11 這次 case 的 t ON（秒）；不是 Test ID 11 → None"""
+        """Test ID 11 這次 case 的 OFF t（秒；0.128 起 pattern = VIN → OFF t → 回到 VIN）；不是 Test ID 11 → None"""
         import re
         from . import arbtpl as T
         x = (self.cfg.get("arb") or {}).get("chans", [{}])[0]
@@ -1527,32 +1530,6 @@ class Capture:
         except Exception:  # noqa: BLE001
             return None
 
-    def _off_learn(self, seq, w):
-        """Test ID 11：觸發（RSTn ↓，t = 0）前 VIN 最後一次掉到 50 % 的時間 = ARB OFF → RSTn ↓（DUT PLP 撐住），
-        下一個 case 輔時基照這個量開；量不到（觸發前整段 VIN 都是 0）→ 觸發前畫面不夠長，加倍"""
-        import numpy as np
-        old = getattr(self, "_off_hold", TID11_HOLD_GUESS_S)
-        try:
-            t, y = np.asarray(w[0], float), np.asarray(w[1], float)
-            pre = t < 0
-            tp, yp = t[pre], y[pre]
-            top = float(np.percentile(yp, 99)) if yp.size else 0.0
-            if top < 0.3:
-                self._off_hold = max(2.0 * old, 2.0 * (-float(t[0])))
-                self.log(f"第 {seq} 次 Test ID 11：觸發前 {-float(t[0]) * 1e3:.0f} ms 內 VIN 都是 0 V（PLP 撐住 RSTn 更久）"
-                         f"→ 下一個 case 觸發前畫面拉長")
-                return None
-            hi = yp >= 0.5 * top
-            idx = np.flatnonzero(hi[:-1] & ~hi[1:])
-            if not idx.size:
-                return None
-            hold = -float(tp[idx[-1] + 1])
-            self._off_hold = max(hold, 0.005)
-            self.log(f"第 {seq} 次 Test ID 11：ARB OFF（VIN 掉到 50 %）後 {hold * 1e3:.1f} ms RSTn 才拉低（DUT PLP 撐住）")
-            return round(hold * 1e3, 3)
-        except Exception:  # noqa: BLE001
-            return None
-
     def _case_timebase(self, seq):
         """12-07 使用者：「Ramp up ＋ 8 CH on waveform；Ramp down ＋ 8 CH off waveform」→ 每個 case arm 前：
           · Test ID 3：輔（VIN）時基包住整段 ramp（t1 最長 5 s；輔 T/div 不小於使用者設的）——Ramp up 觸發點放右邊
@@ -1563,7 +1540,7 @@ class Capture:
         down = self._case_powers_off(seq)
         ss = self.links["slave"]
         t1 = self._ramp_t1(seq)
-        t_on = self._tid11_t(seq)
+        t_off = self._tid11_t(seq)
         if self._half_case(seq):             # 0.116 Test ID 5 半掉電：整段階梯（往下＋底部停 1 s＋往上）都在輔畫面
             try:
                 if getattr(self, "_slave_tb0", None) is None:
@@ -1582,7 +1559,7 @@ class Capture:
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 第 {seq} 次輔時基設定失敗：{type(e).__name__}: {e}")
         elif (getattr(self, "_slave_tb_cur", None) is not None and getattr(self, "_slave_tb0", None) is not None
-              and t_on is None and t1 is None and self._arb_on()
+              and t_off is None and t1 is None and self._arb_on()
               and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") == "SV5"):
             try:                                  # 半掉電 case 跑完、下一個 Test ID 5 case → 改回使用者時基
                 td0, dl0 = self._slave_tb0
@@ -1594,26 +1571,23 @@ class Capture:
                 raise
             except Exception:  # noqa: BLE001
                 pass
-        if t_on is not None:                 # 12-10：Test ID 11 觸發在 ARB OFF（RSTn ↓）→ 觸發前包住整段 VIN ON
+        if t_off is not None:                # 0.128：Test ID 11 觸發在 OFF 那一刻（輔 VIN ↓）→ 觸發後包住 OFF t ＋ 回到 VIN
             try:
                 if getattr(self, "_slave_tb0", None) is None:
                     self._slave_tb0 = (_tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?")))
                 td0, dl0 = self._slave_tb0[0] or 0.0, self._slave_tb0[1] or 0.0
-                hold = getattr(self, "_off_hold", TID11_HOLD_GUESS_S)
-                td, dl = tid11_timebase(t_on, hold, td0)
+                td, dl = tid11_timebase(t_off, td0)
                 if (td, dl) != getattr(self, "_slave_tb_cur", (td0, dl0)):
                     _tb_pending_save(ss.model, td0, dl0)
                     ss.w(f"TIME_DIV {td:g}")
                     ss.w(f"TRIG_DELAY {dl:g}")
                     self._slave_tb_cur = (td, dl)
-                    self.log(f"第 {seq} 次 Test ID 11 t ON {t_on * 1e3:g} ms：輔 {td:g} s/div、觸發點（RSTn ↓）第 {5 + dl / td:g} 格"
-                             f"（觸發前包住 VIN ON {t_on * 1e3:g} ms ＋ PLP 撐住約 {hold * 1e3:.0f} ms）")
+                    self.log(f"第 {seq} 次 Test ID 11 OFF t {t_off * 1e3:g} ms：輔 {td:g} s/div、觸發點（VIN ↓）第 {5 + dl / td:g} 格"
+                             f"（觸發後包住 OFF {t_off * 1e3:g} ms ＋ 回到 VIN 之後）")
             except Disconnected:
                 raise
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 第 {seq} 次輔時基設定失敗：{type(e).__name__}: {e}")
-            self._tid11_gate(seq, t_on)
-            return
         if t1 is not None:
             try:
                 if getattr(self, "_slave_tb0", None) is None:
@@ -1636,7 +1610,7 @@ class Capture:
                 raise
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 第 {seq} 次輔時基設定失敗：{type(e).__name__}: {e}")
-        slope = "NEG" if down else "POS"
+        slope = "NEG" if down or t_off is not None else "POS"   # 0.128 Test ID 11：Mean 取 OFF 前（DUT 供電電壓）
         tb = getattr(self, "_slave_tb_cur", None)
         key = (slope, tb, round(getattr(self, "_plp_hold", 0.0), 3) if down and t1 is not None else None)
         if key == getattr(self, "_gate_key", ("POS", None, None)):          # 跟上一次（或開跑時設的上電 Gate）一樣 → 不重送
@@ -1663,44 +1637,16 @@ class Capture:
             except Exception:  # noqa: BLE001
                 pass
 
-    def _tid11_gate(self, seq, t_on):
-        """Test ID 11 的 P Mean 量測範圍：主（8 CH）= 觸發（RSTn ↓）前的穩態（rail 在 PLP 撐住時還在）；
-        輔（VIN／VBUS／BUSPG）= VIN ON 那段中間 70 %（OFF 前 hold 秒往前算）。Width（ON 時間）不設範圍"""
-        from . import pmeas as PM
-        ss = self.links["slave"]
-        hold = getattr(self, "_off_hold", TID11_HOLD_GUESS_S)
-        for ln in self.links.values():
-            slots = (getattr(self, "_pm_slots", {}) or {}).get(ln.model) or []
-            if not slots:
-                continue
-            try:
-                td, dl = _tnum(ln.q("TIME_DIV?")), _tnum(ln.q("TRIG_DELAY?"))
-                if ln is ss:
-                    gate = PM.window_gate(td, dl, -hold - 0.85 * t_on, -hold - 0.15 * t_on)
-                else:
-                    gate = PM.mean_gate(td, dl, "NEG")
-                PM.apply_gate(slots, gate)
-                for sl in slots:
-                    if sl.get("param") == "MEAN" and sl.get("where", "scope") == "scope" and sl.get("p"):
-                        g0, g1 = sl.get("gate") or (0.0, 10.0)
-                        ln.w(f"VBS 'app.Measure.P{sl['p']}.GateStart = {g0:.4g}'")
-                        ln.w(f"VBS 'app.Measure.P{sl['p']}.GateStop = {g1:.4g}'")
-            except Disconnected:
-                raise
-            except Exception:  # noqa: BLE001
-                pass
-        self._gate_key = None
-
     def _slave_self_trig(self):
         """0.116（12-10 使用者：DUT 沒 reset 的 brownout，主 RSTn 不會觸發 → 選「不加線，各自觸發」）：
-        Test ID 12 → (輔 VIN 通道, 準位)；其他 → None"""
+        Test ID 12 → (輔 VIN 通道, 準位)；0.128 Test ID 11（觸發在 OFF 那一刻）也是；其他 → None"""
         if not self._arb_on():
             return None
         try:
             x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
         except Exception:  # noqa: BLE001
             return None
-        if x.get("tpl") != "SV12":
+        if x.get("tpl") not in ("SV11", "SV12"):
             return None
         ss = self.links["slave"]
         ch = next((int(c) for c, nm in (self.cfg.get("chans") or {}).get(ss.model, []) if nm == "VIN"), 1)
@@ -1721,7 +1667,8 @@ class Capture:
                 for cmd in ST.trigger_cmds(ch, lv, "NEG"):
                     ss.w(cmd)
             if getattr(self, "_slave_own", None) != st:
-                self.log(f"Test ID 12：輔 {ss.model} 改用 C{ch} VIN 下降 {lv:g} V 自己觸發（DUT 沒 reset 也抓得到 dip）；"
+                tid = str(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") or "")[2:]
+                self.log(f"Test ID {tid}：輔 {ss.model} 改用 C{ch} VIN 下降 {lv:g} V 自己觸發（DUT 沒 reset 也抓得到 VIN 掉下去）；"
                          "主照舊 RSTn ↓（有觸發 = DUT reset），兩台時間不對齊")
             self._slave_own = st
             # 0.116：狀態也記在連線物件上（連線跨 run 保留）→ 排程下一個 Test ID（例 Rail Sequence）開新 Capture 時，
@@ -1863,7 +1810,7 @@ class Capture:
     def _std_slave_timebase(self):
         """12-08 使用者：「我有調到 6104 水平，跑 margin 要調回來正確」→ Test ID 10 開始前輔 6104B 時基一律設成標準值
         （SLAVE_TB_STD；0.124 起 0.05 s/div、Delay 0 s = 觸發點第 5 格（正中間），前、後各 250 ms；12-10–0.123 是 Delay −0.1 s、第 3 格）；
-        不一樣才送、log 註明原本的。Test ID 11 也設（0.05 s/div、Delay 0.15 s = 觸發點第 8 格，再由 _case_timebase 每個 case 開）。
+        不一樣才送、log 註明原本的。Test ID 11 也設（0.128：0.05 s/div、Delay −0.15 s = 觸發點第 2 格，再由 _case_timebase 每個 case 開）。
         12-10「全面檢查波形完整抓取」：原本的記下來（_slave_tb_user＋pending 檔），整輪跑完 _restore_timebase 改回"""
         try:
             tpl = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl")
@@ -2735,8 +2682,9 @@ class Capture:
             tpl = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") if self._arb_on() else None
         except Exception:  # noqa: BLE001
             tpl = None
-        if tpl != "SV12" or not s_ok:
+        if tpl not in ("SV11", "SV12") or not s_ok:          # 0.128 Test ID 11 = VIN OFF t 後回到 VIN（掉到 0 V 的 dip）
             return None
+        nm_ = "brownout" if tpl == "SV12" else "Test ID 11 ON-OFF-ON"
         w = self._slave_named(waves, ("VIN", "VBUS", "BUSPG"))
         if "VIN" not in w:
             return None
@@ -2745,12 +2693,12 @@ class Capture:
             r = WC.brownout(t, vin, w["VBUS"][1] if "VBUS" in w and len(w["VBUS"][1]) == len(vin) else None,
                             w["BUSPG"][1] if "BUSPG" in w and len(w["BUSPG"][1]) == len(vin) else None)
         except Exception as e:  # noqa: BLE001
-            self.log(f"⚠ 第 {seq} 次 brownout 分析失敗：{type(e).__name__}: {e}")
+            self.log(f"⚠ 第 {seq} 次 {nm_} 分析失敗：{type(e).__name__}: {e}")
             return None
         if not r:
             return None
         if not r.get("dip"):
-            self.log(f"⚠ 第 {seq} 次 brownout：輔畫面內沒有 VIN dip（VIN {r.get('vin_base')}–{r.get('vin_min')} V）→ 這次沒記到")
+            self.log(f"⚠ 第 {seq} 次 {nm_}：輔畫面內沒有 VIN dip（VIN {r.get('vin_base')}–{r.get('vin_min')} V）→ 這次沒記到")
             return r
         reset = bool(getattr(self, "_m_reset", False))
         r["reset"] = reset
@@ -2764,7 +2712,7 @@ class Capture:
         else:
             r["verdict"] = "BUSPG 拉低後畫面內沒回來"
         f = lambda x, d=3: "—" if x is None else f"{x:.{d}f}"          # noqa: E731
-        self.log(f"第 {seq} 次 brownout：VIN {f(r.get('vin_base'), 2)} → {f(r.get('vin_low'), 2)} V"
+        self.log(f"第 {seq} 次 {nm_}：VIN {f(r.get('vin_base'), 2)} → {f(r.get('vin_low'), 2)} V"
                  + (f"（< 50 % {f(r.get('dip_ms'), 1)} ms" + (f"、共 {r['dips']} 次" if r.get("dips", 1) > 1 else "") + "）"
                     if r.get("dip_ms") is not None else "") + f" → {r['verdict']}")
         if vb:
@@ -3016,13 +2964,10 @@ class Capture:
         ss = self.links["slave"]
         if not s_ok:
             return {}
-        self._off_last_ms = None
         ch = next((c for c, nm in (self.cfg.get("chans") or {}).get(ss.model, []) if nm == "VIN"), None)
         w = waves.get((ss.model, ch)) if ch is not None else None
         if w is None:
             return {}
-        if self._tid11_t(seq) is not None:                         # 12-10：Test ID 11 學 ARB OFF → RSTn ↓ 的時間
-            self._off_last_ms = self._off_learn(seq, w)            # 報告摘要「關鍵實測」用（info.json off_hold_ms）
         full = None
         try:
             for x in self.cfg["arb"]["chans"]:
@@ -3503,8 +3448,6 @@ class Capture:
                 "idn": idn, "trig": c.get("trig_text", ""), "gap_before": self._gap_note,
                 "channels": {m: c["chans"][m] for m in c["chans"]}, "direction": dtx, "means": means, "slew": slew,
                 "pmeas": pm_rows}
-        if getattr(self, "_off_last_ms", None) is not None:
-            info["off_hold_ms"] = self._off_last_ms             # 12-10 Test ID 11：ARB OFF → RSTn ↓（DUT PLP 撐住）
         if edge:
             info["edge"] = edge                                  # 12-10：畫面邊緣還在變的通道（可能沒抓完整）
         if buspg:
