@@ -9,6 +9,23 @@
 
 ## 更新紀錄
 
+## 0.138 上下實圖時間格對齊（主時基跟輔）；接線圖畫出 Test ID 11／12 反向觸發線（2026-12-16）
+
+使用者：「接線圖要更新」「確認上下疊圖時 輔波形要在主波形前 這樣時序才一致，不是只有記錄」
+
+- **上下實圖時間格對齊**：
+  - 每個 case arm 前（`_case_timebase` → `_master_follow_slave`），主 8208HD 的 T/div、Delay 一律設成跟輔 6104B 一樣；兩台本來就同一瞬間觸發（主 RSTn → AUX OUT → 輔 EXT；Test ID 11／12 輔 → AUX OUT → 主 EXT）→ 上下圖同一條直線 = 同一時間，輔的 VIN／VBUS／BUSPG 畫在主的 rail／RSTn 前面，跟實際上電順序一樣。
+  - 以前只改輔時基（Test ID 3 Ramp、5 半掉電、10／12 標準時基、11 OFF t），主照使用者時基 → 兩張圖刻度、觸發點不一樣，上下對看時序是錯的，只有 log／報告數字對。
+  - 主原本的記下來（`_master_tb0`＋pending 檔 role master，程式中途被關下次開始先改回），整輪跑完改回。一樣就不送。
+  - 輔自己觸發、主沒跟著（Test ID 11／12 線沒接、改回各自觸發）→ 兩台時間本來就對不齊 → 主改回原本的。
+  - 主時基改了 → 主的 P Mean Gate 依新時基重算（Gate key 加主時基）。
+  - 上下圖標題照實寫：對齊 →「時間格對齊：x s/div、觸發點第 n 格」；各自觸發／時基不同 →「⚠ …時間格沒對齊」（以前一律寫「時間格對齊」）。
+  - Test ID 11／12 原本的主時基跟輔（0.130／0.137）併進同一個做法（`_rev_master_tb` 拿掉）。
+  - Test ID 3 Ramp 主畫面跟輔一樣寬（整段 ramp），rail 細節看 PC 畫的波形／放大圖。
+- **接線圖**（報告的接線圖.svg、🔌 接線圖視窗）：Test ID 11／12 多畫一條反向 BNC：SLAVE 6104B 背板 AUX OUT（Trigger Out）→ MASTER 8208HD EXT（藍色，主方塊最上面多 EXT 端子、輔方塊最下面多 AUX OUT 端子，走外側不跟主 → 輔那條交叉）；注意事項多一行說明。
+  - All in Test `u2core.wiring` 線兩端的字寫死「→ SLAVE」「← MASTER」→ 本 repo 畫完把反向那條的字改對（`fix_rev_svg`／`fix_rev_canvas`），All in Test 不動（等實機驗完再搬回 u2core）。
+- 測試：新 `tests/test_master_follow.py`（Test ID 10 標準時基、3 Ramp、已經一樣不送、沒 ARB 不動、各自觸發改回、標題、時基比對）；新 `tests/gui_wiring_rev.py`（只有 Test ID 11／12 有反向線、端子、路線不交叉、SVG／視窗的字、視窗真的顯示）；`tests/test_tid12_rev_sync.py` 改 log 文字。
+
 ## 0.137 Test ID 12 也改用 6104B AUX OUT → 8208HD EXT 實體線觸發（2026-12-16）
 
 使用者：「6104 aux out to 8205 ext，test id 已經有自動化開啟觸發功能了是嗎」（只有 Test ID 11）→「一起改為實體線觸發」

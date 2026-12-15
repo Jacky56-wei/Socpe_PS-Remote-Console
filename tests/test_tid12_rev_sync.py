@@ -90,7 +90,7 @@ class Tid12RevSync(unittest.TestCase):
         ms = cap.links["master"]
         cap._case_timebase(1)
         self.assertEqual((ms.td, ms.dl), C.SLAVE_TB_STD["SV12"])               # 主時基 = 輔標準時基
-        self.assertTrue(any("Test ID 12：主 8208HD 時基跟輔一樣 0.5 s/div、觸發點第 1 格" in x for x in cap.logs), cap.logs)
+        self.assertTrue(any("第 1 次：主 8208HD 時基跟輔一樣 0.5 s/div、觸發點第 1 格" in x for x in cap.logs), cap.logs)
         n = len(ms.sent)
         cap._case_timebase(2)
         self.assertEqual(len(ms.sent), n)                                      # 一樣就不再送

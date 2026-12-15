@@ -329,6 +329,15 @@ def _snap125(x):
     return float(10 ** (e + 1))
 
 
+def _tb_same(a, b):
+    """兩組 (T/div, Delay) 一樣（T/div 差 < 1 ppm、Delay 差 < 0.1 % 格或 1 ns）"""
+    try:
+        return (abs(float(a[0]) - float(b[0])) <= 1e-6 * abs(float(b[0]))
+                and abs(float(a[1] or 0) - float(b[1] or 0)) <= max(1e-9, 1e-3 * abs(float(b[0]))))
+    except (TypeError, ValueError, IndexError):
+        return False
+
+
 def _tnum(r):
     """「TDIV 1E-2」「TRDL -15.2E-3S」→ float；讀不到 → None"""
     import re as _re
@@ -1605,6 +1614,26 @@ class Capture:
         ms = (getattr(self, "links", None) or {}).get("master")
         return ms is not None and not bool(getattr(getattr(ms, "dev", None), "sim", False))
 
+    def _stack_title(self, ms, ss, s_ok):
+        """0.138：上下實圖標題——兩台同一瞬間觸發、T/div／Delay 一樣才寫「時間格對齊」，否則寫哪裡不一樣（以前一律寫對齊）"""
+        base = "上：輔 SLAVE　／　下：主 MASTER"
+        if not s_ok:
+            return base + "（輔沒觸發）"
+        if getattr(self, "_unsync", False):
+            return base + "（⚠ 兩台各自觸發，時間格沒對齊）"
+        try:
+            a = (_tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?")))
+            b = (_tnum(ms.q("TIME_DIV?")), _tnum(ms.q("TRIG_DELAY?")))
+        except Disconnected:
+            raise
+        except Exception:  # noqa: BLE001
+            return base
+        if not a[0] or not b[0]:
+            return base
+        if _tb_same(a, b):
+            return base + f"（時間格對齊：{a[0]:g} s/div、觸發點第 {5 + (a[1] or 0) / a[0]:g} 格）"
+        return base + f"（⚠ 時基不同：輔 {a[0]:g} s/div、主 {b[0]:g} s/div，上下時間格沒對齊）"
+
     def _trip_labels(self, seq, waves, s_ok):
         """0.136（12-15 使用者：「實際波形 BUSPG／RSTn 可以 label vin 轉態觸發電壓嗎」）：
         BUSPG（輔）／RSTn（主）拉 low／拉 high 那一刻的 VIN（輔 VIN）→ 實圖 Label。
@@ -1788,7 +1817,8 @@ class Capture:
     def _case_timebase(self, seq):
         """12-07 使用者：「Ramp up ＋ 8 CH on waveform；Ramp down ＋ 8 CH off waveform」→ 每個 case arm 前：
           · Test ID 3：輔（VIN）時基包住整段 ramp（t1 最長 5 s；輔 T/div 不小於使用者設的）——Ramp up 觸發點放右邊
-            （第 8.5 格，前面看得到整段上升）、Ramp down 放左邊（第 1.5 格，後面看得到整段下降）；主（8 CH）照使用者時基
+            （第 8.5 格，前面看得到整段上升）、Ramp down 放左邊（第 1.5 格，後面看得到整段下降）；
+            0.138 起主（8 CH）也跟輔一樣（_master_follow_slave：上下實圖時間格對齊），整輪跑完改回使用者時基
           · 所有 Test ID：P Mean 的量測範圍依這次是上電還是下電（上電 = 觸發後、下電 = 觸發前），兩台都改
         跑完整輪後 _restore_timebase 把輔時基改回使用者設的"""
         from . import pmeas as PM
@@ -1796,18 +1826,6 @@ class Capture:
         ss = self.links["slave"]
         t1 = self._ramp_t1(seq)
         t_off = self._tid11_t(seq)
-        if self._rev_tid() and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") == "SV12":
-            # 0.137 Test ID 12：主收輔 AUX OUT（dip 那一刻）→ 主時基跟輔標準時基一樣（0.5 s/div、觸發點第 1 格），
-            # 兩台畫面對齊、整段 dip ＋ PLP 放完接回都看得到 RSTn 有沒有掉
-            try:
-                tb = SLAVE_TB_STD["SV12"]
-                if self._rev_master_tb(tb, seq):
-                    self.log(f"Test ID 12：主 8208HD 時基跟輔一樣 {tb[0]:g} s/div、觸發點第 {5 + tb[1] / tb[0]:g} 格"
-                             "（主收輔 AUX OUT、dip 那一刻一起觸發，兩台畫面對齊；跑完改回）")
-            except Disconnected:
-                raise
-            except Exception as e:  # noqa: BLE001
-                self.log(f"⚠ 第 {seq} 次主時基設定失敗：{type(e).__name__}: {e}")
         if self._half_case(seq):             # 0.116 Test ID 5 半掉電：整段階梯（往下＋底部停 1 s＋往上）都在輔畫面
             try:
                 if getattr(self, "_slave_tb0", None) is None:
@@ -1820,7 +1838,7 @@ class Capture:
                     ss.w(f"TRIG_DELAY {dl:g}")
                     self._slave_tb_cur = (td, dl)
                     self.log(f"第 {seq} 次 Test ID 5 半掉電：輔 {td:g} s/div、觸發點（RSTn ↓）第 {5 + dl / td:g} 格"
-                             "（整段往下／底部／往上的階梯都在畫面；主照使用者時基，RSTn ↑ 在畫面外就不記）")
+                             "（整段往下／底部／往上的階梯都在畫面；主時基跟著輔，上下實圖時間格對齊）")
             except Disconnected:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -1851,7 +1869,6 @@ class Capture:
                     self._slave_tb_cur = (td, dl)
                     self.log(f"第 {seq} 次 Test ID 11 OFF t {t_off * 1e3:g} ms：輔 {td:g} s/div、觸發點（VIN ↓）第 {5 + dl / td:g} 格"
                              f"（觸發後包住 OFF {t_off * 1e3:g} ms ＋ 回到 VIN 之後）")
-                self._rev_master_tb((td, dl))       # 0.130：主也在 OFF 那一刻觸發 → 時基跟輔一樣（畫面對齊、看得到 RSTn）
             except Disconnected:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -1878,9 +1895,11 @@ class Capture:
                 raise
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 第 {seq} 次輔時基設定失敗：{type(e).__name__}: {e}")
+        self._master_follow_slave(seq)       # 0.138：主時基跟輔一樣 → 上下實圖時間格對齊（要在 Mean Gate 之前）
         slope = "NEG" if down or t_off is not None else "POS"   # 0.128 Test ID 11：Mean 取 OFF 前（DUT 供電電壓）
         tb = getattr(self, "_slave_tb_cur", None)
-        key = (slope, tb, round(getattr(self, "_plp_hold", 0.0), 3) if down and t1 is not None else None)
+        key = (slope, tb, round(getattr(self, "_plp_hold", 0.0), 3) if down and t1 is not None else None,
+               getattr(self, "_master_tb_cur", None))
         if key == getattr(self, "_gate_key", ("POS", None, None)):          # 跟上一次（或開跑時設的上電 Gate）一樣 → 不重送
             return
         self._gate_key = key
@@ -1996,26 +2015,47 @@ class Capture:
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 輔觸發改回 EX10 失敗：{type(e).__name__}: {e}（下一個 Test ID 擷取前會再改一次；重新連線也會設回）")
 
-    def _rev_master_tb(self, tb, seq=None):
-        """0.130／0.137：主收輔 AUX OUT（EXT 觸發）→ 主時基跟輔一樣（兩台畫面對齊、看得到 RSTn 什麼時候掉）；
-        原本的記下來（_master_tb0＋pending 檔 role master），整輪跑完 _restore_master_tb 改回。
-        線沒接、改回 RSTn ↓（_rev_off）→ 主時基也改回。→ 這次有改 True"""
-        ms = self.links["master"]
-        if self._rev_sync():
+    def _master_follow_slave(self, seq):
+        """0.138（12-16 使用者：「確認上下疊圖時 輔波形要在主波形前 這樣時序才一致，不是只有記錄」）：
+        上下實圖（輔上主下）要時間格對齊——同一條直線 = 同一時間，輔的 VIN／VBUS／BUSPG 才會畫在主的 rail／RSTn 前面。
+        以前程式只改輔時基（Test ID 3 Ramp、5 半掉電、10／12 標準時基、11 OFF t），主照使用者時基 → 兩張圖刻度、觸發點都不一樣，
+        上下對看時序是錯的，只有 log／報告數字對。→ 每個 case arm 前主時基一律設成跟輔一樣（T/div、Delay），兩台本來就同一瞬間觸發
+        （主 RSTn → AUX OUT → 輔 EXT；Test ID 11／12 輔 → AUX OUT → 主 EXT）。主原本的記下來（_master_tb0＋pending 檔），
+        整輪跑完 _restore_master_tb 改回。輔自己觸發、主沒跟著（Test ID 11／12 線沒接）→ 兩台時間本來就對不齊 → 主改回原本的"""
+        try:
+            if not self._arb_on():
+                return
+        except AttributeError:                  # 測試用的半成品 Capture（沒有 psu）
+            return
+        ms, ss = self.links["master"], self.links["slave"]
+        try:
+            if self._slave_self_trig() and not self._rev_sync():
+                if getattr(self, "_master_tb0", None) is not None:
+                    self._restore_master_tb()
+                return
+            td, dl = _tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?"))
+            if not td:
+                return
+            tb = (float(td), float(dl or 0.0))
             if getattr(self, "_master_tb0", None) is None:
                 self._master_tb0 = (_tnum(ms.q("TIME_DIV?")), _tnum(ms.q("TRIG_DELAY?")))
                 _tb_pending_save(ms.model, self._master_tb0[0], self._master_tb0[1], role="master")
-            if tuple(tb) != getattr(self, "_master_tb_cur", None):
-                ms.w(f"TIME_DIV {tb[0]:g}")
-                ms.w(f"TRIG_DELAY {tb[1]:g}")
-                self._master_tb_cur = tuple(tb)
-                return True
-        elif getattr(self, "_master_tb0", None) is not None:
-            self._restore_master_tb()
-        return False
+            cur = getattr(self, "_master_tb_cur", None) or self._master_tb0
+            if cur and cur[0] and _tb_same(cur, tb):
+                self._master_tb_cur = tb
+                return
+            ms.w(f"TIME_DIV {tb[0]:g}")
+            ms.w(f"TRIG_DELAY {tb[1]:g}")
+            self._master_tb_cur = tb
+            self.log(f"第 {seq} 次：主 {ms.model} 時基跟輔一樣 {tb[0]:g} s/div、觸發點第 {5 + tb[1] / tb[0]:g} 格"
+                     "（上下實圖時間格對齊：同一條直線 = 同一時間；跑完改回）")
+        except Disconnected:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 第 {seq} 次主時基跟輔設定失敗（上下實圖時間格可能沒對齊）：{type(e).__name__}: {e}")
 
     def _restore_master_tb(self):
-        """0.130 Test ID 11：主時基（跟輔一起開的）改回開始前的"""
+        """0.130／0.138：主時基（跟輔一樣的）改回開始前的"""
         tb, cur = getattr(self, "_master_tb0", None), getattr(self, "_master_tb_cur", None)
         self._master_tb0 = self._master_tb_cur = None
         if not tb or not tb[0] or cur is None or cur == tb:
@@ -2190,7 +2230,7 @@ class Capture:
         self._restore_pending_master_tb()
 
     def _restore_pending_master_tb(self):
-        """0.130：Test ID 11 主時基跟輔一起開，程式中途停止／關閉沒改回 → 開始擷取時先改回"""
+        """0.130／0.138：主時基跟輔一樣，程式中途停止／關閉沒改回 → 開始擷取時先改回"""
         d = _tb_pending_load("master")
         if not d:
             return
@@ -2204,7 +2244,7 @@ class Capture:
             ms.w(f"TIME_DIV {td:g}")
             ms.w(f"TRIG_DELAY {dl:g}")
             _tb_pending_clear("master")
-            self.log(f"主時基上次 Test ID 11 沒還原（程式中途停止／關閉）→ 改回使用者設定：{td:g} s/div、Delay {dl:g} s")
+            self.log(f"主時基上次沒還原（程式中途停止／關閉）→ 改回使用者設定：{td:g} s/div、Delay {dl:g} s")
         except Disconnected:
             raise
         except Exception as e:  # noqa: BLE001
@@ -3721,7 +3761,8 @@ class Capture:
         sp, mp = os.path.join(folder, f"{wpre}輔_{ss.model}_實圖.png"), os.path.join(folder, f"{wpre}主_{ms.model}_實圖.png")
         out = os.path.join(folder, f"{wpre}畫面_上下.png")
         CP.save(out, "stack", sp, mp, right=c.get("trig_text", "") + f"　#{seq}  {t_trig:%H:%M:%S}",
-                legend=c.get("legend", ""), slave_model=ss.model, master_model=ms.model)
+                legend=c.get("legend", ""), slave_model=ss.model, master_model=ms.model,
+                title=self._stack_title(ms, ss, s_ok))
         files.insert(0, out)
         fmt = c.get("fmt", {})
         # ---- 波形資料
