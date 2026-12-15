@@ -205,16 +205,17 @@ class SimpleGuiTest(unittest.TestCase):
         _t, p = a._arb_params()
         self.assertIn("1", p["override"])
         self.assertIn("1", a._arb_cfg()["chans"][0]["p"]["override"])
-        # 0.100：Excel 一個檔（每個 case 一張工作表）匯出 → 改 Case01 → 匯入只動 Case01
+        # 0.132：Excel 一個檔、所有 case 同一張工作表「ARB」（一列一個點）匯出 → 改 Case 1 第一個點 → 匯入只動 Case 1
         x = os.path.join(self.tmp, "TestID11_ARB.xlsx")
         self.assertEqual(a._case_export(xlsx=x), [x])
         from openpyxl import load_workbook
         wb = load_workbook(x)
-        self.assertEqual(wb.sheetnames[:2], ["總表", "Case01"])
-        self.assertEqual(len(wb.sheetnames), n + 1)
-        ws = wb["Case01"]
-        r0 = next(r for r in range(1, ws.max_row + 1) if ws.cell(r, 1).value == "VALUE")
-        ws.cell(r0 + 1, 1).value = 1.234
+        self.assertEqual(wb.sheetnames, ["ARB"])
+        ws = wb["ARB"]
+        cases = sorted({ws.cell(r, 2).value for r in range(5, ws.max_row + 1)})
+        self.assertEqual(len(cases), n)
+        r0 = next(r for r in range(5, ws.max_row + 1) if ws.cell(r, 2).value == 1 and ws.cell(r, 5).value == 1)
+        ws.cell(r0, 6).value = 1.234
         wb.save(x)
         self.assertEqual(a._case_import([x]), 2)                 # Case01 剛改、Case02 之前就編輯過；其他跟定義一樣不標
         self.assertEqual(a.tv_case.item("0", "values")[5], "✎ 已編輯")
@@ -235,9 +236,9 @@ class SimpleGuiTest(unittest.TestCase):
         self.assertEqual(a.tv_case.item("1", "values")[5], "Test ID 定義")
 
     def test_case_arb_export_all_import(self):
-        """0.132（12-15「ARB test case 優化用 excel 一次性匯入所有行為 by each test id test case」）：
-        「⇩ 全部 Test ID…」按鈕真的有顯示；全部 Test ID 一個 Excel → 改 Test ID 5、11 各一個 case → 一次匯入兩個都套上；
-        切到 Test ID 5 覆寫還在"""
+        """0.132（12-15「ARB test case 優化用 excel 一次性匯入所有行為 by each test id test case」）＋0.132（「每個 case 要在同一個 sheet」）：
+        「⇩ 全部 Test ID…」按鈕真的有顯示；全部 Test ID 一個 Excel、同一張工作表 → 改 Test ID 5、11 各一個 case
+        → 一次匯入兩個都套上；切到 Test ID 5 覆寫還在"""
         a = self.app
         a._pick_tpl("SV11")
         self._spin(0.6)
@@ -254,12 +255,14 @@ class SimpleGuiTest(unittest.TestCase):
         self.assertEqual(a._case_export_all(x), [x])
         from openpyxl import load_workbook
         wb = load_workbook(x)
-        tids = sorted({int(n.split("_")[0][3:]) for n in wb.sheetnames if n.startswith("TID")})
+        self.assertEqual(wb.sheetnames, ["ARB"])                       # 0.132：所有 case 同一張工作表
+        ws = wb["ARB"]
+        tids = sorted({ws.cell(r, 1).value for r in range(5, ws.max_row + 1)})
         self.assertEqual(tids, [3, 4, 5, 10, 11, 12, 13])
-        for nm in ("TID11_Case02", "TID5_Case01"):
-            ws = wb[nm]
-            r0 = next(r for r in range(1, ws.max_row + 1) if ws.cell(r, 1).value == "VALUE")
-            ws.cell(r0 + 1, 1).value = 1.234
+        for tid, no in ((11, 2), (5, 1)):
+            r0 = next(r for r in range(5, ws.max_row + 1)
+                      if (ws.cell(r, 1).value, ws.cell(r, 2).value, ws.cell(r, 5).value) == (tid, no, 1))
+            ws.cell(r0, 6).value = 1.234
         wb.save(x)
         self.assertEqual(a._case_import([x]), 2)                  # 其他 case 跟定義一樣 → 不標
         self.assertEqual(a.tv_case.item("1", "values")[5], "✎ 已編輯")

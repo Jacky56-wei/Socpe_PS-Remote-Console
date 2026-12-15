@@ -806,20 +806,20 @@ class WaveSaverUI(tk.Tk):
         # 0.100（12-10 使用者：「6705 ARB 匯入匯出可以用 Excel 在同一份表格嗎？比較好整理」）→ 預設 Excel 一個檔
         self.btn_case_imp = ttk.Button(cb_bar, text="⇧ 匯入…", style="U.Small.TButton", command=self._case_import)
         self.btn_case_imp.pack(side="right", padx=4)
-        self.Tip(self.btn_case_imp, "選 Excel（一個檔，每個 case 一張工作表 Case01、Case02…）→ 依工作表的 Case 編號套回各 case；\n"
-                                    "「⇩ 全部 Test ID…」存的 Excel（TID11_Case01…）→ 一次套回全部 Test ID 的各 case；\n"
+        self.Tip(self.btn_case_imp, "選 Excel（工作表「ARB」：一列一個點，依 Test ID＋Case 套回；全部 Test ID 的檔一次全部套回；"
+                                    "舊的每個 case 一張工作表 Case01…也可以）；\n"
                                     "也可以選一個或多個 N6705 ARB CSV：檔名有 Case 編號（例 TestID11_Case03.csv）就套到那個 case，"
                                     "沒有編號時只選一個檔 → 套到目前點選的那一列")
         # 0.132（12-15 使用者：「ARB test case 優化用 excel 一次性匯入所有行為 by each test id test case」）
         self.btn_case_exp_all = ttk.Button(cb_bar, text="⇩ 全部 Test ID…", style="U.Small.TButton",
                                            command=self._case_export_all)
         self.btn_case_exp_all.pack(side="right", padx=4)
-        self.Tip(self.btn_case_exp_all, "全部 Test ID（3／4／5／10／11／12／13）的每個 case 存成一個 Excel：「總表」列出 Test ID＋Case"
-                                        "（點工作表名稱跳過去），每個 case 一張工作表 TID11_Case01…＝ N6705 ARB 點表；\n"
+        self.Tip(self.btn_case_exp_all, "全部 Test ID（3／4／5／10／11／12／13）的每個 case 存成一個 Excel，所有 case 在同一張工作表「ARB」："
+                                        "一列 = 一個點（Test ID、Case、電壓 V、停留 s、Trigger）；\n"
                                         "改好後按「⇧ 匯入…」選這個檔 → 一次全部套回各 Test ID 的各 case（沒改的不標已編輯）")
         self.btn_case_exp = ttk.Button(cb_bar, text="⇩ 匯出…", style="U.Small.TButton", command=self._case_export)
         self.btn_case_exp.pack(side="right", padx=4)
-        self.Tip(self.btn_case_exp, "預設存成一個 Excel：「總表」列出所有 case，每個 case 一張工作表 = N6705 ARB 點表（VALUE／TIME／TRIGGER），"
+        self.Tip(self.btn_case_exp, "預設存成一個 Excel：所有 case 在同一張工作表「ARB」，一列 = 一個點（電壓 V、停留 s、Trigger），"
                                     "改好後按「⇧ 匯入…」選回來；\n存檔類型選 CSV → 照舊每個 case 各存一個 N6705 CSV（可直接給 N6705 面板讀）。"
                                     "雙擊一列 → 直接在對話框編輯那個 case")
         cols = ("run", "case", "cond", "point", "dur", "src", "stat")
@@ -1620,7 +1620,7 @@ class WaveSaverUI(tk.Tk):
             tid = os.path.splitext(T.case_csv_name(tpl, 1))[0].rsplit("_Case", 1)[0]
             path = filedialog.asksaveasfilename(
                 parent=self, title="匯出每個 case 的 ARB", defaultextension=".xlsx", initialfile=f"{tid}_ARB.xlsx",
-                filetypes=[("Excel（一個檔，每個 case 一張工作表）", "*.xlsx"), ("N6705 CSV（每個 case 一個檔，存到這個資料夾）", "*.csv")])
+                filetypes=[("Excel（一個檔，所有 case 同一張工作表）", "*.xlsx"), ("N6705 CSV（每個 case 一個檔，存到這個資料夾）", "*.csv")])
             if not path:
                 return []
             if path.lower().endswith(".csv"):
@@ -1678,13 +1678,13 @@ class WaveSaverUI(tk.Tk):
             if ask:
                 messagebox.showerror("匯出 ARB", f"匯出 Excel 失敗：{e}", parent=self)
             return []
-        self.log(f"⇩ 匯出全部 Test ID：{len(groups)} 個 Test ID、{n} 個 case 的 ARB → {path}（每個 case 一張工作表 TIDnn_CaseNN）"
+        self.log(f"⇩ 匯出全部 Test ID：{len(groups)} 個 Test ID、{n} 個 case 的 ARB → {path}（同一張工作表「ARB」，一列一個點）"
                  + (f"；略過 {len(skip)} 個 Test ID" if skip else ""))
         for b in skip:
             self.log(f"⚠ {b}")
         if ask:
             messagebox.showinfo("匯出 ARB", f"已匯出 {len(groups)} 個 Test ID、{n} 個 case 到\n{path}\n\n"
-                                "每個 case 一張工作表（TID11_Case01…），改好後按「⇧ 匯入…」選這個檔，一次全部套回"
+                                "所有 case 在同一張工作表「ARB」（一列 = 一個點），改好後按「⇧ 匯入…」選這個檔，一次全部套回"
                                 + (f"\n\n略過：\n" + "\n".join(skip[:6]) if skip else ""), parent=self)
         return [path]
 
@@ -1698,21 +1698,21 @@ class WaveSaverUI(tk.Tk):
             note = os.path.splitext(T.case_csv_name(tpl, no))[0] + (" (edited)" if ed else "")
             cases.append((no, cond, pt, dur, ed, AM.csv_text(T.build(tpl, p, ch=ch, idx=idx), note=note)))
         try:
-            AX.export_xlsx(path, f"{T.TPL_NAME.get(tpl, tpl)} — N6705 CH{ch} ARB（{len(cases)} 個 case）", cases)
+            AX.export_xlsx(path, f"{T.TPL_NAME.get(tpl, tpl)} — N6705 CH{ch} ARB（{len(cases)} 個 case）", cases, tid=int(tpl[2:]))
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 匯出 Excel 失敗：{type(e).__name__}: {e}")
             if ask:
                 messagebox.showerror("匯出 ARB", f"匯出 Excel 失敗：{e}", parent=self)
             return []
-        self.log(f"⇩ 匯出 {len(cases)} 個 case 的 ARB → {path}（每個 case 一張工作表）")
+        self.log(f"⇩ 匯出 {len(cases)} 個 case 的 ARB → {path}（所有 case 在同一張工作表「ARB」，一列一個點）")
         if ask:
-            messagebox.showinfo("匯出 ARB", f"已匯出 {len(cases)} 個 case 到\n{path}\n\n每個 case 一張工作表（Case01…），"
-                                "改好後按「⇧ 匯入…」選這個檔", parent=self)
+            messagebox.showinfo("匯出 ARB", f"已匯出 {len(cases)} 個 case 到\n{path}\n\n所有 case 在同一張工作表「ARB」"
+                                "（一列 = 一個點），改好後按「⇧ 匯入…」選這個檔", parent=self)
         return [path]
 
     def _case_import(self, paths=None):
-        """⇧ 匯入：Excel（每個 case 一張工作表）或 N6705 CSV。0.132：「⇩ 全部 Test ID…」的 Excel（TIDnn_CaseNN）
-        → 一次套回各 Test ID 的各 case；CaseNN／CSV 照舊套到目前的 Test ID"""
+        """⇧ 匯入：Excel 或 N6705 CSV。0.132：Excel 工作表「ARB」（所有 case 同一張，一列一個點）依 Test ID＋Case
+        一次套回各 Test ID 的各 case；舊格式（每個 case 一張工作表 CaseNN）／CSV 照舊套到目前的 Test ID"""
         from tkinter import filedialog, messagebox
         from u2core import arbmodule as AM
         T = self._T
@@ -1731,7 +1731,7 @@ class WaveSaverUI(tk.Tk):
         items = []                                        # (顯示名稱, Test ID 範本, case 編號 or None, 讀檔函式)
         n_csv = sum(1 for x in paths if not str(x).lower().endswith(".xlsx"))
         for path in paths:
-            if str(path).lower().endswith(".xlsx"):       # 0.100：Excel 一個檔，每個 case 一張工作表
+            if str(path).lower().endswith(".xlsx"):       # 0.132：Excel 所有 case 同一張工作表（舊的每個 case 一張也讀）
                 from . import arbxlsx as AX
                 try:
                     sheets = AX.read_sheets(path)
@@ -1739,9 +1739,10 @@ class WaveSaverUI(tk.Tk):
                     bad.append(f"{os.path.basename(path)}：{type(e).__name__}: {e}")
                     continue
                 if not sheets:
-                    bad.append(f"{os.path.basename(path)}：沒有 Case01、Case02…（或 TID11_Case01…）工作表")
-                for tid, no, txt in sorted(sheets, key=lambda x: (x[0] or 0, x[1])):
-                    items.append((f"{os.path.basename(path)}［{AX.sheet_name(no, tid)}］", f"SV{tid}" if tid is not None else cur,
+                    bad.append(f"{os.path.basename(path)}：沒有「ARB」工作表（Test ID、Case、電壓 V、停留 s 表頭），也沒有舊格式 Case01…")
+                for tid, no, txt in sheets:
+                    items.append((f"{os.path.basename(path)}［" + (f"Test ID {tid} " if tid is not None else "") + f"Case {no}］",
+                                  f"SV{tid}" if tid is not None else cur,
                                   no, lambda base, txt=txt: AM.parse_csv(txt, base)))
             else:
                 items.append((os.path.basename(path), cur, T.case_no_from_name(path),
