@@ -95,6 +95,64 @@ def hint(es):
     return "；".join(h for s, h in (("右", HINT_R), ("左", HINT_L)) if s in sides)
 
 
+def nom_v(v):
+    """0.134：VBUS 標稱文字（3.3／5／12 V 取最近、差 ≤ 15 %；其他 → 1 位小數；None → None）"""
+    if v is None:
+        return None
+    for n in (3.3, 5.0, 12.0):
+        if abs(float(v) - n) <= 0.15 * n:
+            return f"{n:g}"
+    return f"{float(v):.1f}"
+
+
+def rise_label(vb):
+    """0.134（12-15「Brown out 要量 vin 返回時，VBus 掉電後反彈回來 3.3v 斜率」）：VIN 回來後 VBUS 回標稱的斜率標題"""
+    n = nom_v((vb or {}).get("base") or (vb or {}).get("end"))
+    return f"VBUS 回 {n} V 斜率" if n else "VBUS 回升斜率"
+
+
+PG_RST_MIN_HIGH_S = 50e-6     # L→H 之後要維持 H 至少這麼久才算（濾掉毛刺）
+
+
+def first_lh(t, y, high_v=PG_HIGH_V):
+    """0.134：第一次 L→H（之前要先低於 high_v；之後維持 H ≥ PG_RST_MIN_HIGH_S 或到畫面結束）→ 穿越時間（秒，內插）；
+    一直 H／一直 L／資料不夠 → None"""
+    t = np.asarray(t, float)
+    y = np.asarray(y, float)
+    if t.size < 10 or t.size != y.size:
+        return None
+    hi = y > high_v
+    lo_idx = np.flatnonzero(~hi)
+    if lo_idx.size == 0:
+        return None
+    i = int(lo_idx[0])
+    dt = float(np.median(np.diff(t))) if t.size > 1 else 0.0
+    need = max(3, int(PG_RST_MIN_HIGH_S / dt) if dt > 0 else 3)
+    while i < hi.size:
+        up = np.flatnonzero(hi[i:])
+        if up.size == 0:
+            return None
+        k = i + int(up[0])
+        dn = np.flatnonzero(~hi[k:])
+        run = int(dn[0]) if dn.size else hi.size - k
+        if run >= need or not dn.size:
+            y0, y1 = y[k - 1], y[k]
+            return float(t[k - 1] + (high_v - y0) * (t[k] - t[k - 1]) / (y1 - y0)) if y1 != y0 else float(t[k])
+        i = k + run
+    return None
+
+
+def pg_rst_dt(t_pg, pg, t_rst, rst, high_v=PG_HIGH_V):
+    """0.134（12-15 使用者：「Margin/sequence rail/ramp 要多 BUSPG L to H - RSTn L to H 時間 delta」「Reset 測試也要」）：
+    BUSPG 第一次 L→H 到 RSTn 第一次 L→H 的時間差（> 1 V 算 H，同 pg_fall／trips）→
+    {"buspg_ms", "rstn_ms", "dt_ms"（RSTn − BUSPG）}；沒有 L→H 的那個 = None。t 相對觸發（秒）；兩台要同步觸發才有意義"""
+    a, b = first_lh(t_pg, pg, high_v), first_lh(t_rst, rst, high_v)
+    if a is None and b is None:
+        return None
+    return {"buspg_ms": None if a is None else round(a * 1e3, 4), "rstn_ms": None if b is None else round(b * 1e3, 4),
+            "dt_ms": None if a is None or b is None else round((b - a) * 1e3, 4)}
+
+
 def pg_fall(t, y, high_v=PG_HIGH_V):
     """PG 類訊號（BUSPG）→ {"high": 有沒有拉高過, "rise_ms": 第一次拉高（相對觸發）, "fall_ms": 拉高後第一次拉低（維持 ≥ 1 % 畫面）,
     "high_ms": H 維持多久（fall − rise，有拉低才有）, "max_v": 最高}；t 相對觸發（秒）。資料不夠 → None"""
