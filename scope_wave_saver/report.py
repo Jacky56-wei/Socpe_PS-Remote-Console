@@ -190,8 +190,9 @@ def m2_purpose(ch):
            "記 MP5519 BUSPG 與 RSTn 拉 low／拉 high 的觸發電壓。",
         10: f"測量目的：Voltage margin With VIN（M.2，VIN 標稱 {vin:g} V）。本次 ARB 準位 = 標稱 × {pct or '各百分比'} %"
             "，每個準位上電後確認各 rail 時序、穩態電壓（P Mean）與認碟；設計檔沒寫的百分比不另造限值。",
-        11: f"測量目的：Power Instantaneous ON Off（M.2，VIN 標稱 {vin:g} V）。DUT 在 {vin:g} V（供電電壓）→ OFF t → 回到 {vin:g} V"
-            "（0.128 起；觸發在 OFF 那一刻），輸出看 VIN、VBUS、BUSPG、RSTn（DUT 有沒有 reset），每個 case 後重掃碟盤、認碟。",
+        11: f"測量目的：Power Instantaneous ON Off（M.2，VIN 標稱 {vin:g} V）。測試主機在 OS、認到碟後，VIN 從 {vin:g} V"
+            f"（供電電壓）OFF t 再回到 {vin:g} V（觸發在 OFF 那一刻），主機不重開、直接重掃碟盤，驗證能否再認到碟；"
+            "輸出看 VIN、VBUS、BUSPG、RSTn（DUT 有沒有 reset）。",
         12: f"測量目的：Power Brownout（M.2，VIN 標稱 {vin:g} V）。VIN 以 1 ms 降到中間電位、停 Short／Long 後回到 {vin:g} V，"
             "確認 PC recognition；每個 pattern 測完重掃碟盤、認碟。Pattern 1–4 規範（50 %），5–10 看 PLP 門檻與撐住時間"
             "（3.0／2.8／2.5／0.5 V，3 ms–300 ms），記 VBUS 最低／反彈／回升斜率、BUSPG、DUT 有沒有 reset。",
@@ -1554,7 +1555,7 @@ def _key_of(tid, label, jss):
         r100 = _rng([_t0100(x) for x in sl], "{:.3g}", "ms")
         return f"VIN 0–100 % 換算 {r100}（10–90 % {r}）" if r else ""       # 0.118：換算值跟設定 t1 直接比
     if tid == 11:
-        w = _rng([(_pm(js, "VIN", "WID") or 0) * 1e3 or None for js in jss], "{:.2f}", "ms")
+        w = _rng([(_pm(js, "VIN", "WIDN") or _pm(js, "VIN", "WID") or 0) * 1e3 or None for js in jss], "{:.2f}", "ms")
         if any(js.get("brownout") for js in jss) or "OFF t" in str(label):
             # 0.128 VIN → OFF t → 回到 VIN：Width = VIN OFF 時間；brownout 分析的判讀（PLP 有沒有接手、DUT 有沒有 reset）
             vd = sorted({(js.get("brownout") or {}).get("verdict") for js in jss} - {None, ""})
@@ -1615,8 +1616,9 @@ def _key_of(tid, label, jss):
 _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝PASS；Ramp down 下電後 DUT 沒電不認碟，只記錄波形（PLP 撐住、fall time）。",
          10: "每個 VIN 準位主機重開後認到碟、link 不低於開始前＝PASS；VIN 實測為輔示波器 P Mean（穩態段）；"
              "BUSPG ↓ = RSTn ↑ 後 BUSPG 拉低的時間、H = BUSPG 拉高到被 UVLO 拉低維持多久（UVLO PG，只記錄不判）。",
-         11: "每個 case ARB（VIN → OFF t → 回到 VIN）後主機重開認到碟、link 不低於開始前＝PASS；"
-             "VIN OFF 時間為輔示波器 P7 Width（第一個轉態是下降 → 量下降到上升）。",
+         11: "主機在 OS、認到碟 → ARB（VIN → OFF t → 回到 VIN）→ 主機不重開直接重掃：認到碟、link 不低於開始前＝PASS；"
+             "認不到＝FAIL（之後重開主機恢復，才跑下一個 case）；"
+             "VIN OFF 時間為輔示波器 P7 Width−（WIDN，50 % 下降 → 上升）。",
          12: "每個 brownout pattern 後主機重開認到碟、link 不低於開始前＝PASS；"
              "VBUS 最低 = dip 後掉到最低、反彈 = 最低點後（VIN 還沒回來）回升到的值、回升 = VIN 回來後 VBUS 10–90 % 斜率；"
              "BUSPG L = 拉低到拉回 H 多久；主 RSTn ↓ 有觸發 = DUT reset（PLP 重開），沒觸發 = 直接回復（rebuck）。只記錄不判；"

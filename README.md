@@ -9,6 +9,26 @@
 
 ## 更新紀錄
 
+## 0.129 Test ID 11：主機在 OS 認到碟 → ARB → 主機不重開直接認碟；P7 改 Width−（VIN OFF 時間）（2026-12-15）
+
+使用者：「P7 數值沒有抓到」「test id 11 進入 os 後，認到 disk，再做 arb 控制，再做認碟」「目的為 os 認到 disk 後，vin 不穩定再回復，驗證能否再認到 disk」
+
+- **P7 沒抓到**（實機 08:57 Case 1 OFF 10 ms：6104B 畫面 P7 width(VIN) 顯示 ---、num 0；PC 算 10.01 ms）：
+  - MAUI Remote Control and Automation Manual 的 PACU 參數表：「Width 50% positive slope WID」「Width 50% negative slope WIDN」→ Width 只量正脈衝。0.128 的 VIN 是負脈衝（3.3 V → 0 V → 3.3 V），所以量不到。
+  - P7 改 Width−：用手冊的 `PACU 7,WIDN,C1` 設定（手冊只給 PACU 代碼，不猜 VBS ParamEngine 名稱）；讀回 ParamEngine 接受 WidthNegative／WidthN／WIDN。
+  - PC 計算：WIDN = 50 % 下降 → 上升；WID 改回只量正脈衝（跟示波器一樣）。
+  - 同一次 P4 VIN Rise PC 214 µs、示波器 35.65 µs（不一致）：OFF 10 ms 只佔畫面 2 %，PC 用的 2 % 分位落在邊緣上。→ 一群（中點以下或以上）不到 5 % 的窄脈衝，base／top 改用兩群各自的中位數（接近示波器直方圖取 top／base）；一般波形照舊。
+- **Test ID 11 流程**：
+  - 主機一直開著：不走 M.2「主機關著上電」，case 之間也不重開。
+  - 每個 case：主機在 OS、認到碟 → ARB（VIN → OFF t → 回到 VIN）→ 主機開著 rescan 認碟。
+  - 認到、link 不低於開始前 = PASS。
+  - 認不到 = FAIL，不再算「重開後認到」PASS。「認不到時」設「記 FAIL、繼續」時，會重開主機恢復（DUT 一起重新上電），下一個 case 再從「在 OS、認到碟」開始；設「停止」就停在現場。
+  - 其他 M.2 Test ID 照舊。
+- 報告：Test ID 11 說明、判定說明改成上面流程。
+- 測試：
+  - `tests/test_tid11_off_trigger.py`（16 項）：新增主機開著流程 5 項（不走主機關著上電、ARB 後主機開著 rescan、認不到記 FAIL 不切換流程、認到 PASS、case 間不重開）。
+  - `tests/test_pmeas_fixed.py`：P7 = PACU 7,WIDN,C1、讀回別名、PC Width−、窄脈衝 Rise 對得上示波器。
+
 ## 0.128 Test ID 11 ON-OFF-ON 改成 DUT 供電電壓 → OFF t → 回到供電電壓，觸發在 OFF 那一刻（2026-12-15）
 
 使用者：「Test ID 11 on-off-on 要回到 dut 供電電壓」「pattern 要改」→ 選「3.3 V → OFF t → 回 3.3 V（觸發在 OFF 那一刻）」

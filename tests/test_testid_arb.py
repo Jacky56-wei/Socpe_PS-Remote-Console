@@ -236,11 +236,11 @@ class ForcedCaptureTest(unittest.TestCase):
             return list(csv.DictReader(f))
 
     def test_sv11_vin_on_width(self):
-        """12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ 每次擷取 P 量測多一列 VIN WID（0.128 起 = OFF 時間）"""
+        """12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ 每次擷取 P 量測多一列 VIN WID（0.129 起 WIDN = OFF 時間）"""
         p = _defaults("SV11", t="150")
         cap, logs = self._run("SV11", p)
         rows = self._rows(cap, "P量測整理.csv")
-        wid = [r for r in rows if r["參數"] == "WID"]
+        wid = [r for r in rows if r["參數"] == "WIDN"]
         self.assertTrue(wid, [r["參數"] for r in rows][:12])
         self.assertTrue(all(r["示波器"] == "6104B" and r["訊號"] == "VIN" and r["P"] == "P7" for r in wid), wid[:1])
         self.assertTrue(any("VIN OFF 時間" in x for x in logs), logs[-8:])

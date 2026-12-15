@@ -125,7 +125,7 @@ class CaseFlow(unittest.TestCase):
         for m in ("6104B", "8208HD"):
             g = [s for s in cap._pm_slots[m] if s["param"] == "MEAN"][0]["tgate"]
             self.assertLess(g[1], 0, m)                                       # Mean 取 OFF（觸發）前 = DUT 供電電壓
-        self.assertIsNone([s for s in cap._pm_slots["6104B"] if s["param"] == "WID"][0].get("gate"))
+        self.assertIsNone([s for s in cap._pm_slots["6104B"] if s["param"] == "WIDN"][0].get("gate"))
 
     def test_slave_self_trigger(self):
         cap = _cap()
@@ -135,10 +135,10 @@ class CaseFlow(unittest.TestCase):
     def test_width_is_off_time(self):
         t = np.linspace(-0.1, 0.4, 50001)
         y = np.where((t >= 0.0) & (t < 0.04), 0.0, 3.3)                      # OFF 40 ms 後回到 3.3 V
-        sl = {"param": "WID", "ch1": 1}
-        self.assertAlmostEqual(PM.local(sl, {1: (t, y)}), 0.04, delta=1e-4)
+        self.assertAlmostEqual(PM.local({"param": "WIDN", "ch1": 1}, {1: (t, y)}), 0.04, delta=1e-4)   # 下降 → 上升
         y2 = np.where((t >= 0.0) & (t < 0.04), 3.3, 0.0)                     # 舊 pattern：正脈衝 → 上升到下降
-        self.assertAlmostEqual(PM.local(sl, {1: (t, y2)}), 0.04, delta=1e-4)
+        self.assertAlmostEqual(PM.local({"param": "WID", "ch1": 1}, {1: (t, y2)}), 0.04, delta=1e-4)
+        self.assertIsNone(PM.local({"param": "WID", "ch1": 1}, {1: (t, y)}))   # 同示波器：Width 不量負脈衝
 
 
 class OffAnalysis(unittest.TestCase):
@@ -160,11 +160,84 @@ class OffAnalysis(unittest.TestCase):
         self.assertEqual(r["verdict"], "直接回復（PLP 沒重開，rebuck）")
         self.assertTrue(any(x.startswith("第 3 次 Test ID 11 ON-OFF-ON：") for x in cap.logs), cap.logs)
         from scope_wave_saver import report as R
-        js = {"brownout": r, "pmeas": [{"示波器": "6104B", "訊號": "VIN", "參數": "WID", "示波器值": 0.01, "PC 計算": 0.01}]}
+        js = {"brownout": r, "pmeas": [{"示波器": "6104B", "訊號": "VIN", "參數": "WIDN", "示波器值": 0.01, "PC 計算": 0.01}]}
         k = R._key_of(11, "OFF t 10 ms", [js])
         self.assertIn("VIN OFF 10.00 ms", k)
         self.assertIn("直接回復", k)
         self.assertNotIn("VIN ON", k)
+
+
+class HostOnFlow(unittest.TestCase):
+    """0.129（12-15「test id 11 進入 os 後，認到 disk，再做 arb 控制，再做認碟」「目的為 os 認到 disk 後，vin 不穩定再回復，
+    驗證能否再認到 disk」）→ 主機一直開著、ARB 後主機開著 rescan；認不到 = FAIL（重開只為下一個 case）"""
+    def _cap(self, tpl="SV11", gate_fail="next"):
+        import threading
+        from scope_wave_saver import nvmecheck as NV
+        cap = _cap()
+        cap.cfg["arb"]["chans"][0]["tpl"] = tpl
+        cap._arb_on = lambda: True
+        cap._is_pwrdis = lambda: False
+        cap.psu = None
+        cap.stop_evt = threading.Event()
+        cap._nohot = None
+        cap.gate_fails = []
+        cap.reboots = []
+        cap.emit = lambda *a, **k: None
+
+        def reboot(log, stop_evt, **kw):
+            cap.reboots.append(kw)
+            cap._nv.after = True
+            return True, "重開 OK"
+        cap.cfg["nvme"] = {"gate": True, "gate_s": 0.2, "gate_fail": gate_fail, "reboot": reboot,
+                           "reboot_each": reboot}
+
+        class _NV:
+            enabled = True
+            after = False
+            kicks = []
+
+            def kick(self, seq, phase, delay):
+                self.kicks.append(phase)
+                return True
+
+            def wait(self, seq):
+                return {"result": NV.OK, "found": 1} if self.after else {"result": NV.DROP, "found": 0}
+        cap._nv = _NV()
+        return cap, NV
+
+    def test_no_hotplug_off_for_tid11(self):
+        cap, _NV = self._cap()
+        self.assertTrue(cap._hoston_tid())
+        self.assertFalse(cap._no_hotplug())                                   # M.2 3.3 V，但 Test ID 11 主機開著
+        cap10, _NV = self._cap("SV10")
+        self.assertTrue(cap10._no_hotplug())                                  # 其他 M.2 Test ID 照舊主機關著上電
+
+    def test_kick_rescans_with_host_on(self):
+        cap, _NV = self._cap()
+        cap._nvme_kick(1, "Test ID 11 回到 VIN 之後", 0.5)
+        self.assertEqual(cap._nv.kicks, ["Test ID 11 回到 VIN 之後"])
+        self.assertIsNone(getattr(cap, "_nohot_seq", None))
+
+    def test_drop_is_fail_even_if_reboot_finds(self):
+        cap, NV = self._cap()
+        res = cap._nvme_gate(2, {"result": NV.DROP, "found": 0})
+        self.assertEqual(res["result"], NV.DROP)                              # 主機開著認不到 = FAIL
+        self.assertEqual(cap.gate_fails, [2])
+        self.assertEqual(res["reboot"]["after"], NV.OK)                       # 重開後認到（給下一個 case）
+        self.assertIn("主機沒重開，VIN 回復後", res["detail"])
+        self.assertFalse(cap._nohot)                                          # 不切成「主機關著上電」
+        self.assertGreaterEqual(len([k for k in cap._nv.kicks if k == "等認到才跑下一個"]), 1)   # 有先主機開著 rescan
+
+    def test_found_after_arb_is_pass(self):
+        cap, NV = self._cap()
+        res = cap._nvme_gate(3, {"result": NV.OK, "found": 1})
+        self.assertEqual(res["result"], NV.OK)
+        self.assertEqual(cap.reboots, [])
+
+    def test_no_reboot_between_cases(self):
+        cap, _NV = self._cap()
+        cap._reboot_between(1, 5)
+        self.assertEqual(cap.reboots, [])
 
 
 class GuiSlope(unittest.TestCase):
