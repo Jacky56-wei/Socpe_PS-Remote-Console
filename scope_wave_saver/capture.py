@@ -1747,7 +1747,9 @@ class Capture:
                     self.log("Test ID 11：輔 6104B AUX OUT 設成 Trigger Out" + ("" if ok else "（⚠ 讀回不是 Trigger Out）")
                              + " → 主 8208HD 改 EXT 觸發：要接 6104B 背板 AUX OUT ──BNC── 8208HD EXT，兩台都在 OFF 那一刻觸發、時間對齊"
                              "（沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓）")
-            if getattr(self, "_slave_own", None) != st:
+            if getattr(self, "_slave_own", None) != st and self._rev_sync() and not sim:
+                self.log(f"Test ID 11：輔 {ss.model} 用 C{ch} VIN 下降 {lv:g} V 觸發（OFF 那一刻）→ AUX OUT → 主 EXT 一起觸發")
+            elif getattr(self, "_slave_own", None) != st:
                 tid = str(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") or "")[2:]
                 self.log(f"Test ID {tid}：輔 {ss.model} 改用 C{ch} VIN 下降 {lv:g} V 自己觸發（DUT 沒 reset 也抓得到 VIN 掉下去）；"
                          "主照舊 RSTn ↓（有觸發 = DUT reset），兩台時間不對齊")
@@ -2410,8 +2412,10 @@ class Capture:
         waited = time.monotonic() - t0
         nxt = str(cfg.get("gate_fail") or "stop") == "next"
         rb = lr = None
-        if hoston and not pre and nxt and not seen(res) and not self.stop_evt.is_set():
-            lr = self._link_reset(seq, prog)                   # 0.130：先 link reset 再認碟（「停止」= 留現場，不動）
+        if hoston and not pre and not seen(res) and not self.stop_evt.is_set():
+            # 0.130：先 link reset 再認碟。0.131（12-15 實機：「認不到時」設「停止」→ 第 1 個 case 沒 link reset 就停）→
+            # link reset 是 Test ID 11 流程的一部分，「停止」也做；仍認不到才照「認不到時」停止／重開主機繼續
+            lr = self._link_reset(seq, prog)
         lr_ok = bool(lr and seen(lr.get("res")))
         if lr_ok:
             # 0.130（12-15 使用者：「認到：記 pass，註明『link reset 後認到、不用重開主機』」）→ 用 link reset 後的認碟結果判
@@ -2480,12 +2484,24 @@ class Capture:
             else:
                 self.log(f"✗ 第 {seq} 次：等 {waited:.0f} s 仍認不到 NVMe → 記 FAIL，繼續下一個 case（下一個 case 重新上電）")
         elif not self.stop_evt.is_set():
-            res["detail"] = ((res.get("detail") or "") + f"（等 {waited:.0f} s、rescan {k} 次仍認不到 → "
-                             + ("不開始）" if pre else "停止）")).strip()
+            if hoston and not pre:
+                lrt = ("、link reset 後仍認不到" if lr and lr.get("ok") else
+                       f"、link reset 沒做成（{lr.get('msg', '')}）" if lr else "")
+                res["detail"] = ((res.get("detail") or "") + f"（VIN 回復後主機開著自動認碟 {res.get('attempts') or 1} 次認不到"
+                                 + lrt + " → 停止）").strip()
+                if lr is not None:
+                    res["link_reset"] = {"ok": bool(lr.get("ok")), "msg": lr.get("msg", ""),
+                                         "after": (lr.get("res") or {}).get("result") if lr.get("ok") else None}
+            else:
+                res["detail"] = ((res.get("detail") or "") + f"（等 {waited:.0f} s、rescan {k} 次仍認不到 → "
+                                 + ("不開始）" if pre else "停止）")).strip()
             res["gate"] = {"first": first, "rescans": k, "wait_s": round(waited, 1), "timeout": True}
             self._hold_output = True                       # 開始前沒認到：N6705 也不關輸出（沒下載 ARB）
             if pre:
                 self.log(f"■ 開始前：等 {waited:.0f} s 仍認不到 NVMe → 不開始（N6705 沒下載 ARB、輸出不動）")
+            elif hoston:
+                self.log(f"■ 第 {seq} 次：VIN 回復後主機開著認不到 NVMe" + ("、link reset 後也認不到" if lr and lr.get("ok") else "")
+                         + " →「認不到時」= 停止 → 停止擷取（波形與檔案已保留；N6705 輸出維持不關）")
             else:
                 self.log(f"■ 第 {seq} 次：等 {waited:.0f} s 仍認不到 NVMe → 停止擷取（波形與檔案已保留；N6705 輸出維持不關）")
             self.emit("nvme_drop", {"seq": seq, "nvme": res, "pre": pre})

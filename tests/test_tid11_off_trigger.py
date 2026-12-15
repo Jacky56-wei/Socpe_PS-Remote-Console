@@ -255,12 +255,19 @@ class HostOnFlow(unittest.TestCase):
         self.assertIn("自動認碟 2 次認不到 → link reset 後認到、不用重開主機", res["detail"])
         self.assertEqual(cap.reboots, [])                                     # link reset 就回來 → 不重開主機
 
-    def test_stop_keeps_scene(self):
+    def test_stop_still_link_resets(self):
+        """0.131（12-15 實機：「認不到時」= 停止 → 第 1 個 case 沒 link reset 就停）：link reset 是 Test ID 11 流程，「停止」也做"""
         cap, NV = self._cap(gate_fail="stop")
+        cap.lr_after = NV.OK
         res = cap._nvme_gate(5, {"result": NV.DROP, "found": 0})
-        self.assertNotIn("link reset", cap._nv.kicks)                         # 「停止」= 留現場，不 link reset、不重開
-        self.assertEqual(cap.reboots, [])
-        self.assertTrue(cap.stop_evt.is_set())
+        self.assertEqual(res["result"], NV.OK)                                # link reset 後認到 = PASS、不停
+        self.assertFalse(cap.stop_evt.is_set())
+        cap2, NV = self._cap(gate_fail="stop")
+        res2 = cap2._nvme_gate(6, {"result": NV.DROP, "found": 0})
+        self.assertEqual(cap2._nv.kicks[0], "link reset")
+        self.assertIn("link reset 後仍認不到 → 停止", res2["detail"])
+        self.assertEqual(cap2.reboots, [])                                    # 停止 = 不重開主機，留現場
+        self.assertTrue(cap2.stop_evt.is_set())
 
     def test_found_after_arb_is_pass(self):
         cap, NV = self._cap()
