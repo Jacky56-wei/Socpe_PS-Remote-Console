@@ -70,7 +70,14 @@ FIXED_DT = (9, 10, "90,90")           # Δ Time：CH9 → CH10
 
 # 2026-12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ Test ID 11（Instant ON/OFF）多一列 CH9 VIN Width。
 # 0.129（12-15 pattern 改 VIN → OFF t → 回到 VIN；實機 Width 顯示 ---）→ 改 Width−（WIDN，50 % 下降 → 上升）= VIN OFF 時間
-TPL_EXTRA = {"SV11": [(9, "WIDN")]}
+# 0.135（12-15 使用者：「VIN-VBUS delta time 也有標嗎」「有多的 p 可以顯示嗎」）：VIN→VBUS 已是 6104B P6；
+# BUSPG↑→RSTn↑ 跨兩台（BUSPG 在 6104B、RSTn 在 8208HD），一台的 P 只能量自己的通道 → 6104B 空的 P7 放 C3 BUSPG Delay：
+# HDO6000 Operator's Manual「Delay：Measures time between trigger and first 50% crossing of specified signal…
+# measure the propagation delay between two signals by triggering on one and determining delay of other」
+# → Test ID 3／4／10 輔跟著主 RSTn 觸發（主 AUX OUT → 輔 EXT）→ P7 = BUSPG 第一個 50 % 穿越相對 RSTn 觸發的時間
+#   （上電 BUSPG 比 RSTn 早拉高；觸發前的穿越示波器顯示正負號手冊沒寫，實機確認）。PC 的 BUSPG↑→RSTn↑ Δt（> 1 V）照算。
+#   Test ID 5 階梯第一個穿越是 BUSPG ↓（不是 L→H）→ 不加
+TPL_EXTRA = {"SV11": [(9, "WIDN")], "SV3": [(11, "DELAY")], "SV4": [(11, "DELAY")], "SV10": [(11, "DELAY")]}
 
 
 def fixed_rows(model, nch=None, tpl=None):
@@ -342,7 +349,10 @@ def local(sl, waves):
         per = (t[idx[-1]] - t[idx[0]]) / (len(idx) - 1)
         return 1.0 / per if per > 0 else None
     if p == "DELAY":
-        return _cross(t, y, lvl(50), _rising(y))
+        # 0.135：MAUI 手冊「觸發 → 第一個 50 % 穿越」→ 往上、往下取先到的那個（以前只找頭尾比較出來的方向，
+        # Test ID 10 BUSPG 先拉高又被 UVLO 拉低、頭尾都 L → 方向猜錯會量到後面的 ↓）
+        c = [x for x in (_cross(t, y, lvl(50), True), _cross(t, y, lvl(50), False)) if x is not None]
+        return min(c) if c else None
     if p == "DTLEV":
         w2 = waves.get(sl["ch2"])
         if w2 is None:

@@ -44,7 +44,7 @@ class FixedRowsTest(unittest.TestCase):
         self.assertIn("PACU 7,WIDN,C1", cmds)
         self.assertFalse(any("P7.ParamEngine" in c for c in cmds))
         self.assertIn("VBS 'app.Measure.P7.View = True'", cmds)
-        self.assertEqual(len(PM.fixed_rows("6104B", tpl="SV3")), 6)
+        self.assertEqual(len(PM.fixed_rows("6104B", tpl="SV5")), 6)
         self.assertEqual(PM.fixed_rows("8208HD", tpl="SV11"), PM.fixed_rows("8208HD"))
         # Mean Gate 不套到 Width−（整段 OFF 都要在量測範圍）
         PM.apply_gate(sl, PM.mean_gate(0.05, -0.15, "NEG"))
