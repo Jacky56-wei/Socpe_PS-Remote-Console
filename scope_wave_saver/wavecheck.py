@@ -114,15 +114,16 @@ def rise_label(vb):
 PG_RST_MIN_HIGH_S = 50e-6     # L→H 之後要維持 H 至少這麼久才算（濾掉毛刺）
 
 
-def first_lh(t, y, high_v=PG_HIGH_V):
+def first_lh(t, y, high_v=PG_HIGH_V, low_v=None):
     """0.134：第一次 L→H（之前要先低於 high_v；之後維持 H ≥ PG_RST_MIN_HIGH_S 或到畫面結束）→ 穿越時間（秒，內插）；
-    一直 H／一直 L／資料不夠 → None"""
+    一直 H／一直 L／資料不夠 → None。
+    0.140：low_v（RSTn 的 VIL）→ 之前要先低於 low_v 才算 L（遲滯：VIL～VIH 之間不算 L 也不算 H），穿越 high_v（VIH）那一刻 = L→H"""
     t = np.asarray(t, float)
     y = np.asarray(y, float)
     if t.size < 10 or t.size != y.size:
         return None
     hi = y > high_v
-    lo_idx = np.flatnonzero(~hi)
+    lo_idx = np.flatnonzero(y < low_v) if low_v is not None else np.flatnonzero(~hi)
     if lo_idx.size == 0:
         return None
     i = int(lo_idx[0])
@@ -142,11 +143,13 @@ def first_lh(t, y, high_v=PG_HIGH_V):
     return None
 
 
-def pg_rst_dt(t_pg, pg, t_rst, rst, high_v=PG_HIGH_V):
+def pg_rst_dt(t_pg, pg, t_rst, rst, high_v=PG_HIGH_V, rst_vih=None, rst_vil=None):
     """0.134（12-15 使用者：「Margin/sequence rail/ramp 要多 BUSPG L to H - RSTn L to H 時間 delta」「Reset 測試也要」）：
     BUSPG 第一次 L→H 到 RSTn 第一次 L→H 的時間差（> 1 V 算 H，同 pg_fall／trips）→
-    {"buspg_ms", "rstn_ms", "dt_ms"（RSTn − BUSPG）}；沒有 L→H 的那個 = None。t 相對觸發（秒）；兩台要同步觸發才有意義"""
-    a, b = first_lh(t_pg, pg, high_v), first_lh(t_rst, rst, high_v)
+    {"buspg_ms", "rstn_ms", "dt_ms"（RSTn − BUSPG）}；沒有 L→H 的那個 = None。t 相對觸發（秒）；兩台要同步觸發才有意義。
+    0.140：RSTn 用 VIH／VIL（rst_vih／rst_vil；先低於 VIL、再過 VIH 才算 L→H）；沒給 → 跟 BUSPG 一樣 > high_v"""
+    a = first_lh(t_pg, pg, high_v)
+    b = first_lh(t_rst, rst, rst_vih if rst_vih is not None else high_v, rst_vil)
     if a is None and b is None:
         return None
     return {"buspg_ms": None if a is None else round(a * 1e3, 4), "rstn_ms": None if b is None else round(b * 1e3, 4),
@@ -350,17 +353,33 @@ def brownout(t, vin, vbus=None, pg=None, high_v=PG_HIGH_V):
     return out
 
 
-def trips(t_sig, sig, t_vin, vin, high_v=PG_HIGH_V, pre_s=TRIP_PRE_S):
+def _hl_idx(ts, g, high_v, low_v=None):
+    """trips／rstn_trans 共用：平滑後的 g 先 H → L、再 L → H（或從 L 開始：先 ↑ 再 ↓）的起點 index。
+    low_v（0.140 RSTn VIL）：低於 low_v 才算 L、高於 high_v 才算 H（遲滯）；None → 不是 H 就是 L（單一門檻）
+    → (was_high, i_f, i_r)"""
+    hi = g > high_v
+    lo = g < low_v if low_v is not None else ~hi
+    need = _run_n(ts)
+    was_high = bool(hi[:max(3, ts.size // 50)].mean() > 0.5)
+    if was_high:                                 # 從 H 開始（Falling 階梯、半掉電）：先拉 low，之後拉回 high
+        i_f = _first_run(lo, 0, need)
+        i_r = _first_run(hi, i_f, need) if i_f is not None else None
+    else:                                        # 從 L 開始（Rising 階梯 0 → 3.3 V）：先拉 high，之後有拉 low 再記
+        i_r = _first_run(hi, 0, need)
+        i_f = _first_run(lo, i_r, need) if i_r is not None else None
+    return was_high, i_f, i_r
+
+
+def trips(t_sig, sig, t_vin, vin, high_v=PG_HIGH_V, pre_s=TRIP_PRE_S, low_v=None):
     """Test ID 5 半掉電：sig（BUSPG／RSTn）先 H → L、再 L → H 的那一刻 VIN 是多少。
     → {"was_high", "fall_v", "fall_ms", "rise_v", "rise_ms", "hyst_v"}（沒有的鍵 = 畫面內沒發生）；資料不夠 → None。
-    那一刻的 VIN = 轉態起 pre_s（0.5 ms）內 VIN 的中位數（= 讓它翻過去的那一階；真正門檻在上一階和這一階之間）"""
+    那一刻的 VIN = 轉態起 pre_s（0.5 ms）內 VIN 的中位數（= 讓它翻過去的那一階；真正門檻在上一階和這一階之間）。
+    0.140：RSTn 給 high_v = VIH、low_v = VIL（遲滯：低於 VIL 才算拉 low、高於 VIH 才算拉 high）；BUSPG 照舊 > 1 V"""
     ts, y = np.asarray(t_sig, float), np.asarray(sig, float)
     tv, v = np.asarray(t_vin, float), np.asarray(vin, float)
     if ts.size < 10 or ts.size != y.size or tv.size < 10 or tv.size != v.size:
         return None
     g = _smooth(ts, y)
-    hi = g > high_v
-    need = _run_n(ts)
 
     def vin_at(tx):
         # 轉態那一刻起 pre_s 內的中位數 = 讓它翻過去的那一階（階梯一階 20 ms；轉態前那一段是上一階，會差一階）
@@ -368,13 +387,8 @@ def trips(t_sig, sig, t_vin, vin, high_v=PG_HIGH_V, pre_s=TRIP_PRE_S):
         if b - a >= 3:
             return float(np.median(v[a:b]))
         return float(np.interp(tx, tv, v))
-    out = {"was_high": bool(hi[:max(3, ts.size // 50)].mean() > 0.5)}
-    if out["was_high"]:                          # 從 H 開始（Falling 階梯、半掉電）：先拉 low，之後拉回 high
-        i_f = _first_run(~hi, 0, need)
-        i_r = _first_run(hi, i_f, need) if i_f is not None else None
-    else:                                        # 從 L 開始（Rising 階梯 0 → 3.3 V）：先拉 high，之後有拉 low 再記
-        i_r = _first_run(hi, 0, need)
-        i_f = _first_run(~hi, i_r, need) if i_r is not None else None
+    was_high, i_f, i_r = _hl_idx(ts, g, high_v, low_v)
+    out = {"was_high": was_high}
     if i_f is not None:
         out["fall_ms"], out["fall_v"] = _r(ts[i_f] * 1e3), _r(vin_at(ts[i_f]))
     if i_r is not None:
@@ -567,6 +581,50 @@ def edge_txt(e, kind):
     if e.get("lt"):
         return f"{lab} ≤ {fmt(2 * e['dt_us'])}（取樣 {fmt(e['dt_us'])}，量不出更細）"
     return f"{lab} {fmt(e['us'])}"
+
+
+# ---------------------------------------------------------------- 0.140 RSTn VIH／VIL、VBUS → RSTn delay（每一次擷取）
+def rstn_levels(t, y, vih, vil):
+    """0.140（12-16「測試RSTn 時,VIH/VIL 也要報告說明」）：RSTn 的 H／L 準位（50 µs 平滑後；> (VIH＋VIL)/2 算 H 段、其餘 L 段，
+    每段至少 3 點才算）→ {"h_v": H 段中位數, "h_min": H 段 1 % 分位, "l_v": L 段中位數, "l_max": L 段 99 % 分位,
+    "h_ok": h_v ≥ VIH, "l_ok": l_v ≤ VIL}（沒有那一段的鍵 = None）；資料不夠 → None"""
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    if t.size < 10 or t.size != y.size or vih is None or vil is None:
+        return None
+    g = _smooth(t, y)
+    mid = 0.5 * (float(vih) + float(vil))
+    hi = g > mid
+    out = {"h_v": None, "h_min": None, "l_v": None, "l_max": None, "h_ok": None, "l_ok": None}
+    if int(hi.sum()) >= 3:
+        out["h_v"], out["h_min"] = _r(float(np.median(g[hi]))), _r(float(np.percentile(g[hi], 1)))
+        out["h_ok"] = bool(out["h_v"] >= float(vih))
+    if int((~hi).sum()) >= 3:
+        out["l_v"], out["l_max"] = _r(float(np.median(g[~hi]))), _r(float(np.percentile(g[~hi], 99)))
+        out["l_ok"] = bool(out["l_v"] <= float(vil))
+    return out
+
+
+def rstn_trans(t, y, vih, vil):
+    """0.140：RSTn 第一次拉 low（低於 VIL）／拉 high（高於 VIH）的時間，同 trips 的找法（遲滯）＋ 那個邊的 10–90 % 時間與 50 % 那一刻。
+    → {"was_high", "fall_ms", "rise_ms", "fall_edge", "rise_edge", "fall_mid", "rise_mid"（秒）}；資料不夠 → None"""
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    if t.size < 10 or t.size != y.size or vih is None or vil is None:
+        return None
+    g = _smooth(t, y)
+    was_high, i_f, i_r = _hl_idx(t, g, float(vih), float(vil))
+    out = {"was_high": was_high}
+    for k, i in (("fall", i_f), ("rise", i_r)):
+        if i is None:
+            continue
+        out[f"{k}_ms"] = _r(float(t[i]) * 1e3)
+        try:
+            e = edge_time(t, y, float(t[i]), k)
+        except Exception:  # noqa: BLE001
+            e = None
+        if e:
+            out[f"{k}_edge"] = {"us": round(e["us"], 4), "dt_us": round(e["dt_us"], 4), "lt": bool(e["lt"])}
+            out[f"{k}_mid"] = edge_mid(e)
+    return out
 
 
 # ---------------------------------------------------------------- 0.116 MP5519 實測點（spec 對比表用）

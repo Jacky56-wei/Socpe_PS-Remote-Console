@@ -752,7 +752,8 @@ def _cmp_txt(judges, words=None):
     n = len(js)
     if len(set(js)) == 1:
         return f"{words[js[0]]}（{n}/{n}）"
-    return "、".join(f"{words[k]} {js.count(k)}/{n}" for k in ("high", "low", "in") if js.count(k))
+    keys = ["high", "low"] + [k for k in words if k not in ("high", "low", "in")] + ["in"]   # 0.140：自訂鍵（RSTn L 的 vol）
+    return "、".join(f"{words[k]} {js.count(k)}/{n}" for k in keys if js.count(k))
 
 
 def _dev_txt(vals, typ):
@@ -1024,6 +1025,13 @@ def reset_trip_table(caps, sp=None):
                                 f"（{sp.get('rst_det_note') or '只記錄'}）")
         for k in ("rst_fall", "rst_rise"):
             how_vin[k] = how_vin[k].replace("；", "；這幾輪沒有 VBUS 波形（0.116 以前的資料或 VBUS 沒接），退回用 VIN；", 1)
+    try:                                                 # 0.140：RSTn 轉態 = 低於 VIL／高於 VIH（PJ2、EQ1 各自的設計）
+        io = DR.rstn_io(sp.get("dut") or DR.dc_dut(_run_vin(caps)))
+        for h in (how, how_vin):
+            h["rst_fall"] = h["rst_fall"].replace("拉 low 那一刻", f"拉 low（低於 VIL {io['vil']:.2f} V）那一刻", 1)
+            h["rst_rise"] = h["rst_rise"].replace("拉 high 那一刻", f"拉 high（高於 VIH {io['vih']:.2f} V）那一刻", 1)
+    except Exception:  # noqa: BLE001
+        pass
     by = {}
     for js in jss:
         ch = _cap_ch(js)
@@ -1128,6 +1136,117 @@ def reset_trip_table(caps, sp=None):
     kp = ("", "Reset 觸發 spec 對比", f"{ok} 項在 spec 內" + (f"、{bad} 項有超出（見 Reset 觸發 實測／spec 對比表）" if bad else ""))
     return (f"Reset 觸發 實測／spec 對比（{nm['rst_title']}；spec = 設計值，只當參考）", RESET_HEAD_VBUS if any_vbus else RESET_HEAD,
             rows, {"wrap": {2, 3, 4, 5, 6}}), kp
+
+
+RSTN_HEAD = ["項目", "Case", "Design spec", "實測（每輪）", "對比（⚠ = 超出設計，只記錄不判 FAIL）", "量法／出處"]
+
+
+def rstn_table(caps):
+    """0.140（12-16 使用者：「測試RSTn 時,VIH/VIL 也要報告說明」「VBUS-RSTn release/reset delay time 如果有也要量測並記錄」
+    「PJ2/EQ1 各自對比designspec」「有關 RSTn 新數據都要加入 Test ID 5 報告內」）：
+    各次 info.json 的 rstn（capture._rstn_check）→ RSTn VIH／VIL、H／L 準位、release／reset delay、rise／fall time
+    實測／design spec 對比表（每個 case 分開；M.2 對 PJ2、U.2 對 EQ1，各自的 Reset 來源與設計）。
+    Test ID 5（Reset 測試）一定有；其他 Test ID 有 RSTn 波形也列。→ (table, key_point) 或 None"""
+    from . import designref as DR
+    from . import wavecheck as WC
+    jss = [js for js in caps if js.get("rstn")]
+    if not jss:
+        return None
+    dut = next((js["rstn"].get("dut") for js in jss if js["rstn"].get("dut")), None) or DR.dc_dut(_run_vin(caps))
+    io = DR.rstn_io(dut)
+    vih, vil, vol = io["vih"], io["vil"], io.get("vol_max")
+    tag = "JESD8-7 工具預設" if io["vih_src"] == DR.RSTN_STD else io["vih_src"]
+    drv = (io.get("drv") or "Reset 來源").split("（")[0]
+    sp = io.get("sp") or {}
+    nm = sp.get("names") or {}
+    how_lv = "主 C8 RSTn 50 µs 平滑後，> (VIH＋VIL)/2 的段落取中位數 = H、其餘 = L"
+    how_t = (f"RSTn 低於 VIL {vil:.2f} V 算拉 low、高於 VIH {vih:.2f} V 算拉 high（遲滯，維持夠久才算）；時間相對觸發；"
+             "rise time 10→90 %、fall time 90→10 %")
+    by = {}
+    for js in jss:
+        ch = _cap_ch(js)
+        by.setdefault((ch.get("case"), str(ch.get("case_label") or "")), []).append(js)
+    rows, ok, bad = [], 0, 0
+    # 第一列：VIH／VIL 與 Reset 來源說明（12-16「測試RSTn 時,VIH/VIL 也要報告說明」；PJ2、EQ1 各自的線路與設計）
+    rows.append([f"RSTn 設計（{dut or '—'}）", "全部", DR.rstn_io_txt(io)
+                 + (f"；release 設計：{io['rel_txt']}" if io.get("rel_txt") else "")
+                 + (f"；reset 設計：{io['det_txt']}" if io.get("det_txt") else ""), "—", "—",
+                 io.get("mon_src") or "dut_power JSON RSTn nom（上拉）"])
+
+    def add(item, cname, spec, got, cmp_, how):
+        nonlocal ok, bad
+        rows.append([item, cname, spec, got, cmp_, how])
+        bad += "⚠" in cmp_
+        ok += cmp_.startswith("✓")
+    ms_ = lambda vs, nd=2: "、".join(f"{v:.{nd}f}" for v in vs) + " ms"          # noqa: E731
+    for (case, lab), its in by.items():
+        cname = " ".join(x for x in ((f"Case {case}" if case not in (None, "") else ""), lab) if x) or "—"
+        R = [js["rstn"] for js in its]
+        hv = [float(r["h_v"]) for r in R if r.get("h_v") is not None]
+        if hv:
+            add("RSTn H 準位", cname, f"≥ VIH {vih:.2f} V（上拉 {io['vdd']:g} V；{tag}）",
+                "、".join(f"{v:.3f}" for v in hv) + " V",
+                _cmp_txt(["in" if v >= vih else "low" for v in hv], {"in": "✓ ≥ VIH", "low": "⚠ 低於 VIH（SoC 不保證看成 H）"}),
+                how_lv)
+        lv = [float(r["l_v"]) for r in R if r.get("l_v") is not None]
+        if lv:
+            spec = f"≤ VIL {vil:.2f} V（{tag}）" + (f"；{drv} VOL ≤ {vol:g} V" if vol is not None else "")
+            js_ = ["high" if v > vil else ("vol" if vol is not None and v > vol else "in") for v in lv]
+            add("RSTn L 準位", cname, spec, "、".join(f"{v:.3f}" for v in lv) + " V",
+                _cmp_txt(js_, {"in": "✓ ≤ VIL" + ("、≤ VOL" if vol is not None else ""), "high": "⚠ 高於 VIL（SoC 不保證看成 L）",
+                               "vol": f"⚠ 高於 {drv} VOL max"}),
+                how_lv)
+        for k, arrow, word in (("rise", "↑", "拉 high"), ("fall", "↓", "拉 low")):
+            ts = [float(r[f"{k}_ms"]) for r in R if r.get(f"{k}_ms") is not None]
+            if not ts:
+                continue
+            eds = [r.get(f"{k}_edge") for r in R if r.get(f"{k}_edge")]
+            got = "、".join(f"{v:+.3f}" for v in ts) + " ms"
+            if eds:
+                got += "；" + "、".join(WC.edge_txt(e, k) for e in eds)
+            add(f"RSTn {word}（{arrow}）", cname, (f"過 VIH {vih:.2f} V" if k == "rise" else f"低於 VIL {vil:.2f} V")
+                + "；rise／fall time 設計沒給", got, "只記錄", how_t)
+        pk = [float(r["pok_rst_ms"]) for r in R if r.get("pok_rst_ms") is not None]
+        if pk and io.get("rel_from") == "CORE":
+            d0 = float(io.get("rel_ms") or 0)
+            dd = [v - d0 for v in pk]
+            pm = lambda x: f"{x:+.2f}".replace("-", "−")                                     # noqa: E731
+            add("release delay（CORE POK → RSTn ↑）", cname, f"{d0:g} ms（{io.get('rel_src')}）", ms_(pk),
+                f"差 {pm(min(dd))}" + (f"～{pm(max(dd))}" if pm(min(dd)) != pm(max(dd)) else "") + " ms（DS 沒給誤差，只對照）",
+                f"主 C1 CORE 到 RSTn ↑ 前 1 ms 準位的 {int(round(100 * float(io.get('pok_frac') or 0.9)))} %"
+                f"（{io.get('pok_src')}）→ RSTn 邊 50 %；同一台示波器")
+        sync_no = [r for r in R if r.get("sync") is False and (r.get("rise_ms") is not None or r.get("fall_ms") is not None)]
+        rd = [float(r["rise_delay_ms"]) for r in R if r.get("rise_delay_ms") is not None]
+        steps = [float(r["rise_step_ms"]) for r in R if r.get("rise_step_ms") is not None]
+        if rd:
+            lvl = next((r.get("rise_level") for r in R if r.get("rise_level") is not None), (sp.get("rst_rise") or (None,) * 3)[1])
+            thr = f"{nm.get('rst_rise_s') or '拉 high 門檻'} typ {lvl:g} V" if lvl is not None else "拉 high 門檻 typ"
+            if io.get("rel_from") == "VBUS":
+                lim = io.get("rel_lim")
+                spec = f"{float(io.get('rel_ms') or 0):g} ms" + (f"（{lim[0]:g}–{lim[2]:g} ms）" if lim else "") + "；R3150 tdelay = CD × 10⁷"
+                c = _cmp_txt([DR.rel_judge(io, v) for v in rd], {"in": "✓ 在設計範圍內", "low": "⚠ 比設計短", "high": "⚠ 比設計長"})
+            else:
+                spec = f"設計不是從 VBUS 算（{io.get('vbus_rel_txt') or '只記錄'}）"
+                c = "只記錄" + (f"；VIN 階梯：最後一階 → RSTn ↑ {ms_(steps, 1)}" if steps else "")
+            add("release delay（VBUS → RSTn ↑）", cname, spec, "、".join(WC.delay_txt(v) for v in rd), c,
+                f"Reset IC 看 {io.get('mon') or 'VBUS'}：輔 C2 VBUS 最後一次往上過 {thr} → 主 RSTn ↑ 邊 50 %"
+                f"（R3150 tdelay 定義：輸出到 50 %）；兩台同步觸發才量；{io.get('mon_src') or ''}")
+        fd = [float(r["fall_delay_ms"]) for r in R if r.get("fall_delay_ms") is not None]
+        if fd:
+            lvl = next((r.get("fall_level") for r in R if r.get("fall_level") is not None), (sp.get("rst_fall") or (None,) * 3)[1])
+            thr = f"{nm.get('rst_fall_s') or '拉 low 門檻'} typ {lvl:g} V" if lvl is not None else "拉 low 門檻 typ"
+            add("reset delay（VBUS → RSTn ↓）", cname, io.get("det_txt") or "設計沒給", "、".join(WC.delay_txt(v) for v in fd),
+                "只記錄", f"Reset IC 看 {io.get('mon') or 'VBUS'}：輔 C2 VBUS 最後一次往下過 {thr} → 主 RSTn ↓ 邊 50 %"
+                          "（允許兩台對齊誤差 3 個取樣／20 µs）；兩台同步觸發才量")
+        if sync_no and not rd and not fd:
+            add("release／reset delay（VBUS → RSTn）", cname, io.get("rel_txt") or "—", "—",
+                f"沒量：{len(sync_no)} 輪主／輔沒同步觸發（時間不對齊）", "VBUS 在輔、RSTn 在主，兩台要同步觸發")
+    if len(rows) <= 1:
+        return None
+    kp = ("", f"RSTn VIH／VIL（{dut or '—'}）", f"{ok} 項符合設計" + (f"、{bad} 項超出（見 RSTn 實測／design spec 表）" if bad else ""))
+    title = (f"RSTn VIH／VIL 與 release／reset delay 實測／{dut or ''} design spec 對比"
+             f"（VIH {vih:.2f}／VIL {vil:.2f} V：{tag}；設計值非正式規格，只對照）")
+    return (title, RSTN_HEAD, rows, {"wrap": {2, 3, 4, 5}}), kp
 
 
 RAIL_V_HEAD = ["rail", "來源", "Spec V（min／typ／max）", "實測 V（平均（最小～最大））", "對比（參考，不判）"]
@@ -1347,7 +1466,8 @@ pj2_rail_tables = rail_spec_tables          # 0.117 開發中的舊名（測試�
 
 def spec_tables(caps):
     """0.116 spec 對比表全部 → (tables, key_points)：Test ID 5 = Reset 觸發表；有 PLP IC 實測點 = PLP IC 表（＋ Test ID 12 各 case）；
-    0.117 有 rail 實測點 = rail 電壓／上電時序表；M.2 對 PJ2（MP5519、RT5147）、U.2 對 EQ1（SGM41664、R3150、EQ1 Power IC）"""
+    0.117 有 rail 實測點 = rail 電壓／上電時序表；M.2 對 PJ2（MP5519、RT5147）、U.2 對 EQ1（SGM41664、R3150、EQ1 Power IC）；
+    0.140 有 RSTn 波形 = RSTn VIH／VIL、release／reset delay 表（Test ID 5 一定有）"""
     from . import designref as DR
     sp = DR.plp_spec(_run_vin(caps))
     if not sp:
@@ -1357,6 +1477,10 @@ def spec_tables(caps):
     if rt:
         tables.append(rt[0])
         kp.append(rt[1])
+    rn = rstn_table(caps)                                # 0.140：RSTn VIH／VIL、release／reset delay（PJ2／EQ1 各自的設計）
+    if rn:
+        tables.append(rn[0])
+        kp.append(rn[1])
     t2, k2 = mp5519_tables(caps, sp)
     t3, k3 = rail_spec_tables(caps)                      # 0.117：rail 實測／spec（PJ2 RT5147／TPS62826、EQ1 Power IC）
     return tables + t2 + t3, kp + k2 + k3
@@ -1587,7 +1711,13 @@ def _key_of(tid, label, jss):
     if tid in (3, 4, 5, 10):
         dt = _rng([(js.get("pg_rst") or {}).get("dt_ms") for js in jss], "{:+.2f}", "ms")
         if dt:
-            return "｜".join(x for x in (base, f"BUSPG↑→RSTn↑ {dt}") if x)
+            base = "｜".join(x for x in (base, f"BUSPG↑→RSTn↑ {dt}") if x)
+    if tid == 5:                    # 0.140（12-16「有關 RSTn 新數據都要加入 Test ID 5 報告內」）：RSTn release delay
+        R = [js.get("rstn") or {} for js in jss]
+        pk = _rng([r.get("pok_rst_ms") for r in R], "{:.2f}", "ms")         # PJ2：CORE POK → RSTn ↑（設計 8 ms）
+        rd = _rng([r.get("rise_delay_ms") for r in R], "{:.1f}", "ms")      # EQ1：VBUS 過 +VDET → RSTn ↑（設計 tdelay）
+        x = f"CORE POK→RSTn↑ {pk}" if pk else f"VBUS→RSTn↑ {rd}" if rd else ""
+        base = "｜".join(y for y in (base, x) if y)
     return base
 
 
@@ -1667,10 +1797,10 @@ def _key_of_base(tid, label, jss):
 
 
 _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝PASS；Ramp down 下電後 DUT 沒電不認碟，只記錄波形（PLP 撐住、fall time）。"
-            "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（> 1 V 算 H，只記錄不判）。",
+            "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（BUSPG > 1 V、RSTn 過 VIH 算 H，只記錄不判）。",
          10: "每個 VIN 準位主機重開後認到碟、link 不低於開始前＝PASS；VIN 實測為輔示波器 P Mean（穩態段）；"
              "BUSPG ↓ = RSTn ↑ 後 BUSPG 拉低的時間、H = BUSPG 拉高到被 UVLO 拉低維持多久（UVLO PG，只記錄不判）；"
-             "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（> 1 V 算 H，只記錄不判）。",
+             "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（BUSPG > 1 V、RSTn 過 VIH 算 H，只記錄不判）。",
          11: "主機在 OS、認到碟 → ARB（VIN → OFF t → 回到 VIN）→ 主機不重開直接重掃：認到碟、link 不低於開始前＝PASS；"
              "認不到 → 先 link reset（Secondary Bus Reset）再認碟：認到、link 不低於開始前＝PASS（註明 link reset 後認到、不用重開主機）；"
              "仍認不到＝FAIL（重開主機恢復，再跑下一個 case）；"
@@ -1685,9 +1815,12 @@ _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝
             "階梯一階內，真正門檻在上一階和這一階之間）；RSTn 由 Reset IC 看 VBUS（M.2 RT5147 AVIN 接 VBUS、U.2 R3150）"
             "→ 用轉態那一刻的 VBUS 比，當時 VIN 一起記；"
             "Case 3 半掉電（標稱往下降到底部、停住讓 PLP 放完、再往上回標稱）。設計 VBUS_DET／BUSPG release／Reset 門檻只列參考、不判。"
-            "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（> 1 V 算 H，只記錄不判）。",
+            "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（BUSPG > 1 V、RSTn 過 VIH 算 H，只記錄不判）。"
+            "RSTn 低於 VIL 算拉 low、高於 VIH 算拉 high；RSTn H／L 準位、release delay（M.2 PJ2：CORE POK → RSTn ↑；"
+            "U.2 EQ1：VBUS 過 +VDET → RSTn ↑）、reset delay（VBUS → RSTn ↓）、rise／fall time 見 RSTn 實測／design spec 表"
+            "（PJ2、EQ1 各對自己的設計，⚠ 只記錄不判 FAIL）。",
          4: "Power On／Off 後主機重開認到碟、link 不低於開始前＝PASS；rail 順序與 Δt 見附錄 Power Sequence 總表；"
-            "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（> 1 V 算 H，只記錄不判）。",
+            "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（BUSPG > 1 V、RSTn 過 VIH 算 H，只記錄不判）。",
          13: "PWRDIS 每個項目後認到碟、link 不低於開始前＝PASS；"
              "PWRDIS 電流 = pattern 跑的時候 N6705 PWRDIS 通道每 0.2 s MEAS:CURR? 的讀回，依讀回電壓分 H／L 取平均"
              "（N6705 送出去的總電流，含 PWRDIS 線上的探棒；規格沒有 IOL／IOH，只記錄不判）。"}
@@ -1833,8 +1966,22 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
             "legend": "✓ PASS　⚠ WARN（認到碟，AER／SMART 有錯誤計數）　✗ DUT FAIL　! 環境異常（測試主機沒連回等，不計入 DUT）　— 下電／不認碟"
                       + (f"　PCIe link 基準：{drv['link']}" if drv.get("link") else ""),
             "criteria": _CRIT.get(tid, "每個 case 主機重開後認到碟、link 不低於開始前＝PASS；環境異常不計入 DUT。")
+            + (_rstn_crit(caps) if tid == 5 else "")
             + _spec_note(caps)
             + "WARN＝認到碟、link 正常，但 PCIe AER（本次上電後）≠ 0 或 SMART Media errors／Error log 增加（只記錄，不判 FAIL）。"}
+
+
+def _rstn_crit(caps):
+    """0.140 Test ID 5 判定依據加一句 RSTn 設計（這輪 DUT：PJ2／EQ1 各自的 VIH／VIL、Reset 來源、release 設計）；沒有 RSTn 資料 → """""
+    try:
+        from . import designref as DR
+        js = next((x for x in caps or [] if x.get("rstn")), None)
+        if not js:
+            return ""
+        io = DR.rstn_io(js["rstn"].get("dut") or DR.dc_dut(_run_vin(caps)))
+        return DR.rstn_io_txt(io) + (f"；release 設計：{io['rel_txt']}" if io.get("rel_txt") else "") + "。"
+    except Exception:  # noqa: BLE001
+        return ""
 
 
 def _spec_note(caps):

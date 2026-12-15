@@ -29,18 +29,28 @@ from .rails import LOGIC, MASTER_DEF, NAMES, SLAVE_DEF, UNIT_A, VNOM, kind, sort
 ROLE = {MASTER_DEF: "主", SLAVE_DEF: "輔"}
 
 
-def default_rails(vnom=None, names=None):
-    """→ [{model, ch, name, kind, on, nom, lo_pct, hi_pct, logic_v, min_ms, max_ms}]（輔在前：VIN 是預設參考）
+RSTN_VIH_K, RSTN_VIL_K = 0.65, 0.35      # 0.140：RSTn 沒給 logic_th 時（同 designref.RSTN_*_K，1.8 V LVCMOS JESD8-7 工具預設）
+
+
+def default_rails(vnom=None, names=None, logic_th=None):
+    """→ [{model, ch, name, kind, on, nom, lo_pct, hi_pct, logic_v, logic_v_dn, min_ms, max_ms}]（輔在前：VIN 是預設參考）
     vnom = 各 rail 標稱（12-08：rails.vnom_for 依 DUT 給；None = VNOM）；names = 這輪通道名稱 {model: [C1…]}
-    （0.117：Test ID 13 輔 C4 = PWRDIS，邏輯訊號；None = NAMES）"""
+    （0.117：Test ID 13 輔 C4 = PWRDIS，邏輯訊號；None = NAMES）。
+    0.140（12-16「測試RSTn 時,VIH/VIL 也要報告說明」）：logic_th = {名稱: (VIH, VIL)} → 上電過 VIH（logic_v）、
+    下電低於 VIL（logic_v_dn）算轉態；RSTn 沒給 → 0.65／0.35 × 標稱；其他邏輯訊號照舊 0.7 × 標稱（上下電同一個門檻）"""
     vnom = vnom or VNOM
     names = names or NAMES
+    logic_th = logic_th or {}
     out = []
     for m in (SLAVE_DEF, MASTER_DEF):
         for i, nm in enumerate(names.get(m) or NAMES[m]):
             nom = vnom.get(nm, 0.0)
+            lv = lv_dn = None
+            if nm in LOGIC:
+                th = logic_th.get(nm) or ((RSTN_VIH_K * nom, RSTN_VIL_K * nom) if nm == "RSTn" else None)
+                lv, lv_dn = (round(float(th[0]), 3), round(float(th[1]), 3)) if th else (round(0.7 * nom, 3), None)
             out.append({"model": m, "ch": i + 1, "name": nm, "kind": kind(nm), "on": True, "nom": nom,
-                        "lo_pct": 10.0, "hi_pct": 90.0, "logic_v": round(0.7 * nom, 3) if nm in LOGIC else None,
+                        "lo_pct": 10.0, "hi_pct": 90.0, "logic_v": lv, "logic_v_dn": lv_dn,
                         "min_ms": None, "max_ms": None, "dn_min_ms": None, "dn_max_ms": None})
     return sort_rails(out)
 
@@ -224,7 +234,7 @@ def analyze(waves, rails=None, ref="VIN", basis="hi", slave_skew_s=0.0, directio
             row["rise"] = abs(row["t_hi"] - row["t_lo"])
             row["slew"] = _slew(row["thr_lo"], row["thr_hi"], row["t_lo"], row["t_hi"])
         if r["kind"] == "logic":
-            thr = float(r.get("logic_v") or 0.7 * nom)
+            thr = float((None if up else r.get("logic_v_dn")) or r.get("logic_v") or 0.7 * nom)   # 0.140 RSTn 下電：VIL
             row["t_logic"], row["note"] = first_cross(t, y, thr, up)
             row["t_on"] = row["t_logic"]
         else:

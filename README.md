@@ -9,6 +9,20 @@
 
 ## 更新紀錄
 
+## 0.140 RSTn VIH／VIL、VBUS → RSTn release／reset delay：PJ2／EQ1 各自對設計，Test ID 5 報告全部列出（2026-12-16）
+
+使用者：「測試RSTn 時,VIH/VIL 也要報告說明」「VBUS-RSTn release/reset delay time 如果有也要量測並記錄」「PJ2/EQ1 各自對比designspec」「有關 RSTn 新數據都要加入 Test ID 5 報告內」；「EQ1 vin-restn 對比，(但) reset ic vcc 是偵測 vin 12V」→「你先看 pj2/eq1 線路設計」→ 看完回報 →「VBus」
+
+- **線路圖確認 Reset 來源看哪一點**（Autotest_tool DesignSpec_MD）：
+  - PJ2：RT5147 AVIN 在 P_VIN_3V3（M.2 輸入 P_M2_3V3 → MP5519 IN／BUS 之後）＝工具量的 VBUS（輔 C2）；nRESET（GPIO1，open drain）→ V_RST_N → SoC EXRSTN，上拉 1.8 V。
+  - EQ1：U510 R3150 在 p.17，這頁唯一的 12 V 是 P_12V；p.16 SGM41664 IN＝P_VIN_12V、BUS＝P_12V（P_HOST_12V → F1 → P_VIN_12V → SGM41664 → P_12V → 全部 DC/DC）→ R3150 VDD＝P_12V＝工具的 VBUS；EQ1 PLP 設計表的 Reset IC 測試也是「CH2 PLP VBUS < 5.91–6.09 V → Reset H→L」。使用者確認「VBus」→ EQ1 照 VBUS → RSTn 比設計。
+- **RSTn VIH／VIL**（`designref.rstn_io(dut)`）：上拉 1.8 V（dut_power JSON RSTn nom）→ VIH 1.17 V、VIL 0.63 V。VIH／VIL 是 SoC 輸入腳的規格，兩個 SoC datasheet 都不在 design kit（PJ2 只有線路圖、MV-SS1333 那份沒內容）→ 用 All in Test gpiocheck 的工具預設（1.8 V LVCMOS JESD8-7：0.65／0.35 × VDD，非規範值），報告寫明出處；拿到 SoC datasheet 填 `RSTN_IO[dut]["vih"／"vil"]` 就換掉。Reset 來源那一端：PJ2 RT5147 VOL ≤ 0.55 V（DS-P00 Digital I/O）；EQ1 R3150 DS 沒給 VOL（只給 IOUT）。
+- **RSTn 轉態一律用 VIH／VIL（遲滯）**：低於 VIL 才算拉 low、高於 VIH 才算拉 high（`wavecheck.trips(low_v=)`、`first_lh(low_v=)`、`pg_rst_dt(rst_vih=, rst_vil=)`、新的 `rstn_trans`）——Test ID 5 觸發電壓、實圖 Label、BUSPG↑→RSTn↑、Sequence rail（RSTn 上電過 VIH、下電低於 VIL；`sequencing.default_rails(logic_th=)`）全部一致。以前各處門檻不一樣（> 1 V、0.7 × 標稱、50 %）。BUSPG 照舊 > 1 V。
+- **主 EXT 觸發時 RSTn 有沒有掉**（Test ID 11／12，`_rstn_dropped`）：最低 < VIL = reset、一直 ≥ VIH = 沒掉、掉到 VIL～VIH 之間 = 不確定（log 寫最低值；原本 < 觸發前 50 % 就算 reset）。
+- **每一次擷取量 RSTn**（`capture._rstn_check` → info.json `rstn`、log 一行）：H／L 準位對 VIH／VIL（PJ2 L 另比 VOL）、拉 low／拉 high 時間與 rise／fall time；release delay：EQ1 = VBUS 過 +VDET typ → RSTn ↑ 對 R3150 tdelay 22 ms（14.3–30.8 ms）、PJ2 = CORE POK（CORE 到 90 %）→ RSTn ↑ 對 RT5147 nRESET 8 ms（同一台示波器；PJ2 的 VBUS → RSTn ↑ 只記錄，設計不是從 VBUS 算）；reset delay = VBUS 過 −VDET／UVLO ↓ typ → RSTn ↓（只記錄：EQ1 CR 沒上件、PJ2 RT5147 UVLO 立即關）。delay 終點是 RSTn 邊 50 %（R3150 tdelay／treset 定義）。VBUS 在輔、RSTn 在主 → 兩台同步觸發才量；Test ID 5 直接用觸發電壓那段量好的數字。
+- **報告**：spec 對比多一張「RSTn VIH／VIL 與 release／reset delay 實測／{PJ2／EQ1} design spec 對比」（第一列寫 VIH／VIL 出處、Reset 來源、看哪一點、release／reset 設計；每個 case 列 H、L、↑、↓、release、reset；⚠ = 超出設計，只記錄不判 FAIL）。**Test ID 5 一定有**，另外：結果總表關鍵實測加「CORE POK→RSTn↑」（PJ2）或「VBUS→RSTn↑」（EQ1），判定依據加這輪 DUT 的 RSTn 設計一句。其他 Test ID 有 RSTn 波形也列這張表。Test ID 4 的 Design spec 欄 RSTn 加 VIH／VIL；Reset 觸發表 RSTn 列寫「低於 VIL／高於 VIH 那一刻」。
+- 測試：`tests/test_rstn_vihvil.py`（設計值、遲滯、準位、PJ2／EQ1 delay、沒同步不量、`_rstn_dropped`、Sequence rail 門檻、報告表／關鍵實測／判定依據、示範模式跑 Test ID 5 報告有 RSTn 表）。
+
 ## 0.139 Test ID 4 上／下電順序表加「Design spec 範圍」欄（2026-12-16）
 
 使用者：「Sequence rail 量測時 要有 each rail：delta time／rise／fall 表格數據，並增加一欄 design spec 範圍」

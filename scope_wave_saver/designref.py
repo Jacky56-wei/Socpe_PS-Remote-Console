@@ -620,7 +620,7 @@ def rail_design(dut):
                 up = "｜".join(x for x in (vt, st, _rise_txt(ss.get(n), note)) if x)
             down = "｜".join(x for x in ((vt if n not in ("RSTn", "VBUS", "BUSPG") else ""), "下電順序／Fall time：設計沒給") if x)
             out[n] = {"up": up or "—", "down": down}
-        return out
+        return _rstn_design(out, dut)
     if dut == "EQ1":
         volt = (dc_ref(dut="EQ1") or {}).get("volt") or {}
         seq = eq1_seq()
@@ -639,8 +639,156 @@ def rail_design(dut):
                 up = "｜".join(x for x in (vt, st, _rise_txt(seq["ss"].get(n))) if x)
             down = "｜".join(x for x in ((vt if n not in ("RSTn", "VBUS", "BUSPG") else ""), "下電順序／Fall time：設計沒給") if x)
             out[n] = {"up": up or "—", "down": down}
-        return out
+        return _rstn_design(out, dut)
     return out
+
+
+def _rstn_design(out, dut):
+    """0.140：Design spec 欄的 RSTn 加上 VIH／VIL（上電 = 過 VIH 算放開、下電 = 低於 VIL 算 reset）"""
+    io = rstn_io(dut)
+    if "RSTn" in out:
+        tag = "JESD8-7 工具預設" if io["vih_src"] == RSTN_STD else io["vih_src"]
+        if io.get("rel_from") == "VBUS" and io.get("rel_txt"):
+            out["RSTn"]["up"] += f"；{io['rel_txt']}"
+        out["RSTn"]["up"] += f"｜過 VIH {io['vih']:.2f} V 算放開（{tag}）"
+        out["RSTn"]["down"] = f"低於 VIL {io['vil']:.2f} V 算 reset（{tag}）｜" + out["RSTn"]["down"]
+    return out
+
+
+# ---------------------------------------------------------------- 0.140 RSTn VIH／VIL、VBUS → RSTn delay（PJ2／EQ1 各自對設計）
+# 12-16 使用者：「測試RSTn 時,VIH/VIL 也要報告說明」「VBUS-RSTn release/reset delay time 如果有也要量測並記錄」
+#   「PJ2/EQ1 各自對比designspec」。
+#   RSTn = Reset 來源（open drain）上拉 1.8 V（dut_power JSON RSTn nom）→ SoC reset 輸入。VIH／VIL 是 SoC 輸入腳的規格，
+#   兩個 SoC 的 datasheet 都不在 design kit（Autotest_tool DesignSpec_MD：PJ2 只有線路圖、MV-SS1333 那份沒內容）
+#   → 用 All in Test u2tools/timing/gpiocheck 的工具預設（1.8 V LVCMOS JESD8-7：VIH 0.65·VDD、VIL 0.35·VDD，非規範值）；
+#   拿到 SoC datasheet → 填 RSTN_IO[dut]["vih"／"vil"] 就換掉（報告來源欄跟著改）。
+#   Reset 來源那一端（VOL、release／reset delay）照各自 datasheet：
+#     PJ2 RT5147 GPIO1 nRESET：open drain，VOL ≤ 0.55 V（DS-P00 Digital I/O）；release = Buck3（CORE）PG 後 Tdelay 8 ms
+#       （POR 預設，0.5–64 ms 可設、DS 沒給誤差；不是從 VBUS 算）；AVIN（= VBUS）掉到 UVLO ↓ → 立即關（DS 沒給 delay）。
+#     EQ1 R3150N018A：Nch open drain（L 輸出），DS 沒給 VOL；release = VBUS 過 +VDET 後 tdelay = CD × 10⁷（C492 2.2 nF）；
+#       reset = VBUS 過 −VDET 後 treset = CR × 10⁷（C491 沒上件 → 沒有外加 delay）；tdelay／treset 量到輸出 50 %（DS：5 V 上拉到 2.5 V）。
+RSTN_VIH_K, RSTN_VIL_K = 0.65, 0.35
+RSTN_STD = "1.8 V LVCMOS JESD8-7：VIH 0.65·VDD、VIL 0.35·VDD（All in Test gpiocheck 工具預設，非規範值）"
+RSTN_IO = {
+    "PJ2": {"drv": "RT5147 GPIO1 nRESET（open drain）", "net": "V_RST_N", "rx": "SoC EXRSTN",
+            "vol_max": 0.55, "vol_src": "RT5147 DS-P00 Digital I/O：GPIOs Output Low（Open Drain）max 0.55 V",
+            "rx_src": "SoC datasheet 不在 design kit（DesignSpec_MD 只有 PJ2 線路圖）",
+            "mon": "P_VIN_3V3（MP5519 BUS 輸出＝工具 VBUS，輔 C2）",
+            "mon_src": "PJ2 線路圖 p.1：RT5147 AVIN 在 P_VIN_3V3（M.2 輸入 P_M2_3V3 → MP5519 IN／BUS）；All in Test designspec：RT5147 AVIN 接 VBUS",
+            "rel_ms": 8.0, "rel_src": "RT5147 nRESET Tdelay：Buck3 PG ↑ → nRESET ↑，POR 預設 8 ms，DS 沒給誤差",
+            "pok_frac": 0.9, "pok_src": "CORE 到 90 %（RT5147 Buck3 PG ↑ 門檻 typ 85／93 %，換算差 < 0.05 ms）"},
+    "EQ1": {"drv": "R3150N018A DOUT（Nch open drain，L 輸出）", "net": "SOC_RST_N1V8", "rx": "SS1333 SOC_RST_N（D4）",
+            "vol_max": None, "vol_src": "R3150N018A datasheet 沒給 VOL（只給 IOUT ≥ 0.5 mA @ VDS 0.05 V）",
+            "rx_src": "MV-SS1333 datasheet 不在 design kit（DesignSpec_MD 那份沒內容）",
+            # 12-16 使用者：「EQ1 vin-restn 對比，(但) reset ic vcc 是偵測 vin 12V」「你先看 pj2/eq1 線路設計」→ 看線路圖：
+            #   U510 R3150 在 p.17，這頁唯一的 12 V 是 P_12V；p.16 SGM41664 IN = P_VIN_12V、BUS = P_12V（全部 DC/DC 吃 P_12V）
+            #   → R3150 VDD = P_12V = SGM41664 BUS = 工具的 VBUS（輔 C2）；VIN（輔 C1）= U.2 輸入 P_HOST_12V → F1 → P_VIN_12V。
+            #   → 使用者確認「VBus」：EQ1 照線路圖用 VBUS → RSTn 比 R3150 設計
+            "mon": "P_12V（SGM41664 BUS 輸出＝工具 VBUS，輔 C2）",
+            "mon_src": "EQ1 線路圖 p.16 SGM41664 IN＝P_VIN_12V、BUS＝P_12V；p.17 U510 R3150 這頁只有 P_12V；"
+                       "EQ1_PLP+Power_IC_DesignSpec Reset IC 測試：CH2 PLP VBUS < 5.91–6.09 V → Reset H→L"},
+}
+
+
+def rstn_io(dut):
+    """0.140 → RSTn 的設計對照 dict：
+      vdd（上拉，dut_power JSON RSTn nom）、vih／vil（V）、vih_src（來源）、drv／net／rx（線路）、vol_max／vol_src（Reset 來源 VOL）、
+      rel_ms／rel_lim（release delay 設計，ms；PJ2 = CORE POK → RSTn ↑、EQ1 = VBUS 過 +VDET typ → RSTn ↑）、rel_from（"CORE"／"VBUS"）、
+      rel_txt、det_txt（reset delay 設計文字）、sp（plp_spec：rst_rise／rst_fall 門檻）；dut 不是 PJ2／EQ1 → 只有 vdd／vih／vil"""
+    from .rails import VNOM
+    d = dict(RSTN_IO.get(dut) or {})
+    vdd = None
+    try:
+        vdd = float(((dc_ref(dut=dut) or {}).get("volt") or {}).get("RSTn", (None,))[0] or 0) or None
+    except (TypeError, ValueError):
+        vdd = None
+    vdd = vdd or float(VNOM.get("RSTn") or 1.8)
+    vih, vil = d.get("vih"), d.get("vil")
+    d.update(dut=dut, vdd=vdd, vih=round(float(vih if vih is not None else RSTN_VIH_K * vdd), 3),
+             vil=round(float(vil if vil is not None else RSTN_VIL_K * vdd), 3))
+    d["vih_src"] = "SoC datasheet" if vih is not None else RSTN_STD
+    if dut not in RSTN_IO:
+        return d
+    sp = plp_spec(dut=dut) or {}
+    d["sp"] = sp
+    if dut == "PJ2":
+        d["rel_from"], d["rel_lim"] = "CORE", None
+        d["rel_txt"] = f"CORE POK → RSTn ↑ 設計 {d['rel_ms']:g} ms（{d['rel_src']}）"
+        d["vbus_rel_txt"] = PJ2_RST_REL_NOTE
+        d["det_txt"] = "RT5147 AVIN（= VBUS）掉到 UVLO ↓ 立即關（DS-P00 15.9，沒給 delay）；" + PJ2_RST_DET_NOTE
+    else:
+        ms, lim = sp.get("rst_delay_ms"), sp.get("rst_delay_lim")
+        d["rel_from"], d["rel_ms"], d["rel_lim"] = "VBUS", ms, (tuple(lim) if lim else None)
+        d["rel_txt"] = (f"VBUS 過 +VDET → RSTn ↑ 設計 {float(ms):g} ms" if ms else "VBUS 過 +VDET → RSTn ↑ 設計沒給") \
+            + (f"（{lim[0]:g}–{lim[2]:g} ms，" if lim else "（") + "R3150 tdelay = CD × 10⁷，C492 2.2 nF）"
+        d["det_txt"] = "R3150 treset = CR × 10⁷：" + EQ1_RST_DET_NOTE
+    return d
+
+
+def rel_judge(io, ms):
+    """release delay 實測（ms）對設計 → "in"／"low"／"high"；設計沒有範圍（PJ2：DS 沒給誤差）→ None（只顯示差多少）"""
+    lim = io.get("rel_lim")
+    if ms is None or not lim or lim[0] is None or lim[2] is None:
+        return None
+    return "in" if lim[0] <= float(ms) <= lim[2] else ("low" if float(ms) < lim[0] else "high")
+
+
+def rstn_log_txt(r, io):
+    """capture._rstn_check 的結果 → 一行 log：
+    「RSTn（PJ2，VIH 1.17／VIL 0.63 V）：H 1.800 V ✓、L 0.020 V ✓（VOL ≤ 0.55 V ✓）｜↑ +5.300 ms：CORE POK → RSTn ↑ 8.05 ms
+    （設計 8 ms）、VBUS 過 2.725 V → RSTn ↑ 9.40 ms（只記錄）｜↓ …」"""
+    from .wavecheck import delay_txt, edge_txt
+    ok = lambda b: "" if b is None else (" ✓" if b else " ⚠")          # noqa: E731
+    head = f"RSTn（{r.get('dut') or '—'}，VIH {r['vih']:.2f}／VIL {r['vil']:.2f} V）："
+    lv = []
+    if r.get("h_v") is not None:
+        lv.append(f"H {r['h_v']:.3f} V{ok(r.get('h_ok'))}")
+    if r.get("l_v") is not None:
+        lv.append(f"L {r['l_v']:.3f} V{ok(r.get('l_ok'))}"
+                  + (f"（VOL ≤ {r['vol_max']:g} V{ok(r.get('vol_ok'))}）" if r.get("vol_max") is not None else ""))
+    parts = ["、".join(lv) or "沒有 H／L 段"]
+    for k, arrow in (("rise", "↑"), ("fall", "↓")):
+        if r.get(f"{k}_ms") is None:
+            continue
+        seg = [f"{arrow} {r[f'{k}_ms']:+.3f} ms" + (f"（{edge_txt(r[f'{k}_edge'], k)}）" if r.get(f"{k}_edge") else "")]
+        if k == "rise" and r.get("pok_rst_ms") is not None:
+            seg.append(f"CORE POK → RSTn ↑ {r['pok_rst_ms']:.2f} ms（設計 {io.get('rel_ms') or 0:g} ms，"
+                       f"差 {r['pok_rst_ms'] - float(io.get('rel_ms') or 0):+.2f} ms）")
+        if r.get(f"{k}_delay_ms") is not None:
+            lvl = r.get(f"{k}_level")
+            t = f"VBUS 過 {lvl:g} V → RSTn {arrow} {delay_txt(r[f'{k}_delay_ms'])}" if lvl is not None else \
+                f"VBUS → RSTn {arrow} {delay_txt(r[f'{k}_delay_ms'])}"
+            if k == "rise" and io.get("rel_from") == "VBUS":
+                j = rel_judge(io, r["rise_delay_ms"])
+                lim = io.get("rel_lim")
+                t += (f"（設計 {io.get('rel_ms') or 0:g} ms" + (f"，{lim[0]:g}–{lim[2]:g} ms " if lim else "")
+                      + ("" if j is None else "內 ✓" if j == "in" else "外 ⚠") + "）")
+            else:
+                t += "（只記錄）"
+            seg.append(t)
+        parts.append("：".join((seg[0], "、".join(seg[1:]))) if len(seg) > 1 else seg[0])
+    if r.get("sync") is False and (r.get("rise_ms") is not None or r.get("fall_ms") is not None):
+        parts.append("主／輔沒同步觸發 → VBUS → RSTn delay 不量")
+    return head + "｜".join(parts)
+
+
+def rstn_io_txt(io):
+    """rstn_io → 一行說明（報告註解／log）：「RSTn（PJ2：RT5147 GPIO1 nRESET（open drain）→ SoC EXRSTN，上拉 1.8 V）：
+    VIH ≥ 1.17 V、VIL ≤ 0.63 V（…）；Reset 來源 VOL ≤ 0.55 V（…）」"""
+    if not io:
+        return ""
+    who = (f"{io['dut']}：{io['drv']} → {io['rx']}，" if io.get("drv") else f"{io['dut']}，" if io.get("dut") else "")
+    line = f"RSTn（{who}上拉 {io['vdd']:g} V）：VIH ≥ {io['vih']:.2f} V、VIL ≤ {io['vil']:.2f} V（{io['vih_src']}"
+    if io.get("rx_src"):
+        line += f"；{io['rx_src']}"
+    line += "）"
+    if io.get("mon"):
+        line += f"；Reset IC 看 {io['mon']}"
+    if io.get("vol_max") is not None:
+        line += f"；Reset 來源 VOL ≤ {io['vol_max']:g} V（{io['vol_src']}）"
+    elif io.get("vol_src"):
+        line += f"；{io['vol_src']}"
+    return line
 
 
 def _design_curve(ref, n, t):
