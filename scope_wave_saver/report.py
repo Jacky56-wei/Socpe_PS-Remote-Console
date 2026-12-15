@@ -1660,8 +1660,9 @@ _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝
          12: "每個 brownout pattern 後主機重開認到碟、link 不低於開始前＝PASS；"
              "VBUS 最低 = dip 後掉到最低、反彈 = 最低點後（VIN 還沒回來）回升到的值、"
              "VBUS 回 3.3 V 斜率（U.2 回 12 V）= VIN 回來後 VBUS 從低點回到標稱的 10–90 % 斜率（V/ms）；"
-             "BUSPG L = 拉低到拉回 H 多久；主 RSTn ↓ 有觸發 = DUT reset（PLP 重開），沒觸發 = 直接回復（rebuck）。只記錄不判；"
-             "輔用 VIN ↓、主用 RSTn ↓ 各自觸發，兩台時間不對齊。",
+             "BUSPG L = 拉低到拉回 H 多久；主 RSTn 有掉 = DUT reset（PLP 重開），沒掉 = 直接回復（rebuck）。只記錄不判；"
+             "0.137 起輔 VIN ↓ 觸發 → 6104B AUX OUT ──BNC── 8208HD EXT 一起觸發，兩台時間對齊（主時基跟輔一樣）；"
+             "線沒接時改回輔 VIN ↓、主 RSTn ↓ 各自觸發（主有觸發 = DUT reset），兩台時間不對齊。",
          5: "Reset 階梯：BUSPG（PLP IC PG：M.2 MP5519、U.2 SGM41664）轉態那一刻的 VIN = 觸發電壓（↓ 拉 low、↑ 拉 high；"
             "階梯一階內，真正門檻在上一階和這一階之間）；RSTn 由 Reset IC 看 VBUS（M.2 RT5147 AVIN 接 VBUS、U.2 R3150）"
             "→ 用轉態那一刻的 VBUS 比，當時 VIN 一起記；"

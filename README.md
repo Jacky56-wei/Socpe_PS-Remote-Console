@@ -9,6 +9,19 @@
 
 ## 更新紀錄
 
+## 0.137 Test ID 12 也改用 6104B AUX OUT → 8208HD EXT 實體線觸發（2026-12-16）
+
+使用者：「6104 aux out to 8205 ext，test id 已經有自動化開啟觸發功能了是嗎」（只有 Test ID 11）→「一起改為實體線觸發」
+
+- Test ID 12 brownout 跟 Test ID 11 一樣：6104B C1 VIN ↓ 觸發 → 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（EX10 0.5 V ↑），兩台在 dip 那一刻一起觸發、時間對齊。以前輔 VIN ↓、主 RSTn ↓ 各自觸發，兩台時間不對齊。
+- 主時基跟輔標準時基一樣（0.5 s/div、觸發點第 1 格；原本的記下來＋pending 檔，跑完改回），整段 dip ＋ PLP 放完接回都看得到 RSTn。
+- DUT reset：改看主 RSTn 波形有沒有掉到觸發前的 50 % 以下（同 Test ID 11 `_rstn_dropped`）；以前是「主 RSTn ↓ 有觸發」。看不出來 → 「DUT 有沒有 reset 不確定」。
+- 線沒接（主收不到）：第一個 case 主強制擷取、log ⚠；同一輪後面的 case 改回主 RSTn ↓（主時基也改回）；下一輪再試。示範模式不用（SimBus 沒有 EXT）。
+- 兩台對齊後：實圖 RSTn 也會標轉態 VIN（0.136）、合併圖標題不再寫「時間不對齊」、`info.json` 沒有 `sync: false`。
+- `capture._rev_tid()`（Test ID 11／12）取代原本只看 Test ID 11 的判斷；主時基跟輔的程式收成 `_rev_master_tb()`（Test ID 11 每個 case 依 OFF t、Test ID 12 固定）。log 文字改成「Test ID {n}」「VIN 掉下去那一刻」。
+- 接線確認、接線圖注意事項：Test ID 11／12 都提醒另接這條 BNC；報告 Test ID 12 判定說明改寫。
+- 測試：新 `tests/test_tid12_rev_sync.py`（主 EX10、輔 C1 ↓ ＋ AUX OUT、主時基跟輔再改回、線沒接改回、示範模式／其他 Test ID 不用、RSTn 波形判 reset、接線提醒、報告文字）。
+
 ## 0.136 實圖 BUSPG／RSTn 轉態處標當時的 VIN（2026-12-15）
 
 使用者：「實際波形 BUSPG /RSTn 可以 label vin 轉態觸發電壓嗎」

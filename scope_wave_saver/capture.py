@@ -1586,11 +1586,21 @@ class Capture:
         except Exception:  # noqa: BLE001
             return False
 
+    REV_TIDS = ("SV11", "SV12")
+
+    def _rev_tid(self):
+        """0.137（12-16 使用者：Test ID 12「一起改為實體線觸發」）：輔 VIN ↓ 觸發 → AUX OUT → 主 EXT 的 Test ID（11、12）"""
+        try:
+            return bool(self._arb_on()) and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") in self.REV_TIDS
+        except Exception:  # noqa: BLE001
+            return False
+
     def _rev_sync(self):
         """0.130（12-15 使用者：「直接做」「6104 aux out to 8208 ext 明天 cable 加上」）：Test ID 11 輔 6104B 用 VIN ↓ 觸發
         → 背板 AUX OUT（Trigger Out）→ 主 8208HD EXT 觸發 → 兩台都在 OFF 那一刻、時間對齊（RSTn 有沒有掉看主波形）。
+        0.137（12-16「一起改為實體線觸發」）：Test ID 12 brownout 也一樣（以前輔 VIN ↓、主 RSTn ↓ 各自觸發，兩台時間不對齊）。
         線沒接（主收不到）→ 第一次之後 _rev_off，主改回 RSTn ↓。示範模式（SimBus 沒有 EXT）不用"""
-        if getattr(self, "_rev_off", False) or not self._hoston_tid():
+        if getattr(self, "_rev_off", False) or not self._rev_tid():
             return False
         ms = (getattr(self, "links", None) or {}).get("master")
         return ms is not None and not bool(getattr(getattr(ms, "dev", None), "sim", False))
@@ -1786,6 +1796,18 @@ class Capture:
         ss = self.links["slave"]
         t1 = self._ramp_t1(seq)
         t_off = self._tid11_t(seq)
+        if self._rev_tid() and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") == "SV12":
+            # 0.137 Test ID 12：主收輔 AUX OUT（dip 那一刻）→ 主時基跟輔標準時基一樣（0.5 s/div、觸發點第 1 格），
+            # 兩台畫面對齊、整段 dip ＋ PLP 放完接回都看得到 RSTn 有沒有掉
+            try:
+                tb = SLAVE_TB_STD["SV12"]
+                if self._rev_master_tb(tb, seq):
+                    self.log(f"Test ID 12：主 8208HD 時基跟輔一樣 {tb[0]:g} s/div、觸發點第 {5 + tb[1] / tb[0]:g} 格"
+                             "（主收輔 AUX OUT、dip 那一刻一起觸發，兩台畫面對齊；跑完改回）")
+            except Disconnected:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.log(f"⚠ 第 {seq} 次主時基設定失敗：{type(e).__name__}: {e}")
         if self._half_case(seq):             # 0.116 Test ID 5 半掉電：整段階梯（往下＋底部停 1 s＋往上）都在輔畫面
             try:
                 if getattr(self, "_slave_tb0", None) is None:
@@ -1829,17 +1851,7 @@ class Capture:
                     self._slave_tb_cur = (td, dl)
                     self.log(f"第 {seq} 次 Test ID 11 OFF t {t_off * 1e3:g} ms：輔 {td:g} s/div、觸發點（VIN ↓）第 {5 + dl / td:g} 格"
                              f"（觸發後包住 OFF {t_off * 1e3:g} ms ＋ 回到 VIN 之後）")
-                ms = self.links["master"]
-                if self._rev_sync():                 # 0.130：主也在 OFF 那一刻觸發 → 時基跟輔一樣（畫面對齊、看得到 RSTn）
-                    if getattr(self, "_master_tb0", None) is None:
-                        self._master_tb0 = (_tnum(ms.q("TIME_DIV?")), _tnum(ms.q("TRIG_DELAY?")))
-                        _tb_pending_save(ms.model, self._master_tb0[0], self._master_tb0[1], role="master")
-                    if (td, dl) != getattr(self, "_master_tb_cur", None):
-                        ms.w(f"TIME_DIV {td:g}")
-                        ms.w(f"TRIG_DELAY {dl:g}")
-                        self._master_tb_cur = (td, dl)
-                elif getattr(self, "_master_tb0", None) is not None:
-                    self._restore_master_tb()        # 線沒接、改回 RSTn ↓ → 主時基也改回
+                self._rev_master_tb((td, dl))       # 0.130：主也在 OFF 那一刻觸發 → 時基跟輔一樣（畫面對齊、看得到 RSTn）
             except Disconnected:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -1937,11 +1949,13 @@ class Capture:
                         raise
                     except Exception:  # noqa: BLE001
                         ok = False
-                    self.log("Test ID 11：輔 6104B AUX OUT 設成 Trigger Out" + ("" if ok else "（⚠ 讀回不是 Trigger Out）")
-                             + " → 主 8208HD 改 EXT 觸發：要接 6104B 背板 AUX OUT ──BNC── 8208HD EXT，兩台都在 OFF 那一刻觸發、時間對齊"
-                             "（沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓）")
+                    tid_ = str(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") or "")[2:]
+                    self.log(f"Test ID {tid_}：輔 6104B AUX OUT 設成 Trigger Out" + ("" if ok else "（⚠ 讀回不是 Trigger Out）")
+                             + " → 主 8208HD 改 EXT 觸發：要接 6104B 背板 AUX OUT ──BNC── 8208HD EXT，兩台都在 VIN 掉下去那一刻觸發、"
+                             "時間對齊（沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓）")
             if getattr(self, "_slave_own", None) != st and self._rev_sync() and not sim:
-                self.log(f"Test ID 11：輔 {ss.model} 用 C{ch} VIN 下降 {lv:g} V 觸發（OFF 那一刻）→ AUX OUT → 主 EXT 一起觸發")
+                tid_ = str(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") or "")[2:]
+                self.log(f"Test ID {tid_}：輔 {ss.model} 用 C{ch} VIN 下降 {lv:g} V 觸發（VIN 掉下去那一刻）→ AUX OUT → 主 EXT 一起觸發")
             elif getattr(self, "_slave_own", None) != st:
                 tid = str(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") or "")[2:]
                 self.log(f"Test ID {tid}：輔 {ss.model} 改用 C{ch} VIN 下降 {lv:g} V 自己觸發（DUT 沒 reset 也抓得到 VIN 掉下去）；"
@@ -1981,6 +1995,24 @@ class Capture:
             raise
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 輔觸發改回 EX10 失敗：{type(e).__name__}: {e}（下一個 Test ID 擷取前會再改一次；重新連線也會設回）")
+
+    def _rev_master_tb(self, tb, seq=None):
+        """0.130／0.137：主收輔 AUX OUT（EXT 觸發）→ 主時基跟輔一樣（兩台畫面對齊、看得到 RSTn 什麼時候掉）；
+        原本的記下來（_master_tb0＋pending 檔 role master），整輪跑完 _restore_master_tb 改回。
+        線沒接、改回 RSTn ↓（_rev_off）→ 主時基也改回。→ 這次有改 True"""
+        ms = self.links["master"]
+        if self._rev_sync():
+            if getattr(self, "_master_tb0", None) is None:
+                self._master_tb0 = (_tnum(ms.q("TIME_DIV?")), _tnum(ms.q("TRIG_DELAY?")))
+                _tb_pending_save(ms.model, self._master_tb0[0], self._master_tb0[1], role="master")
+            if tuple(tb) != getattr(self, "_master_tb_cur", None):
+                ms.w(f"TIME_DIV {tb[0]:g}")
+                ms.w(f"TRIG_DELAY {tb[1]:g}")
+                self._master_tb_cur = tuple(tb)
+                return True
+        elif getattr(self, "_master_tb0", None) is not None:
+            self._restore_master_tb()
+        return False
 
     def _restore_master_tb(self):
         """0.130 Test ID 11：主時基（跟輔一起開的）改回開始前的"""
@@ -3083,7 +3115,7 @@ class Capture:
         reset = bool(rr)
         r["reset"] = None if rr is None else reset
         pg, vb = r.get("buspg") or {}, r.get("vbus") or {}
-        if rr is None:                                           # 0.130 Test ID 11 主沒收到觸發 → reset 看不出來
+        if rr is None:                                           # 0.130／0.137 主 EXT：RSTn 看不出來有沒有掉 → reset 不確定
             r["verdict"] = ("PLP 沒接手（BUSPG 一直 H）" if not pg.get("fell") else
                             "BUSPG 拉低後回 H" if pg.get("back") else "BUSPG 拉低後畫面內沒回來") + "（DUT 有沒有 reset 不確定）"
         elif not pg.get("fell"):
@@ -3611,7 +3643,7 @@ class Capture:
         else:
             prog("waiting", msg="已 arm（輔 → 主），等觸發")
         forced = False
-        rev = self._rev_sync()                                     # 0.130 Test ID 11：主 EXT 收輔 AUX OUT
+        rev = self._rev_sync()                                     # 0.130 Test ID 11、0.137 Test ID 12：主 EXT 收輔 AUX OUT
         if not (hit if hit is not None else wait_trig(ms, tmo, self.stop_evt)):
             if not (arb_info and c.get("force_on_miss", True)):
                 raise TriggerTimeout(f"等主觸發逾時 {tmo:g} s" + ("（ARB 跑完主都沒觸發）" if arb_info else ""))
@@ -3756,7 +3788,7 @@ class Capture:
         slew = self._vin_slew(seq, waves, s_ok)
         edge = self._wave_edges(seq, waves)                         # 12-10「全面檢查波形完整抓取」
         buspg = self._buspg_fall(seq, waves, s_ok)                  # 12-10 Test ID 10：UVLO PG 拉低
-        if getattr(self, "_rev_hit", False):                         # 0.130：主在 OFF 那一刻觸發 → RSTn 有沒有掉 = DUT reset
+        if getattr(self, "_rev_hit", False):                         # 0.130／0.137：主在 VIN 掉下去那一刻觸發 → RSTn 有沒有掉 = DUT reset
             self._m_reset = self._rstn_dropped(waves)
         brown = self._brownout(seq, waves, s_ok)                    # 0.116 Test ID 12：VBUS 最低／反彈／回升、BUSPG、有沒有 reset
         trips = self._trip_volts(seq, waves, s_ok)                  # 0.116 Test ID 5：BUSPG／RSTn 拉 low／拉 high 觸發電壓
