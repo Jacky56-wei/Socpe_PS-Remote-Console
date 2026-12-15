@@ -9,6 +9,40 @@
 
 ## 更新紀錄
 
+## 0.136 實圖 BUSPG／RSTn 轉態處標當時的 VIN（2026-12-15）
+
+使用者：「實際波形 BUSPG /RSTn 可以 label vin 轉態觸發電壓嗎」
+
+- 每次擷取改成**先讀兩台波形、再截實圖**（以前先截圖再讀波形）。中間算 BUSPG（輔 C3）、RSTn（主 C8）拉 low／拉 high 那一刻的 VIN（輔 C1），寫成示波器 Label：
+  - 轉態抓法同 Test ID 5 觸發電壓（`wavecheck.trips`：> 1 V 算 H，維持夠久才算）。
+  - 當時的 VIN：Test ID 5 階梯用 trips 的值（讓它翻過去的那一階，同報告）；其他用轉態那一刻 ±5 µs 的中位數（`wavecheck.level_at`）。
+  - Label 文字 `BUSPG ^ VIN 3.05V`、`RSTn v VIN 2.50V`（^ 拉 high、v 拉 low；示波器只吃 ASCII），位置 = 轉態時間（相對觸發）。
+  - 寫法用 All in Test `u2core.scopelabel.write_labels`（`LabelsText`／`LabelsPosition`／`ViewLabels`，太近自動往右錯開）。
+  - 截完圖：那幾個通道 Label 改回通道名稱、位置重新錯開。
+  - 兩台各自觸發（Test ID 12、Test ID 11 沒收到輔 AUX OUT）→ RSTn 跟 VIN 時間對不齊，RSTn 不標；輔沒觸發 → 不標。
+  - Label 寫入失敗只 log，實圖照存。
+- log：「第 N 次 實圖 Label（轉態那一刻的 VIN）：BUSPG ↑ VIN 3.047 V（−0.766 ms）、RSTn ↑ VIN 3.136 V（−0.496 ms）」；`info.json` 存 `vin_at`。
+- 測試：新 `tests/test_trip_labels.py`（上電斜坡、階梯拉 low、不同步不標 RSTn、沒觸發／沒 VIN 不標、寫入的 VBS 指令、截圖後改回、示範模式整段跑 info 有 `vin_at`）。
+
+## 0.135 Test ID 13 量 PWRDIS 電流（H／L）；Test ID 3／4／10 6104B P7 = BUSPG Delay（2026-12-15）
+
+使用者：「PWRDIS IOL IOH 是多少」（規格沒有 IOL／IOH）→「要」（量 N6705 PWRDIS 通道電流）；「VIN-VBUS delta time 也有標嗎」「有多的 p 可以顯示嗎」
+
+- **PWRDIS 電流**（Test ID 13）：
+  - pattern 開始（N6705 *TRG）就開背景執行緒，每 0.2 s 讀 PWRDIS 通道 `MEAS:VOLT?`／`MEAS:CURR?`（N6705C Operating and Service Guide：Takes a measurement; returns the averaged voltage／current），到 pattern 結束。
+  - 依讀回電壓分 H／L（離設定值 ≤ 10 % 擺幅＋50 mV；換準位中間的點不算）→ 各準位平均、最大、最小、點數。
+  - 模組是 N6761A／N6762A → 先 `SENS:CURR:RANG 0.01,(@ch)`（只有這兩型有多個電流量測檔；儀器挑涵蓋 10 mA 的最小檔），設完 `SYST:ERR?`、讀回；量完改回原本的檔（停止、出錯也會改回）。其他模組用原本的檔。
+  - log：「第 N 次 PWRDIS 電流（N6705 CH3；…量測檔…）：H 3.3 V 平均 x（最大、最小，n 點）；L …」；summary JSON 存 `pwrdis_i`（含每一點）。
+  - 報告結果總表主要實測「PWRDIS H 電流 x｜L 電流 y」（多輪寫範圍）；判定說明補定義。只記錄不判（規格沒有 IOL／IOH）。
+  - `cfg["pw_curr"] = False` 可關。示範模式 PWRDIS 通道當成 10 kΩ 負載（模擬值）。
+- **6104B P7 = C3 BUSPG Delay**（Test ID 3／4／10）：
+  - VIN→VBUS Δt 本來就有：6104B P6 = Δ Time VIN → VBUS（90 %／90 %），rail 時序表 VBUS 列「Δt 上電」也是。
+  - BUSPG（6104B）跟 RSTn（8208HD）在不同台，一台的 P 量不到兩台之間的 Δt → 用 6104B 空的 P7 量 BUSPG Delay。HDO6000 手冊：Delay = 觸發 → 第一個 50 % 穿越；這三個 Test ID 輔跟著主 RSTn 觸發 → P7 = BUSPG 相對 RSTn 的時間。觸發前的穿越畫面上是不是負值，手冊沒寫，實機確認。
+  - Test ID 5 階梯第一個穿越是 BUSPG ↓，不加；Test ID 11 P7 照舊 VIN Width−。
+  - PC 的 Delay 改成「第一個 50 % 穿越」（往上、往下取先到的），跟手冊一致（以前依頭尾猜方向，BUSPG 先拉高又被 UVLO 拉低時會量到後面的 ↓）。
+  - 空著的 P：8208HD P9–P12、6104B P8。
+- 測試：新 `tests/test_pwrdis_current.py`（H／L 分組、N6762A 改小檔再改回、其他模組不動、連續讀失敗停止、停止事件、capture 接上、報告文字、P7 Delay 列、第一個穿越）；`tests/test_pmeas_fixed.py` 改 Test ID 5 列數。
+
 ## 0.134 Test ID 3／4／5／10 加 BUSPG↑→RSTn↑ Δt；Test ID 12 列 VBUS 回 3.3 V 斜率（2026-12-15）
 
 使用者：「Margin/sequence rail/ramp 要多 BUSPG L to H - RSTn L to H 時間 delta」「Reset 測試也要」「Brown out 要量 vin 返回時，VBus 掉電後反彈回來 3.3v 斜率」

@@ -423,6 +423,8 @@ class Capture:
         self._nohot_seq = None
         self._pw = None                                      # 12-09 Test ID 13 PWRDIS：{"seq", "t_end", "end"}（ARB 跑完要等、再重開認碟）
         self._pw_booted = False                              # 主機已在 PWRDIS L（0 V）開好機、認過碟
+        self._pw_i = None                                    # 0.135 Test ID 13：PWRDIS 通道電流背景量測 {"seq", "smp"}
+        self._pw_i_last = None                               # 0.135：量完的結果 {"seq", "res"}（寫進 summary 的 pwrdis_i）
         self._pw_vin_up = False                              # 0.116 Test ID 13：DUT VIN（N6705 供電通道）現在是 ON
         self._hostoff = None                                 # 12-07 主機關著上電：{"seq", "done", "th", "box"}
         self._host_prev = None                               # 0.125：已放開、可能還在等主機連回的開機流程
@@ -529,6 +531,7 @@ class Capture:
                 self._restore_slave_sync()
             except Exception:  # noqa: BLE001
                 pass
+            self._pw_i_stop()                                     # 0.135：PWRDIS 電流量測沒收的收掉（量測檔改回）
             try:
                 self._slave_names_restore()                       # 0.117：Test ID 13 的 C4 PWRDIS → 改回 IBUS（關閉）
             except Exception as e:  # noqa: BLE001
@@ -589,7 +592,8 @@ class Capture:
     def _pm_setup(self):
         """2026-12-05 使用者：「CH1–CH11 P measurement 示波器要 mean；CH9/10 要有 rise time、delta time」
         → 開始擷取時把固定的 P 列寫到兩台（pmeas.fixed_rows；8208HD P1–P8 Mean C1–C8；6104B P1–P3 Mean C1–C3、
-        P4／P5 Rise C1 VIN／C2 VBUS、P6 Δ Time C1 → C2 90 %／90 %），開統計、送完讀回比對。cfg["pmeas"]=False 不送"""
+        P4／P5 Rise C1 VIN／C2 VBUS、P6 Δ Time C1 → C2 90 %／90 %；Test ID 11 P7 VIN Width−、Test ID 3／4／10 P7 BUSPG Delay），
+        開統計、送完讀回比對。cfg["pmeas"]=False 不送"""
         from . import pmeas as PM
         from .rails import NCH
         if not self.cfg.get("pmeas", True):
@@ -602,6 +606,10 @@ class Capture:
                 slots = PM.parse(PM.fixed_rows(m, tpl=tpl), m, NCH.get(m, 8))   # 12-10：Test ID 11 加 VIN Width（0.128 起 = OFF 時間）
                 if any(s_["param"] in ("WID", "WIDN") for s_ in slots):
                     self.log(f"{m}：Test ID 11 加量 VIN OFF 時間（Width− 50 %，下降 → 上升）")
+                for s_ in slots:                                # 0.135 Test ID 3／4／10：P7 BUSPG Delay（相對主 RSTn 觸發）
+                    if s_["param"] == "DELAY":                  # 固定列只有 TPL_EXTRA 會放 Delay
+                        self.log(f"{m}：P{s_['p']} = C{s_['ch1']} BUSPG Delay（觸發 = 主 RSTn → 第一個 50 % 穿越的時間，"
+                                 "看 BUSPG 跟 RSTn 差多少；PC 另算 BUSPG↑→RSTn↑ Δt）")
                 # 12-07：Mean 只算穩定段（觸發 ↑ → 觸發後到右緣；↓ → 左緣到觸發前），用這台目前的 T/div／Delay
                 gate = ln.call(lambda d, s=slope: PM.mean_gate(_tnum(d.q("TIME_DIV?")), _tnum(d.q("TRIG_DELAY?")), s))
                 PM.apply_gate(slots, gate)
@@ -1383,6 +1391,58 @@ class Capture:
                 out.append(f"CH{ch} PWRDIS 設 {level} 失敗：{e}")
         return "；".join(out)
 
+    def _pw_i_start(self, seq, t_end):
+        """0.135（12-15 使用者問「PWRDIS IOL IOH 是多少」→ 規格沒有，「要」實際量）：PWRDIS pattern 一開始（*TRG）
+        就背景量 N6705 PWRDIS 通道的 V／I（pwrdisi.Sampler，每 0.2 s 一次，到 pattern 結束）。cfg["pw_curr"]=False 不量"""
+        from . import n6705 as N
+        from . import pwrdisi as PI
+        self._pw_i_stop()
+        chs = self._pw_chans()
+        if not chs or self.psu is None or not self.cfg.get("pw_curr", True):
+            return
+        ch = chs[0]
+        try:
+            model = (self.psu.call(lambda d: N.module_models(d)) or {}).get(ch, "")
+        except Exception:  # noqa: BLE001
+            model = ""
+        self._pw_i = {"seq": seq, "smp": PI.Sampler(self.psu.call, ch, t_end + 0.3, self.stop_evt, model=model).start()}
+        self.log(f"第 {seq} 次 PWRDIS：背景量 N6705 CH{ch}{' ' + model if model else ''} 電流"
+                 f"（每 {PI.PERIOD_S:g} s MEAS:VOLT?／MEAS:CURR?，到 pattern 結束）")
+
+    def _pw_i_stop(self):
+        x = getattr(self, "_pw_i", None)
+        self._pw_i = None
+        if x:
+            try:
+                x["smp"].stop()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _pw_i_finish(self, seq):
+        """pattern 跑完 → 收背景量測、依讀回電壓分 H／L 整理 → log、留給 summary（info["pwrdis_i"]）；沒量 → None"""
+        from . import pwrdisi as PI
+        x = getattr(self, "_pw_i", None)
+        if not x or x.get("seq") != seq:
+            return None
+        self._pw_i = None
+        smp = x["smp"]
+        smp.stop()
+        pw = self._pw or {}
+        hv = pw.get("hv")
+        if hv is None:
+            try:
+                hv = float(str((((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("p") or {}).get("hv") or 3.3)
+                           .lower().replace("v", "").strip())
+            except ValueError:
+                hv = 3.3
+        st = PI.result(smp, hv, pw.get("lv") or 0.0)
+        self.log(f"第 {seq} 次 PWRDIS 電流（N6705 CH{smp.ch}" + (f"；{smp.rng_note}" if smp.rng_note else "") + "）："
+                 + (PI.text(st) if st["n"] else "沒有讀到")
+                 + (f"；換準位中間 {st['mid']} 點不算" if st.get("mid") else "")
+                 + (f"；⚠ {'；'.join(smp.errors)}" if smp.errors else ""))
+        self._pw_i_last = {"seq": seq, "res": st}
+        return st
+
     def _pw_case(self, seq):
         x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
         from . import arbtpl as T
@@ -1453,7 +1513,9 @@ class Capture:
                     prog("arb", msg=f"PWRDIS pattern 還要 {rem:.0f} s 跑完")
                 self.log(f"第 {seq} 次：等 PWRDIS pattern 跑完（還有 {rem:.0f} s）")
                 if self.stop_evt.wait(rem + 0.5):
+                    self._pw_i_finish(seq)
                     return None
+        self._pw_i_finish(seq)                                   # 0.135：pattern 跑完 → PWRDIS 電流 H／L 整理、log
         if self._nv is None or not self._nv.enabled:             # 沒開自動認碟：PWRDIS 回 L 就好，不判
             self.log(f"第 {seq} 次 PWRDIS pattern 跑完（沒開自動認碟，不判）→ " + self._pw_power("L"))
             return None
@@ -1532,6 +1594,105 @@ class Capture:
             return False
         ms = (getattr(self, "links", None) or {}).get("master")
         return ms is not None and not bool(getattr(getattr(ms, "dev", None), "sim", False))
+
+    def _trip_labels(self, seq, waves, s_ok):
+        """0.136（12-15 使用者：「實際波形 BUSPG／RSTn 可以 label vin 轉態觸發電壓嗎」）：
+        BUSPG（輔）／RSTn（主）拉 low／拉 high 那一刻的 VIN（輔 VIN）→ 實圖 Label。
+        轉態抓法同 Test ID 5（wavecheck.trips：> 1 V 算 H，維持夠久才算）；那一刻的 VIN：Test ID 5 階梯用 trips 的值（同報告），
+        其他用轉態那一刻 ±5 µs 的中位數（wavecheck.level_at；斜坡、瞬間上下電 VIN 一直在變）。
+        RSTn 在主、VIN 在輔：兩台各自觸發（時間不對齊）→ RSTn 不標。
+        → {"labels": {model: {ch: [(文字, 位置 s)]}}, "vin_at": {"BUSPG": {...}, "RSTn": {...}}, "txt": [...]}；沒有 → None"""
+        from . import wavecheck as WC
+        if not s_ok:
+            return None
+        w = self._slave_named(waves, ("VIN", "BUSPG"))
+        if "VIN" not in w:
+            return None
+        tv, vin = w["VIN"]
+        try:
+            tpl = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") if self._arb_on() else None
+        except Exception:  # noqa: BLE001
+            tpl = None
+        ms, ss = self.links["master"], self.links["slave"]
+        srcs = []
+        ch_p = next((c for c, nm in (self.cfg.get("chans") or {}).get(ss.model, []) if nm == "BUSPG"), None)
+        if ch_p is not None and (ss.model, ch_p) in waves:
+            srcs.append(("BUSPG", ss.model, ch_p))
+        ch_r = next((c for c, nm in (self.cfg.get("chans") or {}).get(ms.model, []) if nm == "RSTn"), None)
+        if ch_r is not None and (ms.model, ch_r) in waves and not getattr(self, "_unsync", False):
+            srcs.append(("RSTn", ms.model, ch_r))
+        labels, vin_at, txt = {}, {}, []
+        for nm, model, ch in srcs:
+            t, y = waves[(model, ch)]
+            try:
+                r = WC.trips(t, y, tv, vin)
+            except Exception:  # noqa: BLE001
+                r = None
+            if not r:
+                continue
+            got = {}
+            for k, arrow, a_txt in (("fall", "v", "↓"), ("rise", "^", "↑")):
+                if r.get(f"{k}_ms") is None:
+                    continue
+                tx = r[f"{k}_ms"] / 1e3
+                v = r.get(f"{k}_v") if tpl == "SV5" else WC.level_at(tv, vin, tx)
+                if v is None:
+                    v = r.get(f"{k}_v")
+                if v is None:
+                    continue
+                got[f"{k}_ms"], got[f"{k}_v"] = r[f"{k}_ms"], v
+                labels.setdefault(model, {}).setdefault(ch, []).append((f"{nm} {arrow} VIN {v:.2f}V", tx))
+                txt.append(f"{nm} {a_txt} VIN {v:.3f} V（{r[f'{k}_ms']:+.3f} ms）")
+            if got:
+                vin_at[nm] = got
+        if not labels:
+            return None
+        return {"labels": labels, "vin_at": vin_at, "txt": txt}
+
+    def _trip_labels_write(self, seq, tl):
+        """截實圖前把 BUSPG／RSTn 轉態 VIN 寫成 Label（All in Test u2core.scopelabel.write_labels：
+        VBS LabelsText＝"a,b"／LabelsPosition＝"t1,t2"（秒，相對觸發）／ViewLabels，同時間太近自動往右錯開）"""
+        from u2core import scopelabel as SL
+        ok = []
+        for ln in self.links.values():
+            by_ch = tl["labels"].get(ln.model)
+            if not by_ch:
+                continue
+            names = {int(c): nm for c, nm in (self.cfg.get("chans") or {}).get(ln.model, [])}
+            try:
+                win = 10.0 * (_num(ln.q("TIME_DIV?")) or 0.0) or None
+                ln.call(lambda d, by_ch=by_ch, names=names, win=win: SL.write_labels(
+                    d.w, by_ch, names={c: names.get(c, "") for c in by_ch}, window=win))
+                ok.append(ln.model)
+            except Disconnected:
+                raise
+            except Exception as e:  # noqa: BLE001
+                self.log(f"⚠ 第 {seq} 次 {ln.model} 實圖 Label（轉態 VIN）寫入失敗，實圖照存：{type(e).__name__}: {e}")
+        if ok:
+            self.log(f"第 {seq} 次 實圖 Label（轉態那一刻的 VIN）：" + "、".join(tl["txt"]))
+
+    def _trip_labels_restore(self, tl):
+        """截完圖 → 那幾個通道的 Label 改回通道名稱、位置重新錯開（同每次 arm 前 _label_spread）"""
+        from . import busname as BN
+        for ln in self.links.values():
+            by_ch = tl["labels"].get(ln.model)
+            if not by_ch:
+                continue
+            names = {int(c): nm for c, nm in (self.cfg.get("chans") or {}).get(ln.model, [])}
+            try:
+                for ch in by_ch:
+                    for c in BN.label_cmds(ch, names.get(int(ch), f"C{ch}")):
+                        ln.w(c)
+            except Disconnected:
+                raise
+            except Exception:  # noqa: BLE001
+                pass
+        try:
+            self._label_spread()
+        except Disconnected:
+            raise
+        except Exception:  # noqa: BLE001
+            pass
 
     PG_RST_TIDS = ("SV3", "SV4", "SV5", "SV10")
 
@@ -3432,6 +3593,7 @@ class Capture:
                 prog("waiting", msg="已 arm（輔 → 主），等觸發" + (f"（ARB {self._arb_txt}）" if arb_info else ""))
                 if pwd:
                     self._pw["t_end"] = t_go + dur
+                    self._pw_i_start(seq, t_go + dur)               # 0.135：pattern 跑的時候背景量 PWRDIS 通道電流
                     tmo = min(tmo, max(5.0, float(c.get("pw_trig_s") or 0) or (dur + 1.0)))
                 hit = wait_trig(ms, tmo, self.stop_evt)
                 if hit:
@@ -3500,13 +3662,10 @@ class Capture:
         files, waves, raws, pngs, idn = [], {}, {}, {}, {}
         # 12-05 使用者：「抓波形是以上 P 都要顯示一起抓」→ 先讀 Pn（等示波器把這筆的量測算完），再截實圖，畫面上就有這次的 P 值
         pm_inst = self._pm_inst(seq, s_ok)
+        # 0.136（12-15「實際波形 BUSPG／RSTn 可以 label vin 轉態觸發電壓嗎」）：先讀波形、算出 BUSPG／RSTn 轉態那一刻的 VIN，
+        # 寫成示波器 Label，再截實圖（以前先截圖再讀波形）
         for role, ln in (("輔", ss), ("主", ms)):
             m = ln.model
-            pngs[m] = ln.call(lambda d: d.screen_png())
-            p = os.path.join(folder, f"{wpre}{role}_{m}_實圖.png")
-            with open(p, "wb") as f:
-                f.write(pngs[m])
-            files.append(p)
             idn[m] = getattr(ln.dev, "idn", "") if ln.dev is not None else ""
             if m == ss.model and not s_ok:
                 continue
@@ -3514,6 +3673,18 @@ class Capture:
                 t, y, meta, raw = self._read_wave(ln, ch, nm, seq)
                 waves[(m, ch)] = (t, y)
                 raws[(m, ch)] = (raw, meta, nm)
+        tlab = self._trip_labels(seq, waves, s_ok)
+        if tlab:
+            self._trip_labels_write(seq, tlab)
+        for role, ln in (("輔", ss), ("主", ms)):
+            m = ln.model
+            pngs[m] = ln.call(lambda d: d.screen_png())
+            p = os.path.join(folder, f"{wpre}{role}_{m}_實圖.png")
+            with open(p, "wb") as f:
+                f.write(pngs[m])
+            files.append(p)
+        if tlab:
+            self._trip_labels_restore(tlab)
         # ---- 畫面：上下無縫實圖
         sp, mp = os.path.join(folder, f"{wpre}輔_{ss.model}_實圖.png"), os.path.join(folder, f"{wpre}主_{ms.model}_實圖.png")
         out = os.path.join(folder, f"{wpre}畫面_上下.png")
@@ -3695,8 +3866,14 @@ class Capture:
             info["trips"] = trips                                # 0.116 Test ID 5
         if pg_rst:
             info["pg_rst"] = pg_rst                              # 0.134 BUSPG ↑ → RSTn ↑ Δt
+        if tlab and tlab.get("vin_at"):
+            info["vin_at"] = tlab["vin_at"]                      # 0.136 BUSPG／RSTn 轉態那一刻的 VIN（實圖 Label）
         if plp:
             info["plp"] = plp                                    # 0.116 MP5519 實測點（報告 spec 對比表）
+        pwi = getattr(self, "_pw_i_last", None)
+        if pwi and pwi.get("seq") == seq:
+            info["pwrdis_i"] = pwi["res"]                        # 0.135 Test ID 13：PWRDIS 通道電流（N6705 讀回）
+            self._pw_i_last = None
         if rail_spec:
             info["rail_spec"] = rail_spec                        # 0.117 rail 實測點（報告 rail 實測／spec 對比表；PJ2／EQ1）
         if getattr(self, "_unsync", False):

@@ -1532,6 +1532,15 @@ def _rng(vals, fmt="{:.3g}", unit=""):
     return t + (f" {unit}" if unit else "")
 
 
+def _rng_a(vals):
+    """0.135：電流範圍（≥ 1 mA 用 mA，否則 µA；3 位有效數字）"""
+    v = [float(x) for x in vals if x is not None]
+    if not v:
+        return ""
+    k, u = (1e3, "mA") if max(abs(x) for x in v) >= 1e-3 else (1e6, "µA")
+    return _rng([x * k for x in v], "{:.3g}", u)
+
+
 def _pm(js, sig, prm):
     for r in js.get("pmeas") or []:
         if r.get("訊號") == sig and r.get("參數") == prm:
@@ -1611,6 +1620,12 @@ def _key_of_base(tid, label, jss):
         parts = [(f"VBUS 最低 {mn}" + (f"→反彈 {rb}" if rb else "")) if mn else "", f"{_WC().rise_label(next((x for x in vb if x.get('rise_vpms') is not None), {}))} {sp}" if sp else "", pgt,
                  "／".join(vd)]
         return "｜".join(x for x in parts if x)
+    if tid == 13:
+        # 0.135（12-15「PWRDIS IOL IOH 是多少」→「要」）：N6705 PWRDIS 通道讀回電流，H／L 各自平均（多輪寫範圍）
+        pi = [js.get("pwrdis_i") or {} for js in jss]
+        h = _rng_a([(x.get("H") or {}).get("mean") for x in pi])
+        lo = _rng_a([(x.get("L") or {}).get("mean") for x in pi])
+        return "｜".join(x for x in ((f"PWRDIS H 電流 {h}" if h else ""), (f"L 電流 {lo}" if lo else "")) if x)
     if tid == 5:
         # 0.116（12-10「Reset（來自 MP5519）…記錄拉 high 觸發電壓，和拉 low 觸發電壓」）
         tr = [js.get("trips") or {} for js in jss]
@@ -1654,7 +1669,9 @@ _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝
             "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（> 1 V 算 H，只記錄不判）。",
          4: "Power On／Off 後主機重開認到碟、link 不低於開始前＝PASS；rail 順序與 Δt 見附錄 Power Sequence 總表；"
             "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（> 1 V 算 H，只記錄不判）。",
-         13: "PWRDIS 每個項目後認到碟、link 不低於開始前＝PASS。"}
+         13: "PWRDIS 每個項目後認到碟、link 不低於開始前＝PASS；"
+             "PWRDIS 電流 = pattern 跑的時候 N6705 PWRDIS 通道每 0.2 s MEAS:CURR? 的讀回，依讀回電壓分 H／L 取平均"
+             "（N6705 送出去的總電流，含 PWRDIS 線上的探棒；規格沒有 IOL／IOH，只記錄不判）。"}
 
 
 def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
