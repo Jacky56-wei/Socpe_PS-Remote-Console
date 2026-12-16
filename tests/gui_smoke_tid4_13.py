@@ -181,18 +181,28 @@ class RelayRowGuiTest(Tid13GuiTest):
         chk = [c for c in kids if c.winfo_class() == "TCheckbutton"]                # 「卡住 → 自動救」在同一列
         self.assertTrue(chk and self._shown(chk[0]))
         labels = " ".join(str(c.cget("text")) for c in kids if c.winfo_class() == "TLabel")
-        self.assertNotIn("PS_ON", labels)
+        # 0.142（12-16「PSON 會用 ch1；PWRSW 會用 ch4」）：PS_ON# 只標出是哪一路（All in Test 用），沒有 PS_ON 的按鈕／通道選單
+        self.assertIn("CH1 = PS_ON#", labels)
+        self.assertTrue(self._shown(a.lb_pson_ch))
+        self.assertNotIn("1", tuple(a.cb_pwrsw_ch.cget("values")))               # PS_ON# 那一路不能選成 PWR_SW
+        self.assertEqual(tuple(a.cb_pwrsw_ch.cget("values")), ("無", "2", "3", "4"))
         self.assertLessEqual(rw.winfo_x() + rw.winfo_reqwidth(), rw.master.winfo_width() + 2, "繼電器列超出框")
         for k in ("rl_sw_ch", "rl_sw_wr", "rl_sw_auto"):
             self.assertIn(k, G.SAVE_KEYS)
         for k in ("rl_ps_ch", "rl_ps_wr", "nvme_reboot_how"):                       # PS_ON 設定不存、不讀
             self.assertNotIn(k, G.SAVE_KEYS)
             self.assertNotIn(k, a.v)
-        self.assertEqual((a.v["rl_sw_ch"].get(), a.v["rl_sw_wr"].get()), ("2", "NO"))   # 12-09：白 PWR_SW CH2
+        self.assertEqual((a.v["rl_sw_ch"].get(), a.v["rl_sw_wr"].get()), ("4", "NO"))   # 0.142：4 路板 PWR_SW CH4
         a.v["rl_sw_ch"].set("無")
         self.assertIsNone(a._nvme_cfg()["pwrsw"])                  # PWR_SW 沒設 → 不自動救
-        a.v["rl_sw_ch"].set("1")                                   # 0.115：CH1 也可以當 PWR_SW（不再跟 PS_ON 比）
-        self.assertTrue(callable(a._nvme_cfg()["pwrsw"]))
+        logs = []
+        log0, a.log = a.log, (lambda m, *_k, **_kw: logs.append(str(m)))
+        try:
+            a.v["rl_sw_ch"].set("1")                               # 舊設定檔手改成 PS_ON# 那一路 → 開始前 log 警告（照跑）
+            self.assertTrue(callable(a._nvme_cfg()["pwrsw"]))
+        finally:
+            a.log = log0
+        self.assertTrue(any("PS_ON#" in m and "CH4" in m for m in logs), logs)
         a.v["rl_sw_ch"].set("2")
         fn = a._nvme_cfg()["pwrsw"]
         self.assertTrue(callable(fn))
@@ -229,7 +239,7 @@ class RebootHowGuiTest(Tid13GuiTest):
         self.assertIn(G.REBOOT_TXT, lb[0].cget("text"))
         self.assertIn("PS_ON 不控制", lb[0].cget("text"))
         self.assertFalse(hasattr(G, "REBOOT_HOW"))
-        self.assertEqual(a._reboot_sw_ch(), 2)
+        self.assertEqual(a._reboot_sw_ch(), 4)                     # 0.142：4 路板 PWR_SW CH4
         logs = []
         fn = a._host_reboot_fn()
         ok, _m = fn(logs.append, None)

@@ -176,5 +176,50 @@ class HostCardSimpleTest(unittest.TestCase):
             a.demo, a.pclink = demo0, L0
 
 
+@unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
+class RelayMapTest(unittest.TestCase):
+    """12-16 使用者：「PSON 會用 ch1；PWRSW 會用 ch4」「要變更控制 channel 連同 all in test／SPOR UI」
+    → 舊設定檔的 PWR_SW 通道（以前預設 CH2）開程式一次改成 CH4；改過之後使用者再改的照存"""
+
+    def _app(self, saved):
+        import json
+        from scope_wave_saver.gui import WaveSaverUI
+        tmp = tempfile.mkdtemp()
+        os.environ["APPDATA"] = tmp
+        st = os.path.join(tmp, "settings.json")
+        with open(st, "w", encoding="utf-8") as f:
+            json.dump(saved, f)
+        a = WaveSaverUI(demo=True, layout="-", settings=st)
+        self.addCleanup(lambda: a._quit())
+        a.update()
+        return a, st
+
+    def test_old_settings_moved_to_ch4_once(self):
+        import json
+        a, st = self._app({"rl_sw_ch": "2", "rl_sw_wr": "NC"})
+        self.assertEqual((a.v["rl_sw_ch"].get(), a.v["rl_sw_wr"].get()), ("4", "NO"))   # 「PWRSW:COM-NO」
+        a.autosave()
+        with open(st, encoding="utf-8") as f:
+            d = json.load(f)
+        self.assertEqual((d["rl_sw_ch"], d["relay_map"]), ("4", "1216"))
+
+    def test_after_move_user_choice_kept(self):
+        a, _st = self._app({"rl_sw_ch": "3", "rl_sw_wr": "NC", "relay_map": "1216"})
+        self.assertEqual((a.v["rl_sw_ch"].get(), a.v["rl_sw_wr"].get()), ("3", "NC"))
+
+    def test_wiring_marks_pson(self):
+        from scope_wave_saver import wiringspec as WS
+        a, _st = self._app({})
+        self.assertEqual(a._pson_ch(), 1)
+        spec = WS.build_spec({}, relay={"ch": "4", "wr": "NO", "backend": "USB 繼電器", "pson": "1"})
+        g = next(x for x in spec["groups"] if x.get("name") == "USB 繼電器")
+        ports = [ln[0] for ln in g["lines"]]
+        self.assertIn("CH4 COM", ports)
+        self.assertTrue(any(p.startswith("CH1") for p in ports), ports)              # 同一塊板 CH1 = PS_ON# 標出來
+        guide = dict(WS.guide_sections({}, relay={"ch": "4", "wr": "NO", "pson": "1"}))
+        txt = " ".join(next(v for k, v in guide.items() if k.startswith("5.")))
+        self.assertIn("CH1 接 ATX PS_ON#", txt)
+
+
 if __name__ == "__main__":
     unittest.main()

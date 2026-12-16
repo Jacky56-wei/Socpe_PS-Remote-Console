@@ -86,6 +86,11 @@ def HP_BOOT_S():
 # 0.115（12-10 使用者：「明天直接改回 pwrsw 控制好了，pson 就不控制」「直接先改 code」）：每個 case 一律「OS 關機 → PWR_SW 開機」，
 # PS_ON 繼電器完全不動（拿掉 ④ PS_ON 通道／接法、💡 PS_ON、「重開主機」選單；舊設定檔的 rl_ps_*／nvme_reboot_how 不讀）
 REBOOT_TXT = "OS 關機 → PWR_SW 開機"
+# 0.142（12-16 使用者：「PSON 會用 ch1；PWRSW 會用 ch4」「要變更控制 channel 連同 all in test／SPOR UI」
+#   「PSON:COM-NC; PWRSW:COM-NO」）：4 路 USB 繼電器板
+#   CH1 = ATX PS_ON#（COM–NC；All in Test SPOR／PWRDIS／主機當機救回用，本工具不切）、CH4 = PWR_SW（COM–NO；本工具開／關機）
+PWRSW_CH_DEF, PWRSW_WR_DEF, PSON_CH_DEF = "4", "NO", 1
+RELAY_MAP_V = "1216"            # 設定檔標記：舊存檔的 PWR_SW 通道／接法（以前預設 CH2）一次改成 CH4、COM–NO
 # 0.116（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」→ Pattern 預設改 1–10）：設定檔存的是舊預設 → 換新預設
 ARB_OLD_DEFAULTS = {"arb_SV12_pat": "1/2/3/4"}
 # 12-09 使用者：「採用 1 方式」→ 預設改「主機開機瞬間上電」；設定鍵改 nvme_dut_on_v2（舊鍵存的是之前的預設，不沿用）
@@ -369,6 +374,10 @@ class WaveSaverUI(tk.Tk):
                     self.v[k].set(val)
                 except (tk.TclError, ValueError):
                     pass
+        if d.get("relay_map") != RELAY_MAP_V and "rl_sw_ch" in self.v:   # 0.142：繼電器板改 CH1 PS_ON#／CH4 PWR_SW（COM–NO）
+            self.v["rl_sw_ch"].set(PWRSW_CH_DEF)
+            if "rl_sw_wr" in self.v:
+                self.v["rl_sw_wr"].set(PWRSW_WR_DEF)
         if "arb_end" in self.v:                          # 0.117：舊設定「輸出 OFF」「維持最後電壓」→ 新選項文字
             self.v["arb_end"].set(END_OPTS[{"off": 0, "nominal": 1, "keep": 2}[end_key(self.v["arb_end"].get())]])
         mt = re.match(r"\s*C(\d+)\s*(\S*)", str(d.get("trig_src", "")))
@@ -429,6 +438,7 @@ class WaveSaverUI(tk.Tk):
             d["scope_hv_time"] = getattr(self, "_vhold_time", "") or time.strftime("%Y-%m-%d %H:%M:%S")
         else:                                            # 這次開程式還沒讀回 → 保留上次存的（不要被蓋掉）
             d.update(getattr(self, "_hv_saved", {}) or {})
+        d["relay_map"] = RELAY_MAP_V                    # 0.142：PWR_SW 通道已照新接法（之後使用者改的照存）
         d["case_ovr"] = {k: v for k, v in getattr(self, "_case_ovr", {}).items() if v}
         d["case_n"] = {k: self._case_n.get(k) for k in d["case_ovr"]}
         try:
@@ -2432,13 +2442,20 @@ class WaveSaverUI(tk.Tk):
                      "要開機 → 💡 PWR_SW（主機關著時是短按）或「⏻ 重開主機…」")
         # 12-09 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」「黑 PS_ON、白 PWR_SW」→ 預設 PWR_SW CH2 NO；可改＋點一下測試
         # 0.115（12-10 使用者：「pson 就不控制」）：只留 PWR_SW；PS_ON 那顆程式完全不動（建議 PS_ON# 接回直通）
+        # 0.142（12-16 使用者：「PSON 會用 ch1；PWRSW 會用 ch4」）：4 路板 → 預設 PWR_SW CH4；PS_ON# 那一路（All in Test 設定，
+        #   預設 CH1）不放進選單、旁邊標出來（選到會讓主機整台斷電）
         rw = ttk.Frame(nl)
         rw.pack(fill="x", pady=(4, 0))
         self.relay_row = rw
-        chs = ("1", "2", "3", "4")
+        pson = self._pson_ch()
+        chs = tuple(c for c in ("1", "2", "3", "4") if c != str(pson))
         ttk.Label(rw, text="繼電器 PWR_SW").pack(side="left")
-        ttk.Combobox(rw, textvariable=self._sv("rl_sw_ch", "2"), values=("無",) + chs, state="readonly", width=4).pack(side="left", padx=2)
-        ttk.Combobox(rw, textvariable=self._sv("rl_sw_wr", "NO"), values=("NO", "NC"), state="readonly", width=4).pack(side="left")
+        cbsw = ttk.Combobox(rw, textvariable=self._sv("rl_sw_ch", PWRSW_CH_DEF), values=("無",) + chs, state="readonly", width=4)
+        cbsw.pack(side="left", padx=2)
+        self.cb_pwrsw_ch = cbsw
+        self.Tip(cbsw, f"4 路 USB 繼電器板（12-16）：CH{PWRSW_CH_DEF} = PWR_SW（COM–NO，這裡）、CH{pson} = ATX PS_ON#（COM–NC；"
+                       f"All in Test SPOR／PWRDIS／主機當機救回用，本工具不切，不能選）")
+        ttk.Combobox(rw, textvariable=self._sv("rl_sw_wr", PWRSW_WR_DEF), values=("NO", "NC"), state="readonly", width=4).pack(side="left")
         bsw = ttk.Button(rw, text="💡 PWR_SW", style="U.Small.TButton", command=lambda: self._relay_blink("sw"))
         bsw.pack(side="left", padx=(8, 0))
         self.btn_pwrsw = bsw
@@ -2446,6 +2463,9 @@ class WaveSaverUI(tk.Tk):
                       "（主機開著 → 5 秒多後關機；關著 → 開機）。擷取中不能點（主機沒連回時會叫出「測試主機沒連回」視窗）")
         csw = ttk.Checkbutton(rw, text="卡住 → 自動救", variable=self._bv("rl_sw_auto", True))
         csw.pack(side="left", padx=(10, 0))
+        lps = ttk.Label(rw, text=f"（CH{pson} = PS_ON# COM–NC，All in Test 用）", style="U.Muted.TLabel")
+        lps.pack(side="left", padx=(10, 0))
+        self.lb_pson_ch = lps
         self.Tip(csw, f"開主機沒連回（主機卡在 BIOS）→ DUT 先斷電、PWR_SW 長按 {HP_LONG_S():g} s 強制關機、"
                       f"等 5 s、短按開機、等連回（最多 {HP_BOOT_S():g} s：強制關機後 BIOS 會重做記憶體 training），最多 2 次；"
                       "救回自動繼續，救不回才跳提示等人。PWR_SW CH = 無 → 不自動救")
@@ -3963,11 +3983,26 @@ class WaveSaverUI(tk.Tk):
         except Exception as e:  # noqa: BLE001
             self.v_status.set(f"✗ 配對視窗開不起來：{e}")
 
+    def _pson_ch(self):
+        """ATX PS_ON# 在繼電器板哪一路（All in Test 共用設定 spor.relay_ch，SPOR／PWRDIS／主機當機救回用；本工具不切）→ int"""
+        try:
+            from u2core import usbrelay as UR
+            dflt = UR.PSON_CH
+        except Exception:  # noqa: BLE001
+            dflt = PSON_CH_DEF
+        try:
+            return int(float(self._chamS().tab_var("spor", "relay_ch", str(dflt)).get()))
+        except Exception:  # noqa: BLE001
+            return dflt
+
     def _relay_ch_check(self):
         """0.120（12-11 使用者：「PWR SW 沒反應」→ 單 port 繼電器、UI 還選 CH2）：開始擷取前看繼電器板有幾路。
         只有 1 路、選的不是 CH1 → 自動改 CH1（log 寫一行）；2 路以上但選太大 → log 寫要改哪一路。連不上 → 不管（照舊流程處理）"""
         from . import hostpower as HP
         ch = HP.ch_override(self.v["rl_sw_ch"].get())
+        if ch is not None and ch == self._pson_ch():     # 0.142：PWR_SW 跟 PS_ON# 同一路 → 按電源鍵會讓主機整台斷電
+            self.log(f"⚠ ④ PWR_SW 選 CH{ch}，這一路是 All in Test 的 PS_ON#（4 路板：CH{self._pson_ch()} PS_ON#、"
+                     f"CH{PWRSW_CH_DEF} PWR_SW）→ 請改回 CH{PWRSW_CH_DEF}")
         if self.demo or self.pclink is None or ch is None:
             return None
         try:
@@ -4594,7 +4629,8 @@ class WaveSaverUI(tk.Tk):
         addr = {k: (self.v[f"addr_{k}"].get() if f"addr_{k}" in self.v else "") for k in ("8208HD", "6104B", "N6705")}
         addr["host"] = str((cfg.get("nvme") or {}).get("host") or "")
         relay = {"ch": self.v["rl_sw_ch"].get() if "rl_sw_ch" in self.v else "",
-                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "backend": "USB 繼電器"}
+                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "backend": "USB 繼電器",
+                 "pson": str(self._pson_ch())}
         return WS.build_spec(cfg, addr=addr, relay=relay, sim=bool(self.demo))
 
     def _wiring_attach(self, cfg):
@@ -4622,7 +4658,7 @@ class WaveSaverUI(tk.Tk):
             self.log(f"接線圖：② ARB 設定有錯（{e}）→ 畫「只擷取」的接線")
         spec = self._wiring_spec(cfg)
         relay = {"ch": self.v["rl_sw_ch"].get() if "rl_sw_ch" in self.v else "",
-                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO"}
+                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "pson": str(self._pson_ch())}
         old = getattr(self, "wiring_win", None)
         if old is not None:
             try:
