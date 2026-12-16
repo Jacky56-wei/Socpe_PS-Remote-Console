@@ -1641,7 +1641,10 @@ class Capture:
 
     def _sv4_kind(self, seq):
         """0.141 Test ID 4 這次 case → "on"（Power On）／"off"（Power Off，輔 VIN ↓ 觸發）／"rstn2"（第二張 RSTn ↓）；不是 → None"""
-        if seq is None or not self._arb_on():
+        try:
+            if seq is None or not self._arb_on():
+                return None
+        except AttributeError:                  # 測試用的半成品 Capture（沒有 psu）
             return None
         x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
         if x.get("tpl") != "SV4":
