@@ -170,7 +170,7 @@ def main(argv=None):
             found.setdefault((wid, why), (state, cls, t, why))
 
     take("開程式（Test ID 3）")
-    for k in ("SV4", "SV5", "SV10", "SV11", "SV12", "CUSTOM"):              # 0.141：Test ID 4 多「第二張」欄位
+    for k in ("SV4", "SV5", "SV7", "SV10", "SV11", "SV12", "CUSTOM"):       # 0.141：Test ID 4 多「第二張」欄位；0.144 Test ID 7
         app._pick_tpl(k)
         take(f"② {k}")
     app._pick_tpl("SV11")

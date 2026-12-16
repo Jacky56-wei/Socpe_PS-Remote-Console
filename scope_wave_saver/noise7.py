@@ -1,0 +1,1322 @@
+# -*- coding: utf-8 -*-
+"""Test ID 7 · Noise on VIN（0.144，2026-12-16 使用者：「也把 noise on test id 加入」「功能加入 scope ps UI 內」）
+
+做法、頻點、注入量、判定、報告表都跟 All in Test Test ID 7 一樣（共用 u2core.vinsv／u2core.id7fft）：
+  每個頻點一個 case（Case 00 Initial 不注入 → 01 1K … 29 20M，vinsv.ID7_CASES）：
+    1. N6705 供 VIN DC（DUT 一直有電；測試主機開著、在 OS 認到碟）
+    2. 注入（vinsv.id7_source）：M.2 全頻 T3AFG 正弦 120 mVpp 經 AC 耦合治具疊到 VIN；
+       U.2 ≤ 150 kHz N6705 ARB 正弦 960 mVpp（VIN 為偏移）、150 kHz–20 MHz T3AFG 150 mVpp；> 20 MHz 不注入（N/A）
+    3. 每頻點停留（預設 5 s）→ 兩台示波器 2 ms/div 強制擷取（Idle）→ 讀 11 路（12 路扣 IBUS）波形
+       → 每路本機 FFT（Hann 窗、V-peak，同 id7fft.pc_spectrum／analyze）注入頻率處振幅、相對 VIN 衰減 dB、
+         Vpp／DC Mean／Minimum／Ripple 頻率（同 vinsv.id7_wave_stats）；VIN 實測 Vpp 對注入目標 0.5–1.5 倍（vinsv.id7_inject_check）
+    4. Workload（選用，預設開）：測試主機背景跑 fio Seq Write 128K QD32（DUT 裸碟；有分割區／掛載點 = 系統碟 → 不跑）
+       → 再擷取一次＋FFT → 停 fio、讀 JSON（vinsv.ID7_WL_STOP／id7_fio_parse）
+    5. 噪訊中主機開著 rescan 認碟（PCIe link 速度／寬度、SMART）→ 關注入 → 下一個頻點
+  對原始 FFT：Case 00 Initial（Idle）各路在本輪每個注入頻率處的振幅 → 注入後增量 dB（只記錄）
+報告用 vinsv.id7_official_tables／_id7_fft_table（results 結構同 All in Test _id7_run）。
+"""
+from __future__ import annotations
+
+import re
+import time
+
+import numpy as np
+
+TPL = "SV7"
+NA = "N/A"
+TDIV_S = 2e-3                     # 同 All in Test _force_shot：TIME_DIV 0.002（20 ms 一張）
+DWELL_DEF = "5s"
+WARMUP_S = 2.0                    # fio 啟動後等這麼久才擷取：工具預設，非規範值（同 vinsv.ID7_WL_WARMUP_S）
+NEAR_PCT = 5.0                    # 注入頻率 ±5 %（至少 ±2 格）找峰（同 id7fft.NEAR_PCT）
+FFT_SIGS = ("VIN", "VBUS", "BUSPG", "CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn")
+RAILS = ("VBUS", "CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn")   # = vinsv.ID7_RAILS
+ATTEN_REF = "VIN"
+FREQ_DEF = ("Initial/1K/1.5K/2.2K/3.3K/4.7K/6.8K/10K/15K/22K/33K/47K/68K/100K/150K/220K/330K/470K/680K/"
+            "1M/1.5M/2.2M/3.3M/4.7M/6.8M/10M/13M/15M/18M/20M")
+WL_NAME = "Seq Write 128K QD32"   # All in Test ID7_WL_FALLBACK（EQ1 Excel「Sequential Write script」）
+WL_OUT = "/tmp/u2_id7_wl.json"
+
+
+def _u2():
+    """All in Test 的 u2core 加進 sys.path（tooldir：U2_TOOL_DIR／同層資料夾）"""
+    try:
+        import u2core  # noqa: F401
+    except ImportError:
+        from . import tooldir
+        tooldir.setup()
+
+
+def _SV():
+    _u2()
+    from u2core import vinsv as SV
+    return SV
+
+
+# ------------------------------------------------------------------ 頻點
+def _canon_label(f):
+    if f >= 1e6:
+        return f"{f / 1e6:g}M"
+    if f >= 1e3:
+        return f"{f / 1e3:g}K"
+    return f"{f:g}"
+
+
+def parse_freq(tok):
+    """「1K」「1.5k」「20MHz」「150000」「Initial」→ (Hz or None, 標籤)；看不懂 → ValueError"""
+    t = str(tok or "").strip()
+    if t.lower() in ("initial", "init", "base", "基準", "原始"):
+        return None, "Initial"
+    m = re.fullmatch(r"([0-9]*\.?[0-9]+)\s*([kKmM]?)\s*(?:hz)?", t, re.I)
+    if not m:
+        raise ValueError(f"Test ID 7 頻率看不懂：{tok}（例 1K、1.5K、20M、Initial）")
+    f = float(m.group(1)) * {"": 1.0, "k": 1e3, "m": 1e6}[m.group(2).lower()]
+    if f <= 0:
+        raise ValueError(f"Test ID 7 頻率要 > 0：{tok}")
+    return f, _canon_label(f)
+
+
+def cases(p):
+    """→ [(case 編號, Hz or None, 標籤)]；照填的順序。All in Test 表上的頻率用同一個編號（00 Initial、01 1K…），
+    表外的頻率接在 29 後面（30、31…）"""
+    try:
+        std = {(None if f is None else float(f)): int(no) for no, f, _lab in _SV().ID7_CASES}
+    except Exception:  # noqa: BLE001
+        std = {None: 0}
+    nxt = max(std.values()) + 1
+    out, seen = [], set()
+    for tok in re.split(r"[/,，、;；\s]+", str((p or {}).get("freq") or FREQ_DEF)):
+        if not tok.strip():
+            continue
+        f, lab = parse_freq(tok)
+        if f in seen:
+            continue
+        seen.add(f)
+        if f in std:
+            no = std[f]
+        else:
+            no, nxt = nxt, nxt + 1
+        out.append((no, f, lab))
+    return out
+
+
+def num(v, d=None):
+    try:
+        x = float(str(v).strip().lower().replace("mv", "").replace("v", "").replace("s", "") or "x")
+        return x
+    except (TypeError, ValueError):
+        return d
+
+
+def vin_of(p):
+    v = num((p or {}).get("vin"), None)
+    return v if v and v > 0 else 3.3
+
+
+def vpp_over(p):
+    """使用者覆寫 (N6705 mVpp or None, T3AFG mVpp or None)；空白 = 預設（同 All in Test 測試參數）"""
+    n, f = num((p or {}).get("n_mv"), None), num((p or {}).get("fg_mv"), None)
+    return (n if n and n > 0 else None), (f if f and f > 0 else None)
+
+
+def source(freq_hz, p):
+    """→ (來源 "n6705"／"fgen"／None, 注入目標 Vpp V)（vinsv.id7_source：M.2 全頻 T3AFG）"""
+    return _SV().id7_source(freq_hz, vin_of(p), *vpp_over(p))
+
+
+def gain(p):
+    g = num((p or {}).get("gain"), 1.0)
+    return g if g and g > 0 else 1.0
+
+
+def fg_out_vpp(p, vpp_v, max_vpp=2.0):
+    """VIN 上的注入目標 → T3AFG 輸出 Vpp（÷ 注入增益；同 u2core.fgen.fg_vpp）；超過安全上限 → ValueError"""
+    out = float(vpp_v) / gain(p)
+    if out > max_vpp + 1e-9:
+        raise ValueError(f"T3AFG 輸出 {out:.3g} Vpp 超過安全上限 {max_vpp:g} Vpp（VIN {vpp_v * 1e3:g} mVpp ÷ 增益 {gain(p):g}）")
+    return out
+
+
+def src_text(src, vpp_v):
+    if src == "n6705":
+        return f"N6705 ARB 正弦 {vpp_v * 1e3:g} mVpp"
+    if src == "fgen":
+        return f"T3AFG 正弦 {vpp_v * 1e3:g} mVpp"
+    return "不注入"
+
+
+def point_text(freq_hz, label, src, vpp_v):
+    if freq_hz is None:
+        return "不加干擾（基準）"
+    if src is None:
+        return f"{label} 超出 {_SV().ID7_FG_MAX_HZ / 1e6:g} MHz → 不注入（N/A）"
+    return f"注入 {label}：{src_text(src, vpp_v)}"
+
+
+def freq_line(p):
+    """② Test ID 7 參數下面那一行（同 All in Test vinsv.id7_freq_line）"""
+    try:
+        return _SV().id7_freq_line(vin_of(p), *vpp_over(p))
+    except Exception as e:  # noqa: BLE001
+        return f"（頻率說明讀不到：{e}）"
+
+
+def dwell_s(p):
+    try:
+        _u2()
+        from u2core import arbmodule as AM
+        d = float(AM.parse_num(str((p or {}).get("dwell") or DWELL_DEF), "s"))
+    except Exception:  # noqa: BLE001
+        d = 5.0
+    return max(0.0, d)
+
+
+BRD_GAP_DEF = 0.5        # 12-16 使用者：「test board 跟 T3AG 要有 0.5 時間差」
+
+
+def board_ch(p):
+    """Ripple 測試板繼電器通道（1–8）；0／空白／無 → None（不控制）"""
+    t = str((p or {}).get("brd", "2")).upper().replace("CH", "").strip()
+    try:
+        n = int(float(t))
+    except (TypeError, ValueError):
+        return None
+    return n if 1 <= n <= 8 else None
+
+
+def board_gap(p):
+    """測試板 ↔ T3AFG 間隔 s（開：測試板先、T3AFG 後；關：T3AFG 先、測試板後）"""
+    try:
+        _u2()
+        from u2core import arbmodule as AM
+        g = float(AM.parse_num(str((p or {}).get("brd_gap") or f"{BRD_GAP_DEF:g}s"), "s"))
+    except Exception:  # noqa: BLE001
+        g = BRD_GAP_DEF
+    return max(0.0, g)
+
+
+def wl_on(p):
+    return str((p or {}).get("wl", "1")).strip().lower() not in ("0", "off", "no", "n", "否", "不跑", "")
+
+
+def atten_limit(p):
+    v = num((p or {}).get("att"), None)
+    return v if v and v > 0 else None
+
+
+def arb_cfg(ch, p, freq_hz, src, vpp_v):
+    """這個 case 的 N6705 設定（ArbConfig）：N6705 注入 → ARB 正弦（VIN 為偏移、連續）；其他 → VIN DC 一點（停留 = 每頻點停留）"""
+    _u2()
+    from u2core import arbmodule as AM
+    vin = vin_of(p)
+    if src == "n6705" and freq_hz:
+        c = AM.ArbConfig(channel=ch, shape="SIN", continuous=True, dc_value=vin, last_value=False, name="Test ID 7 noise")
+        c.set("v0", float(vpp_v) / 2.0)
+        c.set("v1", vin)
+        c.set("f", float(freq_hz))
+        return c
+    return AM.ArbConfig(channel=ch, shape="UDEF", steps=[[vin, max(dwell_s(p), 0.01), 0, f"VIN {vin:g} V DC（Test ID 7）"]],
+                        last_value=True, dc_value=vin, repeat=1, name="Test ID 7 VIN")
+
+
+def tid_cases(p):
+    """arbtpl.tid_cases("SV7")：每個頻點一個 case；"case" 用兩位數字串（00 Initial … 跟 All in Test 同編號）"""
+    out = []
+    for no, f, lab in cases(p):
+        src, vpp = source(f, p)
+        out.append({"case": f"{int(no):02d}", "label": lab if f is not None else "Initial（不加干擾）",
+                    "point": point_text(f, lab, src, vpp), "freq_hz": f, "freq_label": lab, "src": src, "vpp_v": vpp,
+                    "make": lambda ch, f=f, src=src, vpp=vpp: arb_cfg(ch, p, f, src, vpp)})
+    return out
+
+
+# ------------------------------------------------------------------ 本機 FFT（同 id7fft.pc_spectrum／analyze，numpy 版：點數多也快）
+def spectrum(t, y):
+    """時域 → (頻率 Hz, 振幅 V-peak)：去平均、Hann 窗、×4/n；點數不足 → None"""
+    y = np.asarray(y, float)
+    t = np.asarray(t, float)
+    if y.ndim != 1 or t.ndim != 1:
+        return None
+    n = len(y)
+    if n < 16 or len(t) != n:
+        return None
+    dt = (float(t[-1]) - float(t[0])) / (n - 1)
+    if dt <= 0:
+        return None
+    sp = np.abs(np.fft.rfft((y - y.mean()) * np.hanning(n))) * 4.0 / n
+    return np.fft.rfftfreq(n, dt), sp
+
+
+def _trim(spec):
+    f, a = spec
+    k = f > 0
+    f, a = f[k], a[k]
+    if len(f) > 1 and f[0] <= (f[1] - f[0]) * 1.01:            # 去第一格（DC 漏出）
+        f, a = f[1:], a[1:]
+    return f, a
+
+
+def amp_at(spec, f_inj):
+    """注入頻率附近（±5 %，至少 ±2 格）的最大值 → (頻率, 振幅) 或 (None, None)"""
+    if spec is None or not f_inj:
+        return None, None
+    f, a = _trim(spec)
+    if len(f) < 2:
+        return None, None
+    df = (f[-1] - f[0]) / max(1, len(f) - 1)
+    m = np.abs(f - f_inj) <= max(abs(f_inj) * NEAR_PCT / 100.0, 2 * df)
+    if not m.any():
+        return None, None
+    i = int(np.argmax(a[m]))
+    return float(f[m][i]), float(a[m][i])
+
+
+def analyze(spec, f_inj=None):
+    """→ {f_peak, amp_peak, f_at_inj, amp_at_inj}（同 id7fft.analyze）"""
+    out = {"f_peak": None, "amp_peak": None, "f_at_inj": None, "amp_at_inj": None}
+    if spec is None or len(spec[0]) < 4:
+        return out
+    f, a = _trim(spec)
+    if not len(f):
+        return out
+    i = int(np.argmax(a))
+    out["f_peak"], out["amp_peak"] = float(f[i]), float(a[i])
+    if f_inj:
+        out["f_at_inj"], out["amp_at_inj"] = amp_at(spec, f_inj)
+    return out
+
+
+def _canon(n):
+    return re.sub(r"[\s_\-]", "", str(n or "")).upper()
+
+
+def named(waves, chans, master, slave):
+    """capture 的 waves {(model, ch): (t, y)} ＋ cfg["chans"] {model: [(ch, 名稱)]} → {訊號: (t, y, "A"／"B", ch)}"""
+    out = {}
+    for model, sid in ((master, "A"), (slave, "B")):
+        for ch, nm in (chans or {}).get(model, []):
+            w = (waves or {}).get((model, int(ch)))
+            if w is None:
+                continue
+            for s in FFT_SIGS:
+                if _canon(nm) == _canon(s) and s not in out:
+                    out[s] = (w[0], w[1], sid, int(ch))
+    return out
+
+
+def stats(t, y):
+    """同 vinsv.id7_wave_stats 的一根：{vpp_mv, mean, min, ripple_hz}"""
+    y = np.asarray(y, float)
+    y = y[np.isfinite(y)]
+    if len(y) < 2:
+        return None
+    sp = spectrum(t, y) if len(t) == len(y) else None
+    return {"vpp_mv": float(y.max() - y.min()) * 1e3, "mean": float(y.mean()), "min": float(y.min()),
+            "ripple_hz": analyze(sp).get("f_peak") if sp is not None else None}
+
+
+def measure(sigs, f_inj, skip=(), limit_db=None, base=None):
+    """一次擷取（一段 Idle／Workload）→ {"ffts": [...], "vpp": {電源軌: mVpp}, "stats": {訊號: {...}}}；
+    ffts 結構同 id7fft.measure_plan 本機分析模式（給 vinsv 報告表）＋ 相對 VIN 衰減（atten_db／limit_db／verdict）
+    ＋ 對原始 FFT（base = {訊號: {Hz: 振幅}}，Case 00 Initial 那次量的）"""
+    ffts, vpp, st, specs = [], {}, {}, {}
+    for s in FFT_SIGS:
+        if s in (skip or ()):
+            ffts.append({"src": s, "f_inj": f_inj, "scope": {}, "pc": {}, "unit": "", "skip": True, "err": "不分析（使用者設定）"})
+            continue
+        w = sigs.get(s)
+        if w is None:
+            ffts.append({"src": s, "f_inj": f_inj, "scope": {}, "pc": {}, "unit": "",
+                         "err": "示波器沒有這個訊號（通道沒開／名稱不同）→ N/A"})
+            continue
+        t, y, sid, ch = w
+        sp = spectrum(t, y)
+        specs[s] = sp
+        f = {"src": s, "ch": ch, "scope_id": sid, "slot": None, "f_inj": f_inj, "scope": {}, "unit": "", "mode": "pc",
+             "pc": analyze(sp, f_inj) if sp is not None else {}}
+        if sp is None:
+            f["err"] = f"讀回示波器 {sid} C{ch} 波形不足（點數 < 16）→ 本機 FFT N/A"
+        ffts.append(f)
+        x = stats(t, y)
+        if x:
+            st[s] = x
+            if s in RAILS:
+                vpp[s] = x["vpp_mv"]
+    atten(ffts, limit_db)
+    if base:
+        compare(ffts, base)
+    return {"ffts": ffts, "vpp": vpp, "stats": st}
+
+
+def atten(ffts, limit_db=None):
+    """相對 VIN 衰減（本機 FFT）：20·log10(A_VIN ÷ A_rail)；limit_db 有設 → PASS／FAIL，沒設 → 只算不判（verdict ""）"""
+    import math
+    vin = next((f for f in ffts if f.get("src") == ATTEN_REF), None)
+    v = (vin or {}).get("pc", {}).get("amp_at_inj") if vin else None
+    bad = []
+    for f in ffts:
+        f["limit_db"], f["atten_db"], f["verdict"] = limit_db, None, ""
+        if f.get("skip") or f.get("src") == ATTEN_REF or not f.get("f_inj"):
+            continue
+        a = (f.get("pc") or {}).get("amp_at_inj")
+        if a is None or v is None or a <= 0 or v <= 0:
+            if limit_db is not None:
+                f["verdict"] = NA
+                f["why"] = f"沒有 {ATTEN_REF} FFT 讀值，無法算衰減" if v is None else "沒有讀值"
+            continue
+        f["atten_db"] = 20.0 * math.log10(v / a)
+        if limit_db is not None:
+            f["verdict"] = "PASS" if f["atten_db"] >= limit_db else "FAIL"
+            if f["verdict"] == "FAIL":
+                bad.append(f"{f['src']} {f['atten_db']:.1f} dB")
+    return bad
+
+
+def base_amps(sigs, freqs):
+    """Case 00 Initial（沒注入）：各訊號在本輪每個注入頻率處的振幅 → {訊號: {Hz: V}}（只存數字，不留整段頻譜）"""
+    out = {}
+    for s, (t, y, _sid, _ch) in (sigs or {}).items():
+        sp = spectrum(t, y)
+        if sp is None:
+            continue
+        out[s] = {float(f): amp_at(sp, f)[1] for f in freqs if f}
+    return out
+
+
+def compare(ffts, base):
+    """每根 fft 填 f["base"]（同 All in Test id7base.compare 的欄位）：原始＝Case 00 Initial（Idle，沒注入、沒跑 Workload）"""
+    import math
+    for f in ffts:
+        f_i = f.get("f_inj")
+        if not f_i or f.get("skip"):
+            continue
+        r = {"amp": None, "now": None, "unit": "V", "by": "本機 FFT", "delta_db": None, "delta_mv": None, "why": ""}
+        f["base"] = r
+        b = (base or {}).get(f.get("src"))
+        now = (f.get("pc") or {}).get("amp_at_inj")
+        amp = None if b is None else b.get(float(f_i))
+        if b is None:
+            r["why"] = "沒有原始 FFT（Case 00 Initial 沒跑或沒讀到）"
+            continue
+        if now is None or amp is None:
+            r["why"] = "缺注入時讀值" if now is None else "原始 FFT 沒有這個頻率（超出頻譜範圍）"
+            continue
+        r.update(amp=amp, now=float(now), delta_mv=(float(now) - amp) * 1e3)
+        if now > 0 and amp > 0:
+            r["delta_db"] = 20.0 * math.log10(float(now) / amp)
+
+
+def vin_vpp(sigs):
+    w = (sigs or {}).get("VIN")
+    if w is None:
+        return None
+    y = np.asarray(w[1], float)
+    y = y[np.isfinite(y)]
+    return float(y.max() - y.min()) * 1e3 if len(y) >= 10 else None
+
+
+def inject_check(meas_mv, target_mv):
+    """→ (到位?, 說明)；同 vinsv.id7_inject_check（0.5–1.5 倍：工具預設，非規範值）"""
+    return _SV().id7_inject_check(meas_mv, target_mv)
+
+
+def worst_atten(ffts):
+    c = [(f["atten_db"], f["src"]) for f in ffts or [] if f.get("atten_db") is not None]
+    return min(c) if c else None
+
+
+def phase_text(ph, d):
+    """log 一行：「Idle：VIN 118 mVpp；最小衰減 VBUS 0.8 dB」"""
+    if not d.get("ffts"):
+        return f"{ph}：{d.get('note') or 'N/A'}"
+    parts = []
+    v = (d.get("vpp") or {})
+    w = worst_atten(d["ffts"])
+    if w:
+        parts.append(f"相對 VIN 衰減最小 {w[1]} {w[0]:.1f} dB")
+    amps = [f"{f['src']} {(f.get('pc') or {}).get('amp_at_inj') * 1e3:.3g}" for f in d["ffts"]
+            if (f.get("pc") or {}).get("amp_at_inj") is not None]
+    if amps:
+        parts.append("注入頻率處 mVpk：" + "、".join(amps[:6]) + ("…" if len(amps) > 6 else ""))
+    elif v:
+        parts.append("Vpp mV：" + "、".join(f"{k} {x:.1f}" for k, x in list(v.items())[:5]))
+    return f"{ph}：" + ("；".join(parts) or "沒有讀值")
+
+
+# ------------------------------------------------------------------ 認碟／PCIe link（噪訊中，主機開著）
+def link_of(nv):
+    """認碟結果 → All in Test link 字串「32.0 GT/s x4 · bound」（vinsv.id7_link_parts 看得懂）；沒有結果 → None"""
+    from . import nvmecheck as NV
+    if not nv:
+        return None
+    ds = nv.get("drives") or []
+    if not ds:
+        return " · unbound" if nv.get("result") not in (None, "", NV.ERR) and not nv.get("found") else None
+    lk = str(ds[0].get("link") or nv.get("link") or "")
+    m_s = re.search(r"([\d.]+)\s*GT/s", lk)
+    m_w = re.search(r"\bx\s*(\d+)", lk, re.I)
+    core = " ".join(x for x in ((f"{m_s.group(1)} GT/s" if m_s else ""), (f"x{m_w.group(1)}" if m_w else "")) if x)
+    return f"{core or lk or '?'} · bound"
+
+
+def link_verdict(nv):
+    """→ (link_rec, link_disp, 說明)：噪訊中主機開著 rescan 認到、link 沒降、沒做 link reset = PASS"""
+    from . import nvmecheck as NV
+    SV = _SV()
+    if not nv:
+        return NA, NA, "沒有啟用自動認碟（④）→ 噪訊中 link N/A"
+    rec, disp, note = SV.id7_format_link(link_of(nv))
+    r = nv.get("result")
+    if nv.get("link_reset"):
+        return "FAIL", "FAIL — 噪訊中掉碟（link reset 後才認到）", f"噪訊中 rescan 認不到，PCIe link reset 後才認到（{nv.get('link') or '—'}）"
+    if r == NV.ERR:
+        return NA, NA, f"認碟指令失敗：{nv.get('detail') or ''}"
+    if r and r != NV.OK:
+        return "FAIL", f"FAIL — {r}", f"噪訊中認碟 {r}（{nv.get('detail') or nv.get('link') or '—'}）"
+    return rec, disp, note
+
+
+# ------------------------------------------------------------------ Workload（fio，Linux 測試主機）
+WL_FALLBACK_CMD = ("sudo -n mkdir -p /var/lib/u2agent && cd /var/lib/u2agent && sudo -n fio --name=wl --filename={dev} --rw=write "
+                   "--bs=128k --ioengine=libaio --iodepth=32 --direct=1 --time_based --runtime=3600 --output=/tmp/plp_wl.log")
+
+
+def wl_cmd(dev):
+    """Workload 指令：All in Test 共用 Workload 清單（u2core.scripts.workloads）的「Seq Write 128K QD32」（同 All in Test
+    Test ID 7 的 Sequential Write script）代入 {dev}，再加 JSON 輸出（vinsv.id7_wl_cmd → /tmp/u2_id7_wl.json）"""
+    if not re.fullmatch(r"/dev/nvme\d+n\d+", str(dev or "")):
+        raise ValueError(f"Workload 碟要是 /dev/nvmeXnY：{dev}")
+    SV = _SV()
+    from u2core import scripts as SC
+    try:
+        cmd = dict(SC.workloads()).get(WL_NAME) or WL_FALLBACK_CMD
+    except Exception:  # noqa: BLE001
+        cmd = WL_FALLBACK_CMD
+    c = SC.fmt(cmd, {"dev": dev})
+    return SV.id7_wl_cmd(c) or c
+
+
+def wl_dev(nv):
+    """認碟結果裡第一顆碟的裝置節點（/dev/nvmeXnY）"""
+    for d in (nv or {}).get("drives") or []:
+        dev = str(d.get("dev") or "")
+        if re.fullmatch(r"/dev/nvme\d+n\d+", dev):
+            return dev
+    return None
+
+
+def wl_devs(nv):
+    """認碟結果裡所有 NVMe 裝置節點（/dev/nvmeXnY，照順序）"""
+    out = []
+    for d in (nv or {}).get("drives") or []:
+        dev = str(d.get("dev") or "")
+        if re.fullmatch(r"/dev/nvme\d+n\d+", dev) and dev not in out:
+            out.append(dev)
+    return out
+
+
+def wl_start(host, devs, log=None):
+    """→ (True, 名稱（碟）) 已在背景跑；(False, 原因)。devs 照順序試，系統碟保護（有分割區或掛載點不寫，同 cdm.guard_cmd）
+    沒過就試下一顆（測試主機的系統碟也是 NVMe 時不會挑到它）"""
+    from . import cdm as CD
+    if host is None:
+        return False, "沒有測試主機連線"
+    if getattr(host, "is_windows", False):
+        return False, "Win11 測試主機：Workload 用 Linux fio，這版不跑（Idle 照量）"
+    h = getattr(host, "h", None)
+    if h is None or not hasattr(h, "start_bg"):
+        return False, "測試主機 agent 不支援背景工作（模擬／舊版）"
+    devs = [devs] if isinstance(devs, str) else [d for d in (devs or []) if d]
+    if not devs:
+        return False, "沒認到 DUT 碟（/dev/nvmeXnY）"
+    why_all = []
+    for dev in devs:
+        try:
+            _rc, out, _e = host.run(CD.guard_cmd(dev), 20)
+            ok, why = CD.guard_ok(out)
+        except Exception as e:  # noqa: BLE001
+            ok, why = False, f"系統碟檢查失敗：{e}"
+        if not ok:
+            why_all.append(f"{dev}：{why}")
+            continue
+        try:
+            h.start_bg(wl_cmd(dev), 7200)
+        except Exception as e:  # noqa: BLE001
+            return False, f"Workload 啟動失敗（{dev}）：{e}"
+        if log:
+            log(f"Workload「{WL_NAME}」背景開始：{dev}" + (f"（略過 {'；'.join(why_all)}）" if why_all else ""))
+        return True, f"{WL_NAME}（{dev}）"
+    return False, "；".join(why_all)
+
+
+def wl_stop(host):
+    """SIGINT 停 fio → 等背景結束 → 讀 JSON → (perf dict or None, 說明)"""
+    SV = _SV()
+    h = getattr(host, "h", None)
+    try:
+        host.run(SV.ID7_WL_STOP, 15)
+        r = h.wait_bg(30) if h is not None and hasattr(h, "wait_bg") else None
+        note = "fio 停止逾時（已強制終止）" if r is not None and getattr(r, "rc", 0) == -1 else ""
+        _rc, out, _e = host.run(SV.ID7_WL_READ, 20)
+        perf = SV.id7_fio_parse(out)
+    except Exception as e:  # noqa: BLE001
+        return None, f"讀 fio 結果失敗：{e}"
+    if perf is None:
+        return None, note or "fio JSON 讀不到 bw → N/A"
+    return perf, note or "fio JSON bw_bytes（Workload 擷取期間平均）"
+
+
+# ------------------------------------------------------------------ 結果（info.json → All in Test results 結構 → 報告表）
+def result_for_report(n7):
+    """info.json["noise7"] → All in Test _id7_run 的一個 result（vinsv.id7_official_tables 用）"""
+    r = dict(n7 or {})
+    try:
+        r["case"] = int(r.get("case"))
+    except (TypeError, ValueError):
+        r["case"] = None
+    return r
+
+
+def results_from_caps(caps):
+    """各次 info.json 的 noise7 → results（照 case 編號、序號排；同一個 case 跑多輪 → 每輪一列）"""
+    out = []
+    for js in caps or []:
+        n7 = js.get("noise7")
+        if n7:
+            out.append((n7.get("case") if n7.get("case") is not None else 999, js.get("seq") or 0, result_for_report(n7)))
+    return [r for _c, _s, r in sorted(out, key=lambda x: (int(x[0]) if str(x[0]).isdigit() else 999, x[1]))]
+
+
+SUM_HEAD = ["Case", "Frequency", "注入", "VIN 實測 Vpp", "注入到位", "噪訊中 PCIe link", "Idle 相對 VIN 衰減最小",
+            "Workload", "判定", "說明"]
+
+
+def summary_rows(results):
+    """本工具的一頁總表：每個 case 一列（注入、VIN 實測、link、最差衰減、Workload 效能、判定）"""
+    SV = _SV()
+    rows = []
+    for r in results:
+        idle = (r.get("phases") or {}).get("Idle") or {}
+        w = worst_atten(idle.get("ffts"))
+        p = r.get("wl_perf") or {}
+        wl = (f"Write {p['write']:.0f} MB/s" if p.get("write") else "") or (r.get("wl_note") or NA)
+        rows.append([f"{int(r['case']):02d}" if r.get("case") is not None else NA,
+                     SV.id7_freq_text(r.get("freq_hz"), r.get("freq_label")),
+                     r.get("inj_text") or NA,
+                     NA if r.get("vin_vpp_mv") is None else f"{r['vin_vpp_mv']:.1f} mVpp",
+                     r.get("inj_ok") or NA, r.get("link_disp") or NA,
+                     NA if w is None else f"{w[1]} {w[0]:.1f} dB", wl, r.get("rec") or NA, r.get("notes") or ""])
+    return rows
+
+
+def report_tables(caps, log=None):
+    """報告：本工具總表 ＋ All in Test Test ID 7 正式表（vinsv.id7_official_tables、_id7_fft_table）→ [(標題, 表頭, 列, 選項)]"""
+    res = results_from_caps(caps)
+    if not res:
+        return []
+    out = [("Test ID 7 · Noise on VIN 總表（每個頻點：注入、VIN 實測、噪訊中 PCIe link、各 rail 相對 VIN 衰減、Workload）",
+            list(SUM_HEAD), summary_rows(res), {"verdict_col": 8, "wrap": {2, 9}})]
+    try:                                                # 同 All in Test plpspecs 報告：正式表 → 結果表前兩張 → FFT 表
+        SV = _SV()
+        out += [(t, h, rr, {}) for t, h, rr in SV.id7_official_tables(res)]
+        out += [tuple(x) if len(x) == 4 else tuple(x) + ({},) for x in SV.id7_report_tables(res)[:2]]
+        out += [tuple(x) if len(x) == 4 else tuple(x) + ({},) for x in SV._id7_fft_table(res)]
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log(f"⚠ Test ID 7 All in Test 正式表失敗：{type(e).__name__}: {e}")
+    return out
+
+
+# ------------------------------------------------------------------ T3AFG 訊號產生器（Link 用的裝置：open／w／q／close）
+FG_VIDS = ("0xF4EC", "0xF4ED")          # Siglent（Teledyne T3AFG 同一家代工）；不掃 LeCroy 0x05FF（示波器在用）
+FG_IDN_KEYS = ("T3AFG", "SDG")
+
+
+class T3AFG:
+    """Teledyne T3AFG120（Siglent SDG 語法；指令用 u2core.fgen.siglent_commands／output_cmd）"""
+    sim = False
+    model = "T3AFG"
+
+    def __init__(self, addr="", log=print, ch=1, load="INF", timeout_ms=5000):
+        self.addr, self.log, self.ch, self.load = str(addr or "").strip(), log or (lambda *_: None), int(ch or 1), load
+        self.timeout_ms, self.inst, self.idn = int(timeout_ms), None, ""
+        self.prog = None
+
+    def open(self):
+        from . import visa as VI
+        rm = VI.rm()
+        addr = self.addr
+        if not addr or addr.upper() == "AUTO":
+            addr = VI.find(FG_VIDS, lambda idn: any(k in idn.upper() for k in FG_IDN_KEYS),
+                           log=lambda t: self.log(f"[T3AFG] {t}"))
+            if not addr:
+                raise ConnectionError("USB 上找不到 T3AFG（確認開機、USB 線；或在 ⚙ 位址填 VISA）")
+        try:
+            inst = rm.open_resource(addr)
+        except Exception as e:  # noqa: BLE001
+            if not VI.is_not_found(e):
+                raise
+            got = VI.find(FG_VIDS, lambda idn: any(k in idn.upper() for k in FG_IDN_KEYS),
+                          log=lambda t: self.log(f"[T3AFG] {addr} 找不到，{t}"))
+            if not got:
+                raise ConnectionError(f"USB 上找不到 T3AFG（{addr}）") from e
+            addr = got
+            inst = rm.open_resource(addr)
+        inst.timeout = self.timeout_ms
+        inst.read_termination = inst.write_termination = "\n"
+        self.inst, self.addr = inst, addr
+        self.idn = self.q("*IDN?")
+        if not any(k in self.idn.upper() for k in FG_IDN_KEYS):
+            self.close()
+            raise RuntimeError(f"{addr} 回應 *IDN? = {self.idn!r}，不是 T3AFG")
+        self.output(False)                          # 連線先確保輸出關（安全）
+        return self.idn
+
+    def close(self):
+        if self.inst is not None:
+            try:
+                self.inst.close()
+            except Exception:  # noqa: BLE001
+                pass
+        self.inst = None
+
+    def w(self, cmd):
+        self.inst.write(cmd)
+
+    def q(self, cmd):
+        return str(self.inst.query(cmd)).strip()
+
+    write, query = w, q
+
+    def program(self, freq_hz, vpp, wave="sine"):
+        """設定（輸出保持 OFF）→ 讀回 BSWV? 確認頻率／振幅（差 > 1 % → RuntimeError）→ 送出的指令"""
+        _u2()
+        from u2core import fgen as FG
+        cmds = FG.siglent_commands(self.ch, wave, float(freq_hz), float(vpp), self.load)
+        for c in cmds:
+            self.w(c)
+        rb = self.q(f"C{self.ch}:BSWV?")
+        got = parse_bswv(rb)
+        for k, want in (("FRQ", float(freq_hz)), ("AMP", float(vpp))):
+            if got.get(k) is not None and abs(got[k] - want) > 0.01 * abs(want):
+                raise RuntimeError(f"T3AFG 讀回 {k} {got[k]:g}（設定 {want:g}）＝ 超出儀器能力被限制")
+        self.prog = (float(freq_hz), float(vpp))
+        return cmds
+
+    def output(self, on):
+        _u2()
+        from u2core import fgen as FG
+        self.w(FG.output_cmd("T3AFG", self.ch, on))
+
+    def output_state(self):
+        _u2()
+        from u2core import fgen as FG
+        return FG.parse_output_state(self.q(FG.output_query_cmd("T3AFG", self.ch)))
+
+
+def parse_bswv(text):
+    """「C1:BSWV WVTP,SINE,FRQ,1000HZ,…,AMP,0.12V,…」→ {"FRQ": Hz, "AMP": Vpp}"""
+    out = {}
+    for k in ("FRQ", "AMP"):
+        m = re.search(rf"\b{k},\s*([-+0-9.eE]+)", str(text or ""))
+        if m:
+            try:
+                out[k] = float(m.group(1))
+            except ValueError:
+                pass
+    return out
+
+
+class SimT3AFG(T3AFG):
+    """示範模式：輸出 ON → 模擬示波器（lecroy.SimBus.noise）在 VIN 疊這個頻率／振幅（× 注入增益 1）"""
+    sim = True
+
+    def __init__(self, addr="", log=print, bus=None, ch=1, load="INF"):
+        super().__init__(addr or "USB0::0xF4EC::0x1101::SIMT3AFG::0::INSTR", log, ch, load)
+        self.bus = bus
+        self.on, self.bswv, self.clock, self.events = False, {}, {}, []
+
+    def open(self):
+        self.idn = "Teledyne LeCroy,T3AFG120,SIM00000,1.00"
+        self.inst = True
+        self.output(False)
+        return self.idn
+
+    def close(self):
+        self.inst = None
+
+    def w(self, cmd):
+        c = str(cmd).strip().upper()
+        m = re.match(r"SYST:(DATE|TIME)\s+(\d+)$", c)          # 對時（u2core.timesync Siglent：SYST:DATE yyyymmdd／TIME hhmmss）
+        if m:
+            self.clock[m.group(1)] = m.group(2)
+            return
+        m = re.match(r"C\d:BSWV\s+(.*)", c)
+        if m:
+            self.bswv = parse_bswv(m.group(1))
+        m = re.match(r"C\d:OUTP\s+(ON|OFF)$", c)
+        if m:
+            self.on = m.group(1) == "ON"
+            self.events.append((time.monotonic(), self.on))        # 測試用：輸出 ON／OFF 的時間（對測試板繼電器的間隔）
+            if self.bus is not None:
+                f, a = self.bswv.get("FRQ"), self.bswv.get("AMP")
+                self.bus.noise = (f, a) if self.on and f and a else None
+
+    def q(self, cmd):
+        c = str(cmd).strip().upper()
+        if c == "*IDN?":
+            return self.idn
+        if c.endswith(":BSWV?"):
+            b = self.bswv
+            return f"C{self.ch}:BSWV WVTP,SINE,FRQ,{b.get('FRQ', 1000):g}HZ,AMP,{b.get('AMP', 0.1):g}V,OFST,0V"
+        if c.endswith(":OUTP?"):
+            return f"C{self.ch}:OUTP {'ON' if self.on else 'OFF'},LOAD,HZ,PLRT,NOR"
+        m = re.match(r"SYST:(DATE|TIME)\?$", c)
+        if m:
+            return self.clock.get(m.group(1), "")
+        return ""
+
+
+# ------------------------------------------------------------------ 頻譜圖（本機 FFT；報告每個 case 一張／段）
+SPEC_COLORS = {"VIN": "#cf222e", "VBUS": "#bc4c00", "BUSPG": "#8250df", "CORE": "#1a7f37", "DDRVPP": "#0969da",
+               "GPIO": "#9a6700", "DDRIO": "#1f6feb", "PHYIO": "#0550ae", "NFIO": "#6639ba", "NFCORE": "#116329",
+               "RSTn": "#57606a"}
+
+
+def _decim(f, a, n=4000):
+    """頻譜點太多 → 等比例分段取最大值（峰不會漏），畫圖用"""
+    if len(f) <= n:
+        return f, a
+    edges = np.unique(np.geomspace(max(f[0], 1.0), f[-1], n + 1))
+    ix = np.searchsorted(f, edges)
+    xs, ys = [], []
+    for i0, i1 in zip(ix[:-1], ix[1:]):
+        if i1 > i0:
+            k = i0 + int(np.argmax(a[i0:i1]))
+            xs.append(f[k])
+            ys.append(a[k])
+    return np.asarray(xs), np.asarray(ys)
+
+
+def spectrum_png(path, sigs, f_inj, title="", ffts=None):
+    """各路本機 FFT 疊一張（log-log；注入頻率畫直線、每路標注入頻率處 mVpk）→ path；失敗 → None"""
+    try:
+        import matplotlib
+        matplotlib.use("Agg")
+        from matplotlib.figure import Figure
+        from .mplfont import setup as _mf
+        _mf()
+    except Exception:  # noqa: BLE001
+        return None
+    try:
+        fig = Figure(figsize=(12, 5.2), dpi=100)
+        ax = fig.add_subplot(111)
+        got = {f.get("src"): f for f in ffts or []}
+        for s in FFT_SIGS:
+            w = (sigs or {}).get(s)
+            if w is None:
+                continue
+            sp = spectrum(w[0], w[1])
+            if sp is None:
+                continue
+            f, a = _trim(sp)
+            f, a = _decim(f, a)
+            if not len(f):
+                continue
+            amp = ((got.get(s) or {}).get("pc") or {}).get("amp_at_inj")
+            lab = s + (f"  {amp * 1e3:.3g} mVpk" if amp is not None and f_inj else "")
+            ax.loglog(f, np.maximum(a * 1e3, 1e-4), lw=0.9 if s != "VIN" else 1.4, color=SPEC_COLORS.get(s), label=lab)
+        if f_inj:
+            ax.axvline(float(f_inj), color="#cf222e", ls="--", lw=1.0)
+        ax.set_xlabel("頻率 (Hz)")
+        ax.set_ylabel("振幅 (mVpk，本機 Hann 窗 FFT)")
+        ax.grid(True, which="both", alpha=0.25)
+        ax.legend(fontsize=8, ncol=2, loc="upper right")
+        ax.set_title(title, fontsize=10)
+        fig.tight_layout()
+        fig.savefig(path)
+        return path
+    except Exception:  # noqa: BLE001
+        return None
+
+
+# ------------------------------------------------------------------ 擷取流程（capture.Capture 呼叫；cap = Capture 物件）
+def sim_bus(cap):
+    """示範模式的 SimBus（實機 → None）"""
+    for ln in (cap.links or {}).values():
+        dev = getattr(ln, "dev", None)
+        if getattr(dev, "sim", False) and getattr(dev, "bus", None) is not None:
+            return dev.bus
+    return None
+
+
+def _x(cap):
+    return ((cap.cfg.get("arb") or {}).get("chans") or [{}])[0]
+
+
+def run_begin(cap):
+    """第一個 case 前：兩台時基 2 ms/div（記原值，結束還原）、T3AFG 輸出關、N6705 VIN DC ON（DUT 有電；M.2 不支援熱插拔
+    → 主機要在 DUT 有電時開機，開始前認碟的關卡會處理）；記下要用 T3AFG 的頻點"""
+    from . import n6705 as N
+    x = _x(cap)
+    p, ch = x.get("p") or {}, int(x.get("ch") or 1)
+    vin = vin_of(p)
+    st = {"p": p, "ch": ch, "vin": vin, "tb": {}, "base": None, "skip": tuple(), "lim": atten_limit(p),
+          "freqs": [f for _n, f, _l in cases(p) if f], "dwell": dwell_s(p), "wl": wl_on(p), "fg_on": False, "n6705_sin": False,
+          "brd": board_ch(p), "brd_gap": board_gap(p), "brd_on": None}
+    cap._n7 = st
+    sel = [int(i) for i in ((cap.cfg.get("arb") or {}).get("cases") or [])]
+    cs = tid_cases(p)
+    use = [cs[i] for i in sel if 0 <= i < len(cs)] or cs
+    srcs = {c["src"] for c in use} - {None}
+    cap.log(f"〰 Test ID 7 Noise on VIN：{len(use)} 個頻點（{'、'.join(c['freq_label'] for c in use[:8])}"
+            f"{'…' if len(use) > 8 else ''}）；{freq_line(p)}；每頻點停留 {st['dwell']:g} s；"
+            f"{'每個頻點 Idle 後再跑 Workload（fio ' + WL_NAME + '）' if st['wl'] else '只量 Idle（不跑 Workload）'}；"
+            + (f"FFT 相對 VIN 衰減下限 {st['lim']:g} dB" if st['lim'] else "FFT 只記錄不判定"))
+    fg = getattr(cap, "fg", None)
+    if "fgen" in srcs:
+        if fg is None or not fg.wait_up(15.0, cap.stop_evt):
+            raise RuntimeError("Test ID 7：這些頻點要用訊號產生器 T3AFG 注入，但 T3AFG 沒有連線（① 儀器連線 → T3AFG）")
+    if fg is not None and fg.up:
+        try:
+            fg.call(lambda d: d.output(False))
+            cap.log("T3AFG 輸出確認 OFF（開始前）")
+        except Exception as e:  # noqa: BLE001
+            cap.log(f"⚠ T3AFG 關輸出失敗：{e}")
+    if st["brd"] is not None:
+        if getattr(cap, "board_fn", None) is None:
+            raise RuntimeError(f"Test ID 7：Ripple 測試板 relay 設 CH{st['brd']}，但沒有 USB 繼電器可用（④ 測試主機／繼電器沒連；"
+                               "不控制請把「Ripple 測試板 relay CH」填 0）")
+        cap.log(f"Ripple 測試板 relay CH{st['brd']}（COM–NO，吸合 = ON）：T3AFG 注入的頻點測試板先開、{st['brd_gap']:g} s 後 "
+                f"T3AFG 輸出 ON；關的時候 T3AFG 先關、{st['brd_gap']:g} s 後測試板關；N6705 注入、Initial 測試板不開")
+        if cap.stop_evt.wait(st["brd_gap"]):              # 剛關 T3AFG → 隔一段再關測試板（同關的順序）
+            pass
+        _board(cap, st, False, why="開始前確認 OFF")
+    else:
+        cap.log("Ripple 測試板 relay：0（不控制）")
+    for ln in (cap.links["master"], cap.links["slave"]):
+        try:
+            st["tb"][ln.model] = (ln.q("TIME_DIV?"), ln.q("TRIG_DELAY?"))
+            ln.w(f"TIME_DIV {TDIV_S:g}")
+        except Exception as e:  # noqa: BLE001
+            cap.log(f"⚠ {ln.model} 時基設定失敗：{e}")
+    cap.log(f"兩台示波器時基 {TDIV_S * 1e3:g} ms/div（同 All in Test Test ID 7；畫面 {TDIV_S * 10 * 1e3:g} ms；"
+            "要看到 20 MHz 取樣率要 ≥ 40 MS/s）")
+    _run_info_fix(cap)
+    if cap.psu is not None and cap.psu.up:
+        v = cap.psu.call(lambda d: N.set_dc(d, ch, vin, output=True))
+        cap._arb_end[ch] = vin
+        cap.log(f"N6705 CH{ch} VIN {vin:g} V DC 輸出 ON" + (f"（讀回 {v:.3f} V）" if v is not None else "")
+                + "：Test ID 7 整輪 DUT 一直有電、測試主機開著")
+    nv = getattr(cap, "_nv", None)
+    if nv is not None and (getattr(nv, "n", None) or {}).get("remove_first"):
+        nv.n["remove_first"] = False                  # 噪訊中認碟：fio 可能在跑、DUT 一直有電 → 不先把碟從 PCIe 樹移除
+        cap.log("Test ID 7：噪訊中主機開著認碟不勾「rescan 前先移除」（Workload 在跑，只 rescan＋讀 link）")
+    bus = sim_bus(cap)
+    if bus is not None:
+        bus.steady = {"vin": vin, "noise": None}
+
+
+def _run_info_fix(cap):
+    """run_info.json（報告「ARB 與擷取設定」）：Test ID 7 不等觸發、時基固定 → 照實寫"""
+    import json
+    import os
+    try:
+        p = os.path.join(cap.run_dir, "run_info.json")
+        with open(p, encoding="utf-8") as f:
+            ri = json.load(f)
+        ri["trig"] = "不等觸發：每個頻點注入中兩台 arm → 主強制擷取（FRTR，AUX OUT 帶輔一起）"
+        ri["timebase"] = f"{TDIV_S * 1e3:g} ms/div（兩台；Test ID 7 固定，跑完還原）"
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(ri, f, ensure_ascii=False, indent=1)
+    except Exception:  # noqa: BLE001
+        pass
+
+
+def run_end(cap):
+    """結束（含停止／錯誤）：T3AFG 輸出 OFF、N6705 停正弦回 VIN DC、時基還原、示範 SimBus 回一般模式"""
+    from .capture import _num
+    st = getattr(cap, "_n7", None) or {}
+    _inject_off(cap, st, why="結束")
+    if st.get("brd") is not None and st.get("brd_on") is not False:   # 狀態不確定（開始前關失敗等）→ 結束再關一次
+        _board(cap, st, False, why="結束確認 OFF")
+    for ln in (cap.links["master"], cap.links["slave"]):
+        tb = (st.get("tb") or {}).get(ln.model)
+        if not tb:
+            continue
+        try:
+            td, dl = _num(tb[0]), _num(tb[1])
+            if td:
+                ln.w(f"TIME_DIV {td:g}")
+            if dl is not None:
+                ln.w(f"TRIG_DELAY {dl:g}")
+        except Exception:  # noqa: BLE001
+            pass
+    bus = sim_bus(cap)
+    if bus is not None:
+        bus.steady, bus.noise = None, None
+
+
+def _board(cap, st, on, why=""):
+    """Ripple 測試板繼電器 ON／OFF（GUI 給的 cap.board_fn：同一時間只跑一個繼電器動作、讀回確認）→ 成功?"""
+    fn = getattr(cap, "board_fn", None)
+    if st.get("brd") is None or fn is None:
+        return False
+    try:
+        msg = fn(bool(on), cap.log)
+    except Exception as e:  # noqa: BLE001
+        if on:
+            raise RuntimeError(f"Ripple 測試板 relay CH{st['brd']} 開不了（{why}）：{e}") from e
+        cap.log(f"⚠ Ripple 測試板 relay CH{st['brd']} 關不了（{why}）：{e} — 請手動關測試板")
+        return False
+    st["brd_on"] = bool(on)
+    cap.log(f"Ripple 測試板 relay CH{st['brd']} {'ON' if on else 'OFF'}（{why}）" + (f"：{msg}" if msg else ""))
+    return True
+
+
+def _inject_off(cap, st, why="", res=None):
+    from . import n6705 as N
+    fg = getattr(cap, "fg", None)
+    t_fg_off = None
+    if st.get("fg_on") and fg is not None:
+        try:
+            fg.call(lambda d: d.output(False))
+            st["fg_on"] = False
+            t_fg_off = time.monotonic()
+        except Exception as e:  # noqa: BLE001
+            cap.log(f"⚠ T3AFG 關輸出失敗（{why}）：{e} — 請手動關 T3AFG 輸出")
+    if st.get("brd_on"):                                   # 12-16：T3AFG 先關 → 間隔 → 測試板關（停止中也照等，不搶快）
+        if t_fg_off is not None:
+            time.sleep(max(0.0, st.get("brd_gap", BRD_GAP_DEF) - (time.monotonic() - t_fg_off)))
+        if _board(cap, st, False, why=why) and res is not None and t_fg_off is not None:
+            res.setdefault("board", {})["off_gap_s"] = round(time.monotonic() - t_fg_off, 3)
+    if st.get("n6705_sin") and cap.psu is not None:
+        ch, vin = st.get("ch", 1), st.get("vin", 3.3)
+        try:
+            cap.psu.call(lambda d: d.w(f"ABOR:TRAN (@{ch})"))
+            cap.psu.call(lambda d: N.set_dc(d, ch, vin, output=True))
+            st["n6705_sin"] = False
+        except Exception as e:  # noqa: BLE001
+            cap.log(f"⚠ N6705 停正弦失敗（{why}）：{e}")
+    bus = sim_bus(cap)
+    if bus is not None and bus.steady is not None:
+        bus.steady["noise"] = None
+
+
+def _inject_on(cap, st, case, res):
+    """→ True 已注入；False（Initial／不支援 → res["skip"] 寫原因）"""
+    from . import n6705 as N
+    f, src, vpp = case["freq_hz"], case["src"], case["vpp_v"]
+    if f is None:
+        return False
+    if src is None:
+        res["na"] = f"{case['freq_label']} 超出 {_SV().ID7_FG_MAX_HZ / 1e6:g} MHz → 不注入（N/A）"
+        return False
+    p = st["p"]
+    if src == "fgen":
+        try:
+            out = fg_out_vpp(p, vpp)
+        except ValueError as e:                      # 注入增益太小 → 要的輸出超過 T3AFG 安全上限：這個頻點不注入
+            res["na"] = f"{e} → 不注入（N/A）"
+            return False
+        cap.fg.call(lambda d: d.program(f, out))
+        if st.get("brd") is not None:                      # 12-16：測試板先開 → 間隔 0.5 s → T3AFG 輸出 ON
+            _board(cap, st, True, why=f"{case['freq_label']} 注入前")
+            t_b = time.monotonic()
+            if cap.stop_evt.wait(st["brd_gap"]):
+                from .capture import Stopped
+                raise Stopped()
+        cap.fg.call(lambda d: d.output(True))
+        st["fg_on"] = True
+        if st.get("brd") is not None:
+            res["board"] = {"ch": st["brd"], "gap_s": st["brd_gap"], "on_gap_s": round(time.monotonic() - t_b, 3)}
+        cap.log(f"T3AFG 正弦 {case['freq_label']}（{f:g} Hz）{out * 1e3:g} mVpp 輸出 ON（VIN 目標 {vpp * 1e3:g} mVpp ÷ 增益 {gain(p):g}）")
+        return True
+    cfg = arb_cfg(st["ch"], p, f, "n6705", vpp)
+    cap.psu.call(lambda d: N.download(d, cfg, "Test ID 7 noise", log=cap.log))
+    bad = ""
+    for node, want in (("FREQ", float(f)), ("AMPL", float(vpp) / 2.0)):
+        try:
+            got = float(str(cap.psu.q(f"ARB:VOLT:SIN:{node}? (@{st['ch']})")).strip().split(",")[0])
+        except Exception:  # noqa: BLE001
+            continue
+        if want and abs(got - want) > 0.01 * abs(want):
+            bad = f"讀回 {node} {got:g}（設定 {want:g}）＝ 超出模組能力被限制"
+    if bad:
+        cap.psu.call(lambda d: d.w(f"ABOR:TRAN (@{st['ch']})"))
+        cap.psu.call(lambda d: N.set_dc(d, st["ch"], st["vin"], output=True))
+        res["na"] = f"N6705 不支援 {case['freq_label']} 正弦：{bad} → 不注入（N/A）"
+        return False
+    cap.psu.call(lambda d: N.start(d, [st["ch"]]))
+    st["n6705_sin"] = True
+    bus = sim_bus(cap)
+    if bus is not None and bus.steady is not None:
+        bus.steady["noise"] = (f, vpp)
+    cap.log(f"N6705 CH{st['ch']} ARB 正弦 {case['freq_label']} {vpp * 1e3:g} mVpp（偏移 VIN {st['vin']:g} V）啟動")
+    return True
+
+
+def _shot(cap, seq, phase, folder, wpre, prog, main=False):
+    """兩台 arm → 主強制擷取（AUX OUT 帶輔）→ 讀各通道 → 實圖存檔 → (waves, files, pngs, stack, t_trig, s_ok)"""
+    import datetime as _dt
+    import os
+    from . import composite as CPS
+    from .capture import SLAVE_WAIT_S, Stopped, TriggerTimeout, arm_single, pretrig_s, wait_idle, wait_trig
+    c = cap.cfg
+    ms, ss = cap.links["master"], cap.links["slave"]
+    prog("arming", msg=f"{phase}：兩台 arm → 強制擷取")
+    arm_single(ss, cap.stop_evt)
+    arm_single(ms, cap.stop_evt)
+    settle = max(pretrig_s(ms), pretrig_s(ss))
+    if cap.stop_evt.wait(settle + max(0.2, 0.05 * settle)):
+        raise Stopped()
+    if not cap._force(ms):
+        raise TriggerTimeout(f"Test ID 7 {phase}：主強制擷取（FRTR）沒完成")
+    s_line = wait_trig(ss, SLAVE_WAIT_S, cap.stop_evt)   # 主 FRTR → AUX OUT ──BNC── 輔 EXT：同一瞬間
+    s_ok = s_line or cap._force(ss, SLAVE_WAIT_S)       # 輔沒收到 → 輔自己強制擷取（時間不對齊，FFT 照算）
+    cap._unsync = bool(s_ok and not s_line)             # 上下實圖標題照實寫（capture._stack_title）
+    st_ = getattr(cap, "_n7", None) or {}
+    if st_.get("sync_logged") is not s_line:
+        st_["sync_logged"] = s_line
+        cap.log(f"Test ID 7 {phase}：" + ("主強制擷取 → AUX OUT → 輔 EXT 一起觸發（兩台同一瞬間）" if s_line else
+                                          f"輔 {SLAVE_WAIT_S:g} s 內沒收到主的 AUX OUT → 輔自己強制擷取（兩台時間不對齊；FFT 照算）"))
+    cap._n7_sync = "AUX OUT → 輔 EXT（同一瞬間）" if s_line else ("輔各自強制擷取（時間不對齊）" if s_ok else "輔沒擷取")
+    t_trig = _dt.datetime.now()
+    prog("reading", last=t_trig.strftime("%H:%M:%S"), msg=f"{phase}：讀波形")
+    wait_idle(ms)
+    if s_ok:
+        wait_idle(ss)
+    waves, raws, files, pngs = {}, {}, [], {}
+    for ln in (ss, ms):
+        if ln is ss and not s_ok:
+            continue
+        for ch, nm in c["chans"][ln.model]:
+            t, y, meta, raw = cap._read_wave(ln, ch, nm, seq)
+            waves[(ln.model, ch)] = (t, y)
+            raws[(ln.model, ch)] = (raw, meta, nm)
+    tag = "" if main else f"{phase}_"
+    for role, ln in (("輔", ss), ("主", ms)):
+        pth = os.path.join(folder, f"{wpre}{tag}{role}_{ln.model}_實圖.png")
+        with open(pth, "wb") as fh:
+            fh.write(ln.call(lambda d: d.screen_png()))
+        pngs[ln.model] = pth
+        files.append(pth)
+    stack = os.path.join(folder, f"{wpre}{tag}畫面_上下.png")
+    _right, legend = cap._stack_texts(seq, ms, ss)
+    CPS.save(stack, "stack", pngs[ss.model], pngs[ms.model], right=f"Test ID 7 · {phase}（強制擷取）　#{seq}  {t_trig:%H:%M:%S}",
+             legend=legend, slave_model=ss.model, master_model=ms.model, title=cap._stack_title(ms, ss, s_ok))
+    files.insert(0, stack)
+    if (c.get("fmt") or {}).get("trc", True):
+        for (m, ch), (raw, _meta, nm) in raws.items():
+            role = "主" if m == ms.model else "輔"
+            pth = os.path.join(folder, f"{wpre}{tag}{role}_{m}_C{ch}_{nm}.trc")
+            with open(pth, "wb") as fh:
+                fh.write(raw)
+            files.append(pth)
+    return waves, files, pngs, stack, t_trig, s_ok
+
+
+def run_case(cap, seq, n_tot):
+    """一個頻點（= capture.once 的 Test ID 7 版本）→ captured 事件的 dict"""
+    import json
+    import os
+    from . import arbtpl as T
+    from .capture import Stopped
+    c = cap.cfg
+    st = cap._n7
+    x, p = _x(cap), st["p"]
+    ms, ss = cap.links["master"], cap.links["slave"]
+    cap._cur_case = cap._case_of(seq)
+    cap._case_seq = seq
+    cap._bad_w = set()
+    prog = lambda s_, **kw: cap.emit("progress", dict({"n": cap.done, "N": n_tot, "seq": seq, "state": s_},  # noqa: E731
+                                                      **dict(cap._cur_case, **kw)))
+    idx, _cfg = cap._arb_build(seq, x)
+    cs = tid_cases(p)
+    case = cs[(idx or 0) % len(cs)]
+    de = T.describe(T.NOISE, p, idx)
+    cap._arb_info = {"sweep_mode": "each", "channels": [dict(de, ch=st["ch"], label=x.get("label", ""),
+                                                             shape="SIN" if case["src"] == "n6705" else "DC",
+                                                             duration_s=st["dwell"], repeat=1, scpi=[])]}
+    cap._arb_txt = f"CH{st['ch']} {de['template_name']} [Case {de['case']} {de['case_label']}]"
+    cap._trig_how = "強制擷取（雜訊注入中）" if case["freq_hz"] else "強制擷取（不注入，基準）"
+    tgt = case["vpp_v"] * 1e3 if case["vpp_v"] else None
+    res = {"case": int(case["case"]), "freq_hz": case["freq_hz"], "freq_label": case["freq_label"], "point": case["point"],
+           "rec": NA, "notes": "", "phases": {}, "skip": list(st.get("skip") or ()), "inj_src": case["src"],
+           "inj_target_mv": tgt, "inj_text": "不注入（基準）" if case["freq_hz"] is None else src_text(case["src"], case["vpp_v"] or 0),
+           "wl_name": WL_NAME if st["wl"] else "Idle"}
+    folder = os.path.join(cap.run_dir, cap._seq_folder(seq))
+    os.makedirs(folder, exist_ok=True)
+    pre = f"{seq:04d}_"
+    wpre = pre + cap._file_tag(seq)
+    tag = f"Case {de['case']} {de['case_label']}"
+    files, out_main, waves_main, pngs_main, t0, s_ok0 = [], None, {}, {}, None, False
+    host, nvme_res = None, None
+    try:
+        injected = _inject_on(cap, st, case, res)
+        if res.get("na"):
+            cap.log(f"〰 第 {seq} 次 {tag}：{res['na']}")
+        prog("waiting", msg=f"{tag}：{'注入中，' if injected else ''}停留 {st['dwell']:g} s")
+        if cap.stop_evt.wait(st["dwell"]):
+            raise Stopped()
+        phases = [("Idle", True)] + ([("Workload", False)] if st["wl"] else [])
+        for ph, main in phases:
+            if ph == "Workload":
+                host, why = _host(cap)
+                if host is not None:
+                    devs = wl_devs(getattr(cap, "_n7_nv", None) or getattr(cap, "_pre_nvme", None))
+                    if not devs:                           # 還沒認過碟（開始前沒認碟）→ 直接列一次
+                        try:
+                            from . import nvmehost as NH
+                            devs = wl_devs({"drives": NH.list_drives(host)})
+                        except Exception as e:  # noqa: BLE001
+                            cap.log(f"⚠ Workload 找碟失敗：{e}")
+                    ok, why = wl_start(host, devs, log=cap.log)
+                else:
+                    ok = False
+                if not ok:
+                    res["wl_note"] = why
+                    res["phases"][ph] = {"note": why}
+                    cap.log(f"〰 第 {seq} 次 {tag} · Workload：{why} → Workload 段 N/A")
+                    continue
+                res["wl_started"] = True
+                if cap.stop_evt.wait(WARMUP_S):
+                    raise Stopped()
+            waves, fl, pngs, stack, t_trig, s_ok = _shot(cap, seq, ph, folder, wpre, prog, main=main)
+            files += fl
+            sigs = named(waves, c["chans"], ms.model, ss.model)
+            if case["freq_hz"] is None and ph == "Idle":
+                st["base"] = base_amps(sigs, st["freqs"])            # 原始 FFT：Case 00 Initial（沒注入、沒跑 Workload）
+            d = measure(sigs, case["freq_hz"] if injected else None, skip=st.get("skip"), limit_db=st.get("lim"),
+                        base=st.get("base") if injected else None)
+            spng = spectrum_png(os.path.join(folder, f"{wpre}FFT_{ph}.png"), sigs, case["freq_hz"] if injected else None,
+                                title=f"#{seq} Test ID 7 {tag} · {ph}（本機 FFT）", ffts=d["ffts"])
+            if spng:
+                files.append(spng)
+            d["sync"] = getattr(cap, "_n7_sync", "")
+            res["phases"][ph] = d
+            cap.log(f"〰 第 {seq} 次 {tag} · " + phase_text(ph, d))
+            if main:
+                out_main, waves_main, pngs_main, t0, s_ok0 = stack, waves, pngs, t_trig, s_ok
+                res["vin_vpp_mv"] = vin_vpp(sigs)
+                try:
+                    from . import figs as FG
+                    wp = os.path.join(folder, f"{wpre}波形.png")
+                    FG.wave_png(waves, c["chans"], c.get("units") or {}, ss.model, ms.model, wp,
+                                title=f"#{seq}　Test ID 7 {tag}　Idle　{t_trig:%H:%M:%S}")
+                    files.append(wp)
+                except Exception as e:  # noqa: BLE001
+                    cap.log(f"⚠ 第 {seq} 次波形圖失敗：{type(e).__name__}: {e}")
+        # 噪訊中（關注入前）主機開著 rescan 認碟：PCIe link、SMART
+        cap._env_snap(seq)
+        if cap._nv is not None and cap._nv.enabled:
+            cap._nvme_kick(seq, "雜訊注入中（主機開著）" if injected else "不注入（基準）", 0.0)
+        nvme_res = cap._nvme_collect(seq, prog)
+        if nvme_res is not None:
+            cap._n7_nv = nvme_res
+    finally:
+        if res.get("wl_started"):
+            h_ = host or _host(cap)[0]
+            perf, note = wl_stop(h_) if h_ is not None else (None, "測試主機斷線，讀不到 fio 結果")
+            res["wl_perf"], res["wl_note"] = perf, note
+            res.pop("wl_started", None)
+            cap.log(f"〰 第 {seq} 次 {tag} · Workload 結束 → {perf if perf else note}")
+        _inject_off(cap, st, why=f"第 {seq} 次", res=res)
+    # ---- 判定（同 All in Test：噪訊中 link 為主；注入不到位 = 環境問題 ERROR，不是 DUT FAIL；FFT 衰減不足 → FAIL）
+    link_rec, link_disp, link_note = link_verdict(nvme_res)
+    res.update(link=link_of(nvme_res), link_rec=link_rec, link_disp=link_disp, link_note=link_note,
+               cycle_rec=(NA if nvme_res is None else ("PASS" if nvme_res.get("result") == "OK" else
+                                                       NA if link_rec == NA else "FAIL")))
+    rec = _SV().id7_merge_verdict(link_rec, res["cycle_rec"])
+    notes, fails = [link_note], []
+    if res.get("na"):
+        rec = NA
+        notes.insert(0, res["na"])
+    elif rec == "FAIL":
+        fails.append(f"噪訊中 {link_disp.replace('FAIL — ', '')}")
+    vmv = res.get("vin_vpp_mv")
+    if tgt is not None and not res.get("na"):
+        if vmv is None:
+            res["inj_ok"] = "N/A（VIN 不在示波器通道）"
+        else:
+            ok_i, why = inject_check(vmv, tgt)
+            res["inj_ok"] = ("到位" if ok_i else "ERROR") + f"（{why}）"
+            if not ok_i:
+                notes.append(f"VIN 實測 {vmv:.1f} mVpp：{why}（測試環境，不是 DUT FAIL）")
+                res["env"] = f"VIN 實測 {vmv:.0f} mVpp，注入不到位（目標 {tgt:g} mVpp）"
+    elif case["freq_hz"] is None:
+        res["inj_ok"] = "基準（不注入）"
+    bad = [f"{ph}：" + "、".join(f"{f['src']} {f['atten_db']:.1f} dB" for f in d.get("ffts") or [] if f.get("verdict") == "FAIL")
+           for ph, d in res["phases"].items() if any(f.get("verdict") == "FAIL" for f in d.get("ffts") or [])]
+    if bad:
+        rec = "FAIL"
+        res["fft_fail"] = bad
+        notes.append(f"FFT 相對 VIN 衰減 < {st['lim']:g} dB：" + "；".join(bad))
+        fails.append(f"FFT 衰減 < {st['lim']:g} dB（" + "；".join(bad) + "）")
+    if res.get("wl_note") and not res.get("wl_perf"):
+        notes.append(f"Workload：{res['wl_note']}")
+    res["rec"], res["notes"] = rec, "；".join(n for n in notes if n)
+    # 本工具的 case 判定（TestID_結果.csv、case 表、HTML 一頁總結）：注入不到位又沒 FAIL → ERROR（測試環境，不計入 DUT；
+    # 同 All in Test 這一列標 ERROR）；All in Test 正式表照 rec（噪訊中 link）
+    res["verdict"] = "ERROR" if res.get("env") and rec == "PASS" else rec
+    res["why"] = "；".join(fails) if rec == "FAIL" else (res.get("env") or "")
+    # ---- 存檔（info.json noise7 = All in Test result 結構）、summary、TestID_結果.csv
+    info = {"seq": seq, "time": (t0 or __import__("datetime").datetime.now()).isoformat(timespec="milliseconds"),
+            "slave_triggered": s_ok0, "idn": {ln.model: getattr(ln.dev, "idn", "") if ln.dev is not None else "" for ln in (ms, ss)},
+            "trig": cap._trig_how, "gap_before": cap._gap_note,
+            "channels": {m: c["chans"][m] for m in c["chans"]}, "direction": "", "means": {}, "arb": cap._arb_info,
+            "noise7": _jsonable(res)}
+    if nvme_res is not None:
+        info["nvme"] = {k: v for k, v in nvme_res.items() if k != "drives"}
+        info["nvme"]["drives"] = nvme_res.get("drives", [])
+    env_i = cap._env_info(seq)
+    if env_i:
+        info["env"] = env_i
+    pth = os.path.join(folder, f"{pre}info.json")
+    with open(pth, "w", encoding="utf-8") as fh:
+        json.dump(info, fh, ensure_ascii=False, indent=1)
+    files.append(pth)
+    cap._summary(seq, t0 or __import__("datetime").datetime.now(), s_ok0, folder, "", len(files))
+    _tid_row(cap, seq, folder, res)
+    cap._gap_note = ""
+    cap.log(f"✓ 第 {seq}{'' if n_tot <= 0 else f'/{n_tot}'} 次 Test ID 7 {tag}：{res['verdict']}（{res['notes'][:160]}）→ {folder}")
+    return {"forced": True, "seq": seq, "N": n_tot, "time": (t0.strftime("%H:%M:%S") if t0 else ""), "folder": folder,
+            "files": files, "stack": out_main, "pngs": pngs_main or {}, "waves": waves_main, "slave_ok": s_ok0, "direction": "",
+            "rail_rows": None, "design_png": None, "pmeas": [], "nvme": getattr(cap, "_nvme_last", None), "verdict": res["verdict"]}
+
+
+def _tid_row(cap, seq, folder, res):
+    import os
+    x = cap._tid_info()
+    if x is None:
+        return
+    cap._tid_rows.append([seq, "Test ID 7", x.get("case", ""), x.get("case_label", ""), x.get("point", ""),
+                          cap._trig_how, res.get("verdict") or res.get("rec") or NA, res.get("notes") or "",
+                          os.path.basename(folder) if folder else ""])
+    cap._tid_write()
+
+
+def _host(cap):
+    """Workload 用的測試主機（共用 pclink 連線）→ (AgentNvme or None, 原因)"""
+    from . import nvmehost as NH
+    n = cap.cfg.get("nvme") or {}
+    if not n.get("on"):
+        return None, "沒勾 ④ 自動認碟（沒有測試主機）→ 不跑 Workload"
+    if n.get("sim", True):
+        return None, "示範模式（模擬測試主機）→ 不跑 Workload"
+    try:
+        return NH.agent_host(n.get("agent")), ""
+    except Exception as e:  # noqa: BLE001
+        return None, f"測試主機沒有連線：{e}"
+
+
+def _jsonable(o):
+    """info.json 用：numpy 數字換成一般數字"""
+    if isinstance(o, dict):
+        return {str(k): _jsonable(v) for k, v in o.items()}
+    if isinstance(o, (list, tuple)):
+        return [_jsonable(v) for v in o]
+    if isinstance(o, (np.floating,)):
+        return float(o)
+    if isinstance(o, (np.integer,)):
+        return int(o)
+    return o

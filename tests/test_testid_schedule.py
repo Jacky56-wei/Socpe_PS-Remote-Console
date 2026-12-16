@@ -55,8 +55,9 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(a._sched_parse("10×3, 3x3；TID11*2 → Test ID 12, 5×1次"),
                          [("SV10", 3), ("SV3", 3), ("SV11", 2), ("SV12", 1), ("SV5", 1)])
         self.assertEqual(a._sched_parse(""), [])
+        self.assertEqual(a._sched_parse("7×3"), [("SV7", 3)])     # 0.144 Test ID 7 Noise on VIN 可以排
         with self.assertRaises(ValueError):
-            a._sched_parse("7×3")
+            a._sched_parse("8×3")
         with self.assertRaises(ValueError):
             a._sched_parse("10×0")
 

@@ -86,6 +86,7 @@ class SimN6705(N6705):
         self.sent = []
         self.run = {}                     # 0.135：*TRG 後各 ARB 通道 {ch: (t0, t[], v[])}（MEAS 讀回跟著 ARB 走）
         self.rng = {}                     # 0.135：SENS:CURR:RANG（模擬照寫入值讀回）
+        self.sin = {}                     # 0.144 Test ID 7：ARB:VOLT:SIN:AMPL／FREQ／OFFS（照寫入值讀回）
 
     def _chk(self):
         if self.bus is not None and self.bus.is_down(self.model):
@@ -147,6 +148,13 @@ class SimN6705(N6705):
                     self.dc[ch] = float(c.split()[1].split(",")[0])
             except (IndexError, ValueError):
                 pass
+        elif c.startswith("ARB:VOLT:SIN:") and chans and " " in c:
+            try:
+                node = c.split()[0].split(":")[3][:4]
+                for ch in chans:
+                    self.sin[(ch, node)] = float(c.split()[1].split(",")[0])
+            except (IndexError, ValueError):
+                pass
         elif c.startswith("SENS:CURR:RANG") and chans:
             try:
                 for ch in chans:
@@ -164,8 +172,8 @@ class SimN6705(N6705):
                     except Exception:  # noqa: BLE001
                         pass
             ch = self._drive()
-            if ch is not None and self.bus is not None:
-                from . import arbtpl as T
+            if ch is not None and self.bus is not None and getattr(self.bus, "steady", None) is None:
+                from . import arbtpl as T                 # 0.144：Test ID 7 示範（steady）由 SimBus 自己疊正弦
                 tp, vp = T.profile(self.loaded[ch])
                 self.bus.arb_start(tp, vp)
             self.armed.clear()
@@ -195,6 +203,10 @@ class SimN6705(N6705):
             v = self._v_now(ch)
             i = v / SIM_PWRDIS_R if "PWRDIS" in str(self.labels.get(ch, "")).upper() else 0.0
             return f"{i:.6e}"
+        if c.startswith("ARB:VOLT:SIN:") and "?" in c:
+            ch = (_chans(c) or [1])[0]
+            node = c.split("?")[0].split(":")[3][:4]
+            return f"{self.sin.get((ch, node), 0.0):g}"
         if c.startswith("SENS:CURR:RANG?"):
             ch = (_chans(c) or [1])[0]
             return f"{self.rng.get(ch, SIM_RANGE_A):g}"

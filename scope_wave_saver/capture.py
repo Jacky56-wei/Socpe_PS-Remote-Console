@@ -441,6 +441,8 @@ class Capture:
         self._nv = None                        # nvmecheck.AutoRescan（上電後自動 rescan 認盤，選用）
         self._nvme_last = None
         self.env_fn = None                     # 0.143：GUI ⑤ 溫度環境 snapshot()（溫箱 PV／SV、GL840）；每個 case 讀一次
+        self.fg = None                         # 0.144 Test ID 7：T3AFG Link（GUI 設；Noise on VIN 注入）
+        self._pre_nvme = None                  # 0.144：開始前認碟結果（Test ID 7 Workload 找 DUT 裸碟）
         self._env_last = None
         self._nohot = None                                   # 12-07：M.2 不支援熱插拔 → 主機開著不 rescan、直接重開（None = 還沒判斷）
         self._nohot_seq = None
@@ -513,6 +515,9 @@ class Capture:
             self._drop_off_traces()
             self._pm_setup()
             self._vstate_init()
+            if self._noise7():                                   # 0.144 Test ID 7：時基 2 ms/div、T3AFG 關、N6705 VIN DC ON
+                from . import noise7 as NZ
+                NZ.run_begin(self)
             self._nvme_precheck(n_tot)
             while not self.stop_evt.is_set() and (n_tot <= 0 or seq <= n_tot):
                 self._wait_links(seq, n_tot)
@@ -554,6 +559,12 @@ class Capture:
             self.log(f"✗ 擷取停止（錯誤）：{type(e).__name__}: {e}")
             self.emit("error", {"msg": str(e)})
         finally:
+            if self._noise7():                                   # 0.144：T3AFG OFF、N6705 停正弦、時基還原（再照「結束後」處理 N6705）
+                try:
+                    from . import noise7 as NZ
+                    NZ.run_end(self)
+                except Exception as e:  # noqa: BLE001
+                    self.log(f"⚠ Test ID 7 結束處理失敗：{type(e).__name__}: {e} — 請確認 T3AFG 輸出已關")
             self._restore_timebase()
             try:
                 self._restore_slave_sync()
@@ -1625,7 +1636,15 @@ class Capture:
         「目的為 os 認到 disk 後，vin 不穩定再回復，驗證能否再認到 disk」）→ Test ID 11：主機一直開著（不走 M.2「主機關著上電」、
         case 間不重開），ARB（VIN → OFF t → 回到 VIN）後主機開著 rescan 認碟；認不到 = FAIL（不算「重開後認到」PASS）"""
         try:
-            return bool(self._arb_on()) and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") == "SV11"
+            # 0.144 Test ID 7（Noise on VIN）也是：DUT 一直有電、主機開著，噪訊中主機開著 rescan 認碟
+            return bool(self._arb_on()) and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") in ("SV11", "SV7")
+        except Exception:  # noqa: BLE001
+            return False
+
+    def _noise7(self):
+        """0.144 Test ID 7 · Noise on VIN（noise7.py：每個頻點注入、強制擷取、本機 FFT）"""
+        try:
+            return bool(self._arb_on()) and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") == "SV7"
         except Exception:  # noqa: BLE001
             return False
 
@@ -3360,6 +3379,7 @@ class Capture:
             if not self.stop_evt.is_set():
                 res = {"result": NV.ERR, "found": 0, "detail": "開始前認碟沒有結果"}
         res = self._nvme_gate(0, res, prog, pre=True)
+        self._pre_nvme = res
         if res is not None:
             res["pre"] = True
             try:
@@ -4048,6 +4068,9 @@ class Capture:
         return t, y, meta, cut
 
     def once(self, seq, n_tot=0):
+        if self._noise7():                                         # 0.144 Test ID 7：注入 → 強制擷取 → FFT → 噪訊中認碟
+            from . import noise7 as NZ
+            return NZ.run_case(self, seq, n_tot)
         c = self.cfg
         ms, ss = self.links["master"], self.links["slave"]
         # 12-04 使用者：「每個在跑 test case 沒有進度嗎?」→ 進度帶上這次是哪個 case（UI 標在 case 表、顯示已花時間）

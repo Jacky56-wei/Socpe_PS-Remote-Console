@@ -36,7 +36,8 @@ import re
 
 TEMPLATES = [("NONE", "不使用"), ("RAMP", "Ramp（上升 / 下降）"), ("BROWNOUT", "Brownout margin（掉電壓）"),
              ("ONOFFON", "Instant ON-OFF-ON"),
-             ("SV3", "Test ID 3 · Voltage ramp"), ("SV4", "Test ID 4 · Power sequence"), ("SV5", "Test ID 5 · Reset IC"), ("SV10", "Test ID 10 · Voltage margin"),
+             ("SV3", "Test ID 3 · Voltage ramp"), ("SV4", "Test ID 4 · Power sequence"), ("SV5", "Test ID 5 · Reset IC"),
+             ("SV7", "Test ID 7 · Noise on VIN"), ("SV10", "Test ID 10 · Voltage margin"),
              ("SV11", "Test ID 11 · Instant ON/OFF"), ("SV12", "Test ID 12 · Brownout"),
              ("SV13", "Test ID 13 · PWRDIS"),
              ("CUSTOM", "自訂 ARB（N6705 全形狀）")]
@@ -89,7 +90,23 @@ FIELDS = {
              ("item", "PWRDIS item", "1/2/3/4/5/6/7/8/9", "", True), ("end", "End 沒寫時間停留", "5s", "s", False),
              ("vih", "IO level VIH min（item 9）", "2.1", "V", False), ("vil", "IO level VIL max（item 9）", "0.3", "V", False)],
 }
-TESTIDS = ("SV3", "SV4", "SV5", "SV10", "SV11", "SV12", "SV13")
+# 0.144（12-16 使用者：「也把 noise on test id 加入」「功能加入 scope ps UI 內」）：Test ID 7 Noise on VIN（noise7.py；
+#   每個頻點一個 case，N6705 供 VIN DC、T3AFG／N6705 注入，同 All in Test Test ID 7）
+FIELDS["SV7"] = [("vin", "VIN 標稱", VIN_DEF, "V", False),
+                 ("freq", "注入頻率", "Initial/1K/1.5K/2.2K/3.3K/4.7K/6.8K/10K/15K/22K/33K/47K/68K/100K/150K/220K/330K/470K/680K/"
+                                    "1M/1.5M/2.2M/3.3M/4.7M/6.8M/10M/13M/15M/18M/20M", "", True),
+                 ("fg_mv", "T3AFG Vpp mV（空白＝預設）", "", "", False),
+                 ("n_mv", "N6705 Vpp mV（U.2 ≤150k）", "", "", False),
+                 ("gain", "注入增益", "1", "", False),
+                 ("dwell", "每頻點停留", "5s", "s", False),
+                 ("wl", "Workload（1 跑 fio／0 只 Idle）", "1", "", False),
+                 ("att", "FFT 衰減下限 dB（空白＝只記錄）", "", "", False),
+                 # 0.144（12-16 使用者：「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off」
+                 # 「test board 跟 T3AG 要有 0.5 時間差」）：USB 繼電器板另一路（4 路板 CH1 PS_ON#、CH4 PWR_SW → 預設 CH2）
+                 ("brd", "Ripple 測試板 relay CH（0＝不控制）", "2", "", False),
+                 ("brd_gap", "測試板 ↔ T3AFG 間隔", "0.5s", "s", False)]
+TESTIDS = ("SV3", "SV4", "SV5", "SV7", "SV10", "SV11", "SV12", "SV13")
+NOISE = "SV7"
 RAMP_TIDS = ("SV3", "SV4")     # 上／下電 case 標籤「t1 … ms Ramp up／down」，擷取／報告走 Ramp 那套
 PWRDIS = "SV13"
 UDEF_DWELL_MAX = 262.0     # N6705 User Defined 每點停留上限 262.144 s → 長的停留拆成幾點
@@ -218,7 +235,7 @@ def half_steps(vin, lo, step, dwell, hold):
     return out
 
 
-TID_SLOPE = {"SV3": "EITHER", "SV4": "EITHER", "SV5": "EITHER", "SV10": "POS", "SV11": "NEG", "SV12": "NEG", "SV13": "NEG"}   # 12-04：Test ID 10 改 Power On → RSTn ↑
+TID_SLOPE = {"SV3": "EITHER", "SV4": "EITHER", "SV5": "EITHER", "SV7": "EITHER", "SV10": "POS", "SV11": "NEG", "SV12": "NEG", "SV13": "NEG"}   # 12-04：Test ID 10 改 Power On → RSTn ↑
 ID11_NA_NOTE = "N/A：case 7–10（127 s 級）要從 DUT UART 下「CAP test」，本工具沒有 DUT UART → 請用 All in Test tool 跑"
 
 
@@ -276,6 +293,9 @@ def _keep_last(c):
 
 def tid_cases(tpl, p):
     """Test ID → [{"case", "label", "point", "make": fn(ch) → ArbConfig}]（每個 case 一次 ARB）"""
+    if tpl == NOISE:                                  # 0.144 Test ID 7：頻點、注入來源／振幅在 noise7（同 All in Test vinsv）
+        from . import noise7 as NZ
+        return NZ.tid_cases(p)
     SV = _SV()
     vin = num(p.get("vin", 12), "V") or 12.0
     out = []
@@ -532,7 +552,11 @@ def case_rows(tpl, p):
     if tpl in TESTIDS:
         for i, c in enumerate(tid_cases(tpl, p)):
             try:
-                d = float(AM.duration(build(tpl, p, ch=1, idx=i)) or 0.0)
+                if tpl == NOISE:                     # 0.144 Test ID 7：每頻點停留（正弦是連續輸出，ARB 長度沒意義）
+                    from . import noise7 as NZ
+                    d = NZ.dwell_s(p)
+                else:
+                    d = float(AM.duration(build(tpl, p, ch=1, idx=i)) or 0.0)
             except Exception:  # noqa: BLE001
                 d = None
             out.append((i, c["case"], c["label"], c.get("point", ""), d, bool(case_override(p, i))))
