@@ -96,6 +96,8 @@ FIELDS["SV7"] = [("vin", "VIN 標稱", VIN_DEF, "V", False),
                  # 0.146（12-16 使用者：「Test id 7 vin 一樣是 6705 ch1 給電，t3ag 透過 ac ripple board 接 vin」
                  # 「驗證 m2 時，還是 vin 要來自主機板」）→ 自動：M.2 主機板供電（N6705 不輸出）、U.2 N6705（② 輸出通道）
                  ("vsrc", "VIN 供電（自動：M.2 主機板／U.2 N6705）", "自動", "", False),
+                 # 0.147（12-16「Relay 3 控制 VIN 來源：dut(COM)，NC from 6705，NO from motherboard」）
+                 ("vrel", "VIN 來源 relay CH（0＝不控制）", "3", "", False),
                  ("freq", "注入頻率", "Initial/1K/1.5K/2.2K/3.3K/4.7K/6.8K/10K/15K/22K/33K/47K/68K/100K/150K/220K/330K/470K/680K/"
                                     "1M/1.5M/2.2M/3.3M/4.7M/6.8M/10M/13M/15M/18M/20M", "", True),
                  ("fg_mv", "T3AFG Vpp mV（空白＝預設）", "", "", False),

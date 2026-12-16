@@ -1587,16 +1587,21 @@ class WaveSaverUI(tk.Tk):
                 lb.pack_forget()
 
     def _n7_vin_txt(self, p):
-        """Test ID 7 VIN 誰供電（說明列用）"""
+        """Test ID 7 VIN 誰供電（說明列用）；0.147 VIN 來源 relay（COM DUT、NC N6705、NO 主機板）"""
         from . import noise7 as NZ
         try:
             sup, ch = NZ.vin_supply(p, self._arb_sel_ch())
         except ValueError as e:
             return f"✗ {e}"
+        vs = NZ.vsel_ch(p)
         if sup == "mb":
-            return (f"DUT VIN 由主機板供電（{'M.2 槽 3.3 V' if NZ.vin_of(p) < 6 else '主機板／背板'}；"
-                    f"N6705 CH{self._arb_sel_ch()} 開始時關掉、整輪不輸出）")
-        return f"N6705 CH{ch} → DUT VIN（DC {NZ.vin_of(p):g} V，整輪一直有電、測試主機開著）"
+            src = "M.2 槽 3.3 V" if NZ.vin_of(p) < 6 else "主機板／背板"
+            if vs is not None:
+                return (f"DUT VIN 由主機板供電（{src}）：開始時 N6705 CH{self._arb_sel_ch()} 關掉、等放電、relay CH{vs} 吸合"
+                        f"（COM → DUT VIN、NO ← 主機板），結束放開切回 N6705（NC）")
+            return f"DUT VIN 由主機板供電（{src}；轉接板自己切，N6705 CH{self._arb_sel_ch()} 開始時關掉、整輪不輸出）"
+        return (f"N6705 CH{ch} → " + (f"relay CH{vs} NC → " if vs is not None else "")
+                + f"DUT VIN（DC {NZ.vin_of(p):g} V，整輪一直有電、測試主機開著）")
 
     def _n7_text(self):
         """Test ID 7 參數下面的說明（VIN 改了跟著換：M.2 全頻 T3AFG；U.2 ≤ 150 kHz N6705 正弦、以上 T3AFG）"""
@@ -2618,9 +2623,11 @@ class WaveSaverUI(tk.Tk):
                       "（主機開著 → 5 秒多後關機；關著 → 開機）。擷取中不能點（主機沒連回時會叫出「測試主機沒連回」視窗）")
         csw = ttk.Checkbutton(rw, text="卡住 → 自動救", variable=self._bv("rl_sw_auto", True))
         csw.pack(side="left", padx=(10, 0))
-        lps = ttk.Label(rw, text=f"（CH{pson} = PS_ON# COM–NC，All in Test 用）", style="U.Muted.TLabel")
+        lps = ttk.Label(rw, text=self._relay_note(pson), style="U.Muted.TLabel")
         lps.pack(side="left", padx=(10, 0))
         self.lb_pson_ch = lps
+        if "arb_SV7_vrel" in self.v:                      # 0.147：Test ID 7「VIN 來源 relay CH」改了跟著換
+            self.v["arb_SV7_vrel"].trace_add("write", lambda *_: self._relay_note_upd())
         self.Tip(csw, f"開主機沒連回（主機卡在 BIOS）→ DUT 先斷電、PWR_SW 長按 {HP_LONG_S():g} s 強制關機、"
                       f"等 5 s、短按開機、等連回（最多 {HP_BOOT_S():g} s：強制關機後 BIOS 會重做記憶體 training），最多 2 次；"
                       "救回自動繼續，救不回才跳提示等人。PWR_SW CH = 無 → 不自動救")
@@ -4163,6 +4170,8 @@ class WaveSaverUI(tk.Tk):
         if ch is not None and ch == self._pson_ch():     # 0.142：PWR_SW 跟 PS_ON# 同一路 → 按電源鍵會讓主機整台斷電
             self.log(f"⚠ ④ PWR_SW 選 CH{ch}，這一路是 All in Test 的 PS_ON#（4 路板：CH{self._pson_ch()} PS_ON#、"
                      f"CH{PWRSW_CH_DEF} PWR_SW）→ 請改回 CH{PWRSW_CH_DEF}")
+        if ch is not None and ch == self._vsel_ch():      # 0.147：PWR_SW 跟 VIN 來源同一路 → 按電源鍵會把 DUT VIN 切到主機板
+            self.log(f"⚠ ④ PWR_SW 選 CH{ch}，這一路是 VIN 來源 relay（NC N6705、NO 主機板）→ 請改回 CH{PWRSW_CH_DEF}")
         if self.demo or self.pclink is None or ch is None:
             return None
         try:
@@ -4805,6 +4814,14 @@ class WaveSaverUI(tk.Tk):
         except ValueError as e:
             return str(e)
         bch = NZ.board_ch(x.get("p") or {})
+        vch = NZ.vsel_ch(x.get("p") or {})
+        if vch is not None:                               # 0.147：VIN 來源繼電器（4 路板：CH1 PS_ON#、CH2 ripple board、CH3 VIN 來源、CH4 PWR_SW）
+            for other, name in ((HP.ch_override(self.v["rl_sw_ch"].get()), "④ PWR_SW"), (self._pson_ch(), "All in Test 的 PS_ON#"),
+                                (bch, "AC ripple board relay")):
+                if vch == other:
+                    return f"Test ID 7 的 VIN 來源 relay 選 CH{vch}，跟 {name} 同一路 → 請改別路（4 路板預設 CH3）"
+            if NZ.mb_vin(x.get("p") or {}) and not self.demo and self.pclink is None:
+                return "Test ID 7 VIN 由主機板供電要用 USB 繼電器切 VIN，但共用設定還沒載入（④ 測試主機連線）；轉接板自己切請填 0"
         if bch is not None:                               # 12-16：AC ripple board 繼電器（4 路板：CH1 PS_ON#、CH4 PWR_SW）
             if bch == HP.ch_override(self.v["rl_sw_ch"].get()):
                 return f"Test ID 7 的 AC ripple board relay 選 CH{bch}，跟 ④ PWR_SW 同一路 → 請改別路（例 CH2／CH3）"
@@ -4822,6 +4839,83 @@ class WaveSaverUI(tk.Tk):
             return ""                                     # 連線中 → 開始後最多等 15 s
         return (f"Test ID 7 的 {need[0]}{'…' if len(need) > 1 else ''} 等 {len(need)} 個頻點要用 T3AFG 注入，T3AFG 還沒連線"
                 f"（{(ln.detail or '連線中')[:80]}）— 確認 T3AFG 開機、USB 接好（⚙ 位址可改 VISA）")
+
+    def _relay_note(self, pson=None):
+        """④ PWR_SW 旁邊：同一塊繼電器板其他路（PS_ON#；0.147 VIN 來源）"""
+        pson = self._pson_ch() if pson is None else pson
+        vs = self._vsel_ch()
+        return (f"（CH{pson} = PS_ON# COM–NC，All in Test 用"
+                + (f"；CH{vs} = DUT VIN 來源：NC N6705／NO 主機板" if vs is not None else "") + "）")
+
+    def _relay_note_upd(self):
+        lb = getattr(self, "lb_pson_ch", None)
+        if lb is not None:
+            try:
+                lb.configure(text=self._relay_note())
+            except tk.TclError:
+                pass
+
+    def _vsel_ch(self):
+        """0.147 VIN 來源繼電器通道（Test ID 7 參數「VIN 來源 relay CH」，預設 CH3；0 = 不控制）→ int／None"""
+        from . import noise7 as NZ
+        var = self.v.get("arb_SV7_vrel")
+        return NZ.vsel_ch({"vrel": var.get() if var is not None else NZ.VSEL_CH_DEF})
+
+    def _vsel_fn(self, arb):
+        """0.147（12-16「Relay 3 控制 VIN 來源：dut(COM)，NC from 6705，NO from motherboard」）→ fn(on, log) → (說明, 切之前讀回)；
+        on = None → 只讀回（不動、不算一次繼電器動作）。有跑 ARB（N6705 供電）就有：Test ID 7 主機板供電 → 吸合，
+        其他每個 Test ID → 確認放開（上次沒切回 → 切回 N6705）。通道跟 PWR_SW／PS_ON# 同一路 → 不碰（寫 log）。
+        實機：同一時間只跑一個繼電器動作、跟別路至少隔 hostpower.RELAY_GAP_S，切完讀回整塊板（同 AC ripple board）"""
+        if not arb:
+            return None
+        from . import hostpower as HP
+        ch = self._vsel_ch()
+        if ch is None:
+            return None
+        if ch in (HP.ch_override(self.v["rl_sw_ch"].get()), self._pson_ch()):
+            self.log(f"⚠ VIN 來源 relay CH{ch} 跟 PWR_SW／PS_ON# 同一路 → 這一輪不切 VIN 來源（Test ID 7 參數改 CH3）")
+            return None
+        if self.demo:
+            self._sim_vsel = getattr(self, "_sim_vsel", None) or []
+            self._sim_vsel_on = bool(getattr(self, "_sim_vsel_on", False))
+
+            def sim(on, log):
+                prev = self._sim_vsel_on
+                if on is None:
+                    return "", prev
+                self._sim_vsel_on = bool(on)
+                self._sim_vsel.append((time.monotonic(), bool(on)))
+                return f"（示範）CH{ch} {'吸合' if on else '釋放'}", prev
+            sim.ch = ch
+            return sim
+        S = getattr(self.pclink, "S", None) or self._chamS()
+
+        def real(on, log):
+            what = "VIN 來源讀回" if on is None else f"VIN 來源 → {'主機板' if on else 'N6705'}"
+            with HP.acting(what, wait=True, ch=(ch if on is not None else None), log=log):
+                try:
+                    r = HP.open_relay(S, ch, "NO")
+                except HP.RelayChannelError as e:
+                    raise RuntimeError(f"繼電器板只有 {e.nch} 路，VIN 來源 relay 選 CH{ch} → Test ID 7 參數改 CH1–{e.nch}") from e
+                try:
+                    try:
+                        prev = r.b.get(r.channel) if getattr(r, "b", None) is not None else None
+                    except Exception:  # noqa: BLE001
+                        prev = None
+                    prev = None if prev is None else bool(prev)
+                    if on is None:
+                        return "", prev
+                    r.on_note = log
+                    r.set_relay(bool(on))                 # 吸合 = NO = 主機板；放開 = NC = N6705
+                    g = HP._guard_notes(r)
+                    return (f"{HP.relay_name(r)} CH{ch} {'吸合' if on else '釋放'}" + (f"；{g}" if g else "")), prev
+                finally:
+                    try:
+                        r.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        real.ch = ch
+        return real
 
     def _board_fn(self, arb):
         """0.144 Test ID 7（12-16「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off」）：
@@ -4897,6 +4991,7 @@ class WaveSaverUI(tk.Tk):
             self.cap.env_fn = env.snapshot                # 每個 case 讀溫箱 PV／SV、GL840（擷取執行緒）
         self.cap.fg = getattr(self, "fg_link", None)      # 0.144 Test ID 7：T3AFG 注入
         self.cap.board_fn = self._board_fn(arb)           # 0.144 Test ID 7：AC ripple board 繼電器（比 T3AFG 早開、晚關）
+        self.cap.vsel_fn = self._vsel_fn(arb)             # 0.147：VIN 來源繼電器（Test ID 7 主機板供電 → 主機板，其他 → 確認在 N6705）
         n = cfg["count"]
         self.pb.configure(mode="determinate" if n > 0 else "indeterminate", maximum=max(n, 1), value=0)
         if n <= 0:
@@ -4927,7 +5022,7 @@ class WaveSaverUI(tk.Tk):
         addr["host"] = str((cfg.get("nvme") or {}).get("host") or "")
         relay = {"ch": self.v["rl_sw_ch"].get() if "rl_sw_ch" in self.v else "",
                  "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "backend": "USB 繼電器",
-                 "pson": str(self._pson_ch())}
+                 "pson": str(self._pson_ch()), "vsel": str(self._vsel_ch() or "")}
         return WS.build_spec(cfg, addr=addr, relay=relay, sim=bool(self.demo))
 
     def _wiring_attach(self, cfg):
@@ -4955,7 +5050,8 @@ class WaveSaverUI(tk.Tk):
             self.log(f"接線圖：② ARB 設定有錯（{e}）→ 畫「只擷取」的接線")
         spec = self._wiring_spec(cfg)
         relay = {"ch": self.v["rl_sw_ch"].get() if "rl_sw_ch" in self.v else "",
-                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "pson": str(self._pson_ch())}
+                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "pson": str(self._pson_ch()),
+                 "vsel": str(self._vsel_ch() or "")}
         old = getattr(self, "wiring_win", None)
         if old is not None:
             try:

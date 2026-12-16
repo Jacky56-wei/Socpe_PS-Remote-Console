@@ -9,6 +9,23 @@
 
 ## 更新紀錄
 
+## 0.147 Test ID 7：USB 繼電器 CH3 切 DUT VIN 來源（NC N6705、NO 主機板）（2026-12-16）
+
+使用者 12-16：「Relay 3 控制 VIN 來源：dut(COM)，NC from 6705，NO from motherboard」。
+
+- **Test ID 7 新參數「VIN 來源 relay CH」**（預設 3；0 = 不切，轉接板自己切，同 0.146）。4 路板：CH1 PS_ON#、CH2 AC ripple board、**CH3 VIN 來源**、CH4 PWR_SW。
+- **主機板供電（M.2 自動）**：開始時 N6705 ② 輸出通道關掉 → 等放電（② 下電停留時間，預設 5 s）→ CH3 吸合（NO 主機板）→ 等 3 s DUT 上電 → 認碟（認不到照原本 rescan／重開主機）。本來就吸合 → 不等。繼電器讀不到／切不了 → 不開始、寫原因。
+- **結束／按停止**：CH3 放開切回 N6705（DUT 斷電）→ 等放電 → 照「結束後」處理 N6705（回標稱 → DUT 改由 N6705 供電）。「掉盤停止（留現場）」不放開（log 寫），下一次按開始時會先切回。放開失敗 → N6705 維持 OFF、log 寫。
+- **其他每個 Test ID（N6705 供電）開始前**：讀回 CH3，還吸合（上次沒切回，例 程式中途被關）→ N6705 先關、放開、等放電、log 寫；本來就放開 → 不動；讀不到 → 寫一行照跑（繼電器板沒電 = NC = N6705）。只擷取（不跑 ARB）不動。
+- **Test ID 13「DUT 供電通道」填 0（主機板供電）也一樣吸合**（接了 CH3 之後 DUT VIN 一定經 COM，不吸合 DUT 就沒電）；開始前 PWRDIS 通道＋DUT VIN 通道都先關。
+- 接線圖：每個 Test ID 的 USB 繼電器方塊都多一列 CH3 COM／NC／NO（只擷取不畫），接線說明第 5 步寫這一輪 CH3 吸合或放開。
+- ④ 繼電器列旁邊多標「CH3 = DUT VIN 來源：NC N6705／NO 主機板」（Test ID 7「VIN 來源 relay CH」改了跟著換，0 不標）。
+- 繼電器動作照 PWR_SW 的規則：同一時間只跑一個、跟別路至少隔 5 s、切完讀回整塊板；只讀回不算一次動作。
+- 按開始時擋下：VIN 來源 relay 跟 PWR_SW／PS_ON#／AC ripple board 同一路；主機板供電但共用設定還沒載入。④ PWR_SW 選到 VIN 來源那一路 → log 警告。
+- 參數下面說明、報告「VIN 供電」（主機板供電（relay CH3 吸合；N6705 不輸出）／N6705 CH1 DC（relay CH3 NC））、接線圖（N6705「CH1 輸出 OFF（接 relay CH3 NC）」、USB 繼電器多一列 CH3 COM／NC／NO）、接線說明第 1、5 步都寫 CH3。
+- 操作手冊：接線表多「VIN 來源繼電器（CH3）」、Test ID 7 段、④ 繼電器說明、圖 4e 更新；PDF 重產。
+- 測試：`tests/test_noise7.py` 多 12 個（Test ID 13 主機板供電也吸合、別的 Test ID 接線圖；通道解析；主機板：先關 N6705 再切、本來就吸合不等；N6705 供電：還吸合 → 先關再放開、本來放開不動、不能讀回送一次放開；繼電器讀不到；結束放開後回標稱；放開失敗 N6705 維持 OFF；接線圖）、`tests/gui_tid7_noise.py`（1920×1080：「VIN 來源 relay CH」欄顯示、說明寫 relay CH3、同一路擋下；示範跑 CH3 吸合在第一個 T3AFG ON 之前、放開在最後一個 T3AFG OFF 之後、跑完放開）。
+
 ## 0.146 Test ID 7：M.2 VIN 由主機板供電（N6705 不輸出）；治具名稱改「AC ripple board」（2026-12-16）
 
 使用者 12-16：「Test id 7 vin 一樣是 6705 ch1 給電，t3ag 透過 ac ripple board 接 vin」、「驗證 m2 時，還是 vin 要來自主機板」。
