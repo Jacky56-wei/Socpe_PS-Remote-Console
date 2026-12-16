@@ -467,9 +467,6 @@ class Capture:
         self._nvme_last = None
         self.env_fn = None                     # 0.143：GUI ⑤ 溫度環境 snapshot()（溫箱 PV／SV、GL840）；每個 case 讀一次
         self.fg = None                         # 0.144 Test ID 7：T3AFG Link（GUI 設；Noise on VIN 注入）
-        self.vsel_fn = None                    # 0.147：VIN 來源繼電器 fn(on|None, log) → (說明, 切之前讀回)（GUI 設；COM DUT、NC N6705、NO 主機板）
-        self._vsel_on = False                  # 0.147：這一輪把 VIN 切到主機板了（結束要切回 N6705）
-        self._vsel_back = False                # 0.147：結束時已切回 N6705（之後照「結束後」處理 N6705）
         self._pre_nvme = None                  # 0.144：開始前認碟結果（Test ID 7 Workload 找 DUT 裸碟）
         self._env_last = None
         self._nohot = None                                   # 12-07：M.2 不支援熱插拔 → 主機開著不 rescan、直接重開（None = 還沒判斷）
@@ -543,8 +540,6 @@ class Capture:
             self._drop_off_traces()
             self._pm_setup()
             self._vstate_init()
-            if self._arb_on():                                   # 0.147：VIN 來源繼電器切到這一輪要的（Test ID 7 主機板供電 → 主機板，其他 → N6705）
-                self._vin_route()
             if self._noise7():                                   # 0.144 Test ID 7：時基 2 ms/div、T3AFG 關、N6705 VIN DC ON
                 from . import noise7 as NZ
                 NZ.run_begin(self)
@@ -595,12 +590,6 @@ class Capture:
                     NZ.run_end(self)
                 except Exception as e:  # noqa: BLE001
                     self.log(f"⚠ Test ID 7 結束處理失敗：{type(e).__name__}: {e} — 請確認 T3AFG 輸出已關")
-            if self._vsel_on:                                    # 0.147：VIN 切過主機板 → 切回 N6705（留現場除外）
-                if self._hold_output:
-                    self.log(f"🔌 VIN 來源 relay CH{getattr(self.vsel_fn, 'ch', '?')} 維持吸合（留現場：DUT VIN 還在主機板）"
-                             "→ 下一次按開始時會先切回 N6705")
-                else:
-                    self._vsel_release("停止" if self.stop_evt.is_set() else "結束")
             self._restore_timebase()
             try:
                 self._restore_slave_sync()
@@ -1682,113 +1671,11 @@ class Capture:
             return False
 
     def _n7_mb(self):
-        """0.146 Test ID 7 VIN 由主機板供電（M.2 自動；N6705 整輪不輸出）→ 重開主機、結束都不碰 N6705 的 DUT VIN。
-        0.147：結束時 VIN 來源 relay 已切回 N6705（_vsel_back）→ 不算（之後照「結束後」處理 N6705）"""
-        if not self._noise7() or self._vsel_back:
+        """0.146 Test ID 7 VIN 由主機板供電（M.2 自動；N6705 整輪不輸出）→ 重開主機、結束都不碰 N6705 的 DUT VIN"""
+        if not self._noise7():
             return False
         from . import noise7 as NZ
         return NZ.mb_vin(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("p") or {})
-
-    def _vin_mb(self):
-        """0.147 這一輪 DUT VIN 要由主機板供電（VIN 來源 relay 吸合）：Test ID 7 主機板供電、Test ID 13 DUT 供電通道填 0"""
-        if self._vsel_back:
-            return False
-        if self._n7_mb():
-            return True
-        if self._is_pwrdis():
-            x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
-            try:
-                return int(float(str((x.get("p") or {}).get("vch") or 0))) == 0
-            except ValueError:
-                return False
-        return False
-
-    def _off_s(self):
-        """DUT 斷電後停多久（PLP 放電；② 結束／ramp 前下電同一個值，預設 OFF_S_DEF）"""
-        try:
-            return max(0.0, float((self.cfg.get("arb") or {}).get("off_s", OFF_S_DEF)))
-        except (TypeError, ValueError):
-            return OFF_S_DEF
-
-    def _vsel_n6705_off(self, why):
-        """VIN 來源要切之前：N6705 DUT 通道先關（切換那一下 DUT 不會被兩邊接來接去）"""
-        from . import n6705 as N
-        chans = [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
-        try:
-            vch = self._pw_vin_ch()                       # Test ID 13：DUT VIN 在另一個通道
-        except Exception:  # noqa: BLE001
-            vch = None
-        if vch and int(vch) not in chans:
-            chans.append(int(vch))
-        if self.psu is None or not self.psu.up or not chans:
-            return
-        self.psu.call(lambda d: N.abort(d, chans, output_off=True))
-        for c in chans:
-            self._arb_end[c] = 0.0
-        self.log(f"N6705 CH{'、'.join(map(str, chans))} 輸出 OFF（{why}）")
-
-    def _vin_route(self):
-        """0.147（12-16「Relay 3 控制 VIN 來源：dut(COM)，NC from 6705，NO from motherboard」）：開始前把 VIN 來源繼電器切到這一輪要的。
-        主機板供電（Test ID 7 主機板供電、Test ID 13 DUT 供電通道 0）→ 吸合（NO 主機板）：N6705 DUT 通道先關、等放電（off_s）、吸合、等 DUT 上電（noise7.VIN_BACK_S）；
-        其他每個 Test ID（N6705 供電）→ 讀回：還吸合（上次沒切回，例 程式中途被關）→ N6705 先關、放開、等放電；本來就放開 → 不動。
-        讀不到繼電器：主機板供電 → 不開始（丟例外）；N6705 供電 → 寫一行照跑（繼電器板沒電 = 放開 = N6705）"""
-        fn = self.vsel_fn
-        if fn is None:
-            return None
-        from . import noise7 as NZ
-        want, ch, off_s = self._vin_mb(), getattr(fn, "ch", "?"), self._off_s()
-        try:
-            _n, prev = fn(None, self.log)
-        except Exception as e:  # noqa: BLE001
-            if want:
-                raise RuntimeError(f"VIN 來源 relay CH{ch} 讀不到（{e}）→ 不能切到主機板供電"
-                                   "（Test ID 7 參數「VIN 來源 relay CH」填 0 = 轉接板自己切）") from e
-            self.log(f"⚠ VIN 來源 relay CH{ch} 讀不到（{e}）→ 照目前接線跑（繼電器板沒電 = 放開 = N6705）")
-            return None
-        if want:
-            self._vsel_n6705_off(f"VIN 要切到主機板（relay CH{ch}）")
-            if prev is not True:
-                self.log(f"⏳ 等 {off_s:g} s 讓 DUT 放電，再把 VIN 切到主機板")
-                if self.stop_evt.wait(off_s):
-                    raise Stopped()
-            self._vsel_on = True                         # 先記（切到一半出事，結束也會放開）
-            note, _p = fn(True, self.log)
-            self.log(f"🔌 VIN 來源：relay CH{ch} 吸合 → DUT VIN 接主機板（NO）" + (f"；{note}" if note else "")
-                     + ("（本來就吸合）" if prev is True else f"；等 {NZ.VIN_BACK_S:g} s DUT 上電"))
-            if prev is not True and self.stop_evt.wait(NZ.VIN_BACK_S):
-                raise Stopped()
-            return True
-        if prev is False:
-            return False
-        if prev is True:
-            self._vsel_n6705_off(f"VIN 要切回 N6705（relay CH{ch}）")
-        note, _p = fn(False, self.log)
-        if prev is True:
-            self.log(f"⚠ VIN 來源 relay CH{ch} 還吸合（DUT VIN 在主機板，上次沒切回）→ 放開切回 N6705（NC）"
-                     + (f"；{note}" if note else "") + f"；等 {off_s:g} s 放電")
-            if self.stop_evt.wait(off_s):
-                raise Stopped()
-        else:
-            self.log(f"🔌 VIN 來源：relay CH{ch} 放開（NC＝N6705；這塊繼電器板不能讀回）" + (f"；{note}" if note else ""))
-        return False
-
-    def _vsel_release(self, why):
-        """0.147 主機板供電（Test ID 7／Test ID 13 DUT 供電通道 0）結束：relay 放開（DUT VIN 切回 N6705；N6705 還關著 → DUT 斷電）、等放電
-        → _vsel_back，之後 _arb_safe 照「結束後」處理 N6705（回標稱 → DUT 改由 N6705 供電）"""
-        fn, ch = self.vsel_fn, getattr(self.vsel_fn, "ch", "?")
-        if fn is None:
-            return False
-        try:
-            note, _p = fn(False, self.log)
-        except Exception as e:  # noqa: BLE001
-            self.log(f"⚠ VIN 來源 relay CH{ch} 放開失敗（{e}）→ DUT VIN 還在主機板，N6705 維持 OFF；下一次按開始會再切")
-            return False
-        self._vsel_on, self._vsel_back = False, True
-        off_s = self._off_s()
-        self.log(f"🔌 VIN 來源：relay CH{ch} 放開 → DUT VIN 切回 N6705（NC）（{why}）" + (f"；{note}" if note else "")
-                 + f"；等 {off_s:g} s 放電，再照「結束後」處理 N6705")
-        time.sleep(off_s)                               # 停止時 stop_evt 已設，不能用 wait
-        return True
 
     def _noise7(self):
         """0.144 Test ID 7 · Noise on VIN（noise7.py：每個頻點注入、強制擷取、本機 FFT）"""

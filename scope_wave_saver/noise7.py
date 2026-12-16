@@ -212,28 +212,14 @@ def dwell_s(p):
 BRD_GAP_DEF = 0.5        # 12-16 使用者：「test board 跟 T3AG 要有 0.5 時間差」
 
 
-def _relay_ch(v):
-    """繼電器通道文字（'3'、'CH3'、'0'、'無'、''）→ 1–8／None（不控制）"""
-    t = str(v if v is not None else "").upper().replace("CH", "").strip()
+def board_ch(p):
+    """AC ripple board（T3AFG → ripple board → VIN）繼電器通道（1–8）；0／空白／無 → None（不控制）"""
+    t = str((p or {}).get("brd", "2")).upper().replace("CH", "").strip()
     try:
         n = int(float(t))
     except (TypeError, ValueError):
         return None
     return n if 1 <= n <= 8 else None
-
-
-def board_ch(p):
-    """AC ripple board（T3AFG → ripple board → VIN）繼電器通道（1–8）；0／空白／無 → None（不控制）"""
-    return _relay_ch((p or {}).get("brd", "2"))
-
-
-VSEL_CH_DEF = "3"
-
-
-def vsel_ch(p):
-    """0.147（12-16「Relay 3 控制 VIN 來源：dut(COM)，NC from 6705，NO from motherboard」）：VIN 來源繼電器通道
-    （COM → DUT VIN、NC ← N6705、NO ← 主機板；吸合 = 主機板）→ 1–8；0／空白／無 → None（不控制：轉接板自己切，同 0.146）"""
-    return _relay_ch((p or {}).get("vrel", VSEL_CH_DEF))
 
 
 def board_gap(p):
@@ -916,7 +902,6 @@ def run_begin(cap):
     sup, ch = vin_supply(p, ch0)
     ch = ch or ch0
     st = {"p": p, "ch": ch, "vin": vin, "mb": sup == "mb", "tb": {}, "base": None, "skip": tuple(), "lim": atten_limit(p),
-          "vsel": vsel_ch(p) if getattr(cap, "vsel_fn", None) is not None else None,
           "freqs": [f for _n, f, _l in cases(p) if f], "dwell": dwell_s(p), "wl": wl_on(p), "fg_on": False, "n6705_sin": False,
           "brd": board_ch(p), "brd_gap": board_gap(p), "brd_on": None}
     cap._n7 = st
@@ -965,9 +950,7 @@ def run_begin(cap):
             except Exception as e:  # noqa: BLE001
                 cap.log(f"⚠ N6705 CH{ch0} 關輸出失敗：{e}")
         cap._arb_end.pop(ch0, None)
-        cap.log(f"VIN 由主機板供電（{'M.2 槽 3.3 V' if vin < 6 else '主機板／背板'}；"
-                + (f"relay CH{st['vsel']} 吸合 → NO 主機板、" if st["vsel"] else "轉接板自己切、")
-                + f"N6705 CH{ch0} 輸出 OFF、整輪不輸出）："
+        cap.log(f"VIN 由主機板供電（{'M.2 槽 3.3 V' if vin < 6 else '主機板／背板'}；N6705 CH{ch0} 輸出 OFF、整輪不輸出）："
                 "T3AFG 經 AC ripple board 把正弦疊到主機板的 VIN 上；測試主機開著，DUT 跟主機一起有電")
     elif cap.psu is not None and cap.psu.up:
         v = cap.psu.call(lambda d: N.set_dc(d, ch, vin, output=True))
@@ -1231,8 +1214,7 @@ def run_case(cap, seq, n_tot):
     res = {"case": int(case["case"]), "freq_hz": case["freq_hz"], "freq_label": case["freq_label"], "point": case["point"],
            "rec": NA, "notes": "", "phases": {}, "skip": list(st.get("skip") or ()), "inj_src": case["src"],
            "inj_target_mv": tgt, "inj_text": "不注入（基準）" if case["freq_hz"] is None else src_text(case["src"], case["vpp_v"] or 0),
-           "vin_src": (("主機板供電（" + (f"relay CH{st['vsel']} 吸合；" if st.get("vsel") else "") + "N6705 不輸出）") if st.get("mb")
-                       else f"N6705 CH{st['ch']} DC {st['vin']:g} V" + (f"（relay CH{st['vsel']} NC）" if st.get("vsel") else "")),
+           "vin_src": ("主機板供電（N6705 不輸出）" if st.get("mb") else f"N6705 CH{st['ch']} DC {st['vin']:g} V"),
            "wl_name": WL_NAME if st["wl"] else "Idle"}
     folder = os.path.join(cap.run_dir, cap._seq_folder(seq))
     os.makedirs(folder, exist_ok=True)

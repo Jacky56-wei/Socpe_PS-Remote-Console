@@ -462,7 +462,6 @@ class VinSupplyTest(unittest.TestCase):
         cap._arb_end = {}
         cap.fg = None
         cap.run_dir = None
-        cap.vsel_fn, cap._vsel_on, cap._vsel_back, cap._hold_output = None, False, False, False
         return cap
 
     def test_run_begin_motherboard_keeps_n6705_off(self):
@@ -509,182 +508,6 @@ class VinSupplyTest(unittest.TestCase):
         self.assertEqual(cap._arb_end, {1: 12.0})
         self.assertTrue(any("補回 DC 12 V" in x for x in cap.logs), cap.logs)
 
-    # ---- 0.147（12-16「Relay 3 控制 VIN 來源：dut(COM)，NC from 6705，NO from motherboard」）
-    class Vsel:
-        """VIN 來源繼電器替身：記每次呼叫、切之前回 prev（on=None 只讀回）"""
-
-        def __init__(self, cap, prev=False, fail=None):
-            self.cap, self.state, self.calls, self.fail, self.ch = cap, prev, [], fail, 3
-            self.at_psu = []                                              # 每次切換時 N6705 已經送了幾道指令
-
-        def __call__(self, on, log):
-            if self.fail is not None and (on is None or self.fail == "set"):
-                raise RuntimeError("繼電器沒接")
-            prev = self.state
-            self.calls.append(on)
-            if on is not None:
-                self.state = bool(on)
-                self.at_psu.append(len(self.cap.psu.sent))
-            return ("" if on is None else f"CH3 {'吸合' if on else '釋放'}"), prev
-
-    def _vcap(self, vin, prev=False, tpl="SV7", fail=None):
-        cap = self._cap(vin)
-        cap.cfg["arb"]["off_s"] = 0
-        cap.cfg["arb"]["chans"][0]["tpl"] = tpl
-        cap.vsel_fn = self.Vsel(cap, prev, fail)
-        return cap
-
-    def test_vsel_ch(self):
-        self.assertEqual(NZ.vsel_ch({}), 3)                               # 預設 CH3
-        self.assertEqual(NZ.vsel_ch({"vrel": "CH2"}), 2)
-        for v in ("0", "", "無", None):
-            self.assertIsNone(NZ.vsel_ch({"vrel": v}), v)
-
-    def test_route_mb_off_then_switch(self):
-        """主機板供電：N6705 先關、等放電、relay 吸合（NO 主機板）、等 DUT 上電"""
-        from unittest import mock
-        cap = self._vcap("3.3")
-        with mock.patch.object(NZ, "VIN_BACK_S", 0):
-            self.assertTrue(cap._vin_route())
-        fn = cap.vsel_fn
-        self.assertEqual(fn.calls, [None, True])
-        off = cap.psu.sent.index("OUTP OFF,(@1)")
-        self.assertLess(off, fn.at_psu[0])                                 # 先關 N6705 才切
-        self.assertTrue(cap._vsel_on)
-        self.assertTrue(cap._n7_mb())
-        self.assertTrue(any("讓 DUT 放電" in x for x in cap.logs), cap.logs)
-        self.assertTrue(any("吸合 → DUT VIN 接主機板" in x for x in cap.logs), cap.logs)
-
-    def test_route_mb_already_on(self):
-        from unittest import mock
-        cap = self._vcap("3.3", prev=True)
-        with mock.patch.object(NZ, "VIN_BACK_S", 0):
-            cap._vin_route()
-        self.assertEqual(cap.vsel_fn.calls, [None, True])
-        self.assertFalse(any("讓 DUT 放電" in x for x in cap.logs), cap.logs)
-        self.assertTrue(any("本來就吸合" in x for x in cap.logs), cap.logs)
-
-    def test_route_n6705_left_on_released(self):
-        """N6705 供電（U.2、別的 Test ID）開始前讀回還吸合（上次沒切回）→ N6705 先關、放開、等放電"""
-        for vin, tpl in (("12", "SV7"), ("3.3", "SV3")):
-            cap = self._vcap(vin, prev=True, tpl=tpl)
-            self.assertFalse(cap._vin_route())
-            fn = cap.vsel_fn
-            self.assertEqual(fn.calls, [None, False], tpl)
-            self.assertLess(cap.psu.sent.index("OUTP OFF,(@1)"), fn.at_psu[0])
-            self.assertTrue(any("還吸合" in x for x in cap.logs), cap.logs)
-            self.assertFalse(cap._vsel_on)
-
-    def test_route_n6705_already_released(self):
-        cap = self._vcap("12", prev=False)
-        self.assertFalse(cap._vin_route())
-        self.assertEqual(cap.vsel_fn.calls, [None])                        # 只讀回、不切
-        self.assertEqual(cap.psu.sent, [])
-        cap = self._vcap("12", prev=None)                                   # 不能讀回的板子 → 送一次放開
-        cap._vin_route()
-        self.assertEqual(cap.vsel_fn.calls, [None, False])
-        self.assertTrue(any("不能讀回" in x for x in cap.logs), cap.logs)
-
-    def test_route_relay_missing(self):
-        cap = self._vcap("3.3", fail="read")
-        with self.assertRaises(RuntimeError):                               # 主機板供電切不了 → 不開始
-            cap._vin_route()
-        cap = self._vcap("12", fail="read")
-        self.assertIsNone(cap._vin_route())                                 # N6705 供電 → 寫一行照跑
-        self.assertTrue(any("讀不到" in x for x in cap.logs), cap.logs)
-
-    def test_release_then_end_nominal(self):
-        """結束：relay 放開切回 N6705、等放電 → 照「結束後」（回標稱）由 N6705 供電"""
-        from unittest import mock
-        cap = self._vcap("3.3")
-        with mock.patch.object(NZ, "VIN_BACK_S", 0):
-            cap._vin_route()
-        self.assertEqual(cap._end_nominal(), {})                            # 主機板供電中：不回標稱
-        cap.psu.sent.clear()
-        self.assertTrue(cap._vsel_release("結束"))
-        self.assertEqual(cap.vsel_fn.calls[-1], False)
-        self.assertFalse(cap._vsel_on)
-        self.assertFalse(cap._n7_mb())
-        self.assertEqual(cap._end_nominal(), {1: 3.3})
-        cap._arb_safe("結束")
-        self.assertIn("VOLT 3.3,(@1)", cap.psu.sent)
-        self.assertIn("OUTP ON,(@1)", cap.psu.sent)
-        self.assertTrue(any("切回 N6705（NC）" in x for x in cap.logs), cap.logs)
-
-    def test_release_fail_keeps_n6705_off(self):
-        cap = self._vcap("3.3", fail="set")
-        cap._vsel_on = True
-        self.assertFalse(cap._vsel_release("結束"))
-        self.assertTrue(cap._n7_mb())                                       # 還在主機板 → N6705 維持 OFF
-        self.assertEqual(cap._end_nominal(), {})
-        self.assertTrue(any("放開失敗" in x for x in cap.logs), cap.logs)
-
-    def test_pwrdis_motherboard_also_switches(self):
-        """Test ID 13 DUT 供電通道填 0（主機板供電）→ 一樣吸合；填 1（N6705 CH1）→ 確認放開"""
-        from unittest import mock
-        cap = self._vcap("3.3", tpl="SV13")
-        cap.cfg["arb"]["chans"][0]["p"] = {"vin": "3.3", "vch": "0", "pch": "3"}
-        cap.cfg["arb"]["chans"][0]["ch"] = 3
-        self.assertTrue(cap._vin_mb())
-        with mock.patch.object(NZ, "VIN_BACK_S", 0):
-            self.assertTrue(cap._vin_route())
-        self.assertEqual(cap.vsel_fn.calls, [None, True])
-        self.assertLess(cap.psu.sent.index("OUTP OFF,(@3)"), cap.vsel_fn.at_psu[0])
-        self.assertTrue(cap._vsel_release("結束"))
-        self.assertFalse(cap._vin_mb())
-        cap = self._vcap("3.3", prev=True, tpl="SV13")
-        cap.cfg["arb"]["chans"][0]["p"] = {"vin": "3.3", "vch": "1", "pch": "3"}
-        cap.cfg["arb"]["chans"][0]["ch"] = 3
-        self.assertFalse(cap._vin_mb())
-        cap._vin_route()
-        self.assertEqual(cap.vsel_fn.calls, [None, False])
-        for c in ("OUTP OFF,(@3)", "OUTP OFF,(@1)"):                         # PWRDIS 通道＋DUT VIN 通道先關
-            self.assertLess(cap.psu.sent.index(c), cap.vsel_fn.at_psu[0])
-
-    def test_wiring_other_tid(self):
-        """別的 Test ID：接線圖 USB 繼電器也畫 CH3（VIN 來源），說明寫開始前確認放開；Test ID 13 主機板供電寫吸合"""
-        from scope_wave_saver import wiringspec as WS
-        relay = {"ch": "4", "wr": "NO", "pson": "1", "vsel": "3"}
-        cfg = {"arb": {"chans": [{"ch": 1, "tpl": "SV3", "p": {"vin": "3.3"}}], "nsweep": 3}}
-        rl = next(g for g in WS.build_spec(cfg, relay=relay)["groups"] if g.get("name") == "USB 繼電器")
-        self.assertTrue(any(x[0] == "CH3 COM／NC／NO" for x in rl["lines"]), rl["lines"])
-        txt = "\n".join(x for _t, lines in WS.guide_sections(cfg, relay) for x in lines)
-        self.assertIn("這一輪用 N6705 → 開始前確認 CH3 放開", txt)
-        cap_only = {"arb": None}
-        rl2 = next(g for g in WS.build_spec(cap_only, relay=relay)["groups"] if g.get("name") == "USB 繼電器")
-        self.assertFalse(any("VIN 來源" in str(x[1]) for x in rl2["lines"]))     # 只擷取：不畫
-        pw = {"arb": {"chans": [{"ch": 3, "tpl": "SV13", "p": {"vin": "3.3", "vch": "0", "pch": "3"}}], "nsweep": 2}}
-        sp = WS.build_spec(pw, relay=relay)
-        self.assertTrue(any("CH3 吸合（NO 主機板）" in n for n in sp["notes"]), sp["notes"])
-        txt = "\n".join(x for _t, lines in WS.guide_sections(pw, relay) for x in lines)
-        self.assertIn("這一輪 DUT VIN 由主機板供電 → 開始時 CH3 吸合", txt)
-
-    def test_vin_src_text(self):
-        cap = self._vcap("3.3")
-        cap.cfg["arb"]["chans"][0]["p"]["freq"] = "Initial"
-        NZ.run_begin(cap)
-        self.assertEqual(cap._n7["vsel"], 3)
-        self.assertTrue(any("relay CH3 吸合 → NO 主機板" in x for x in cap.logs), cap.logs)
-
-    def test_wiring_relay(self):
-        from scope_wave_saver import wiringspec as WS
-        cfg = {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="3.3")}], "nsweep": 30}}
-        sp = WS.build_spec(cfg, relay={"ch": "4", "wr": "NO", "pson": "1"})
-        psu = next(g for g in sp["groups"] if g.get("name") == "N6705C")
-        self.assertEqual(psu["lines"], [("CH1 輸出 OFF（接 relay CH3 NC）", "—", "")])
-        rl = next(g for g in sp["groups"] if g.get("name") == "USB 繼電器")
-        self.assertIn(("CH3 COM／NC／NO", "DUT VIN 來源（NC ← N6705、NO ← 主機板）", "吸合 = 主機板"), rl["lines"])
-        self.assertTrue(any("USB 繼電器 CH3 切換" in n for n in sp["notes"]), sp["notes"])
-        txt = "\n".join(x for _t, lines in WS.guide_sections(cfg, {"ch": "4", "wr": "NO", "pson": "1"}) for x in lines)
-        self.assertIn("CH1 ＋ → USB 繼電器 CH3 NC", txt)
-        self.assertIn("CH3 切 DUT VIN 來源", txt)
-        u2 = {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="12")}], "nsweep": 30}}
-        psu2 = next(g for g in WS.build_spec(u2)["groups"] if g.get("name") == "N6705C")
-        self.assertIn("經 relay CH3 NC", psu2["lines"][0][2])
-        off = {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="3.3", vrel="0")}], "nsweep": 30}}
-        psu3 = next(g for g in WS.build_spec(off)["groups"] if g.get("name") == "N6705C")
-        self.assertEqual(psu3["lines"], [("CH1 輸出 OFF（不接 DUT）", "—", "")])    # 0：轉接板自己切（同 0.146）
-
     def test_run_begin_u2_n6705_on(self):
         cap = self._cap("12")
         p = cap.cfg["arb"]["chans"][0]["p"]
@@ -698,9 +521,8 @@ class VinSupplyTest(unittest.TestCase):
         self.assertEqual(cap._end_nominal(), {1: 12.0})
 
     def test_wiring_motherboard(self):
-        """0.146 轉接板自己切（VIN 來源 relay CH 填 0）；relay 切的見 test_wiring_relay"""
         from scope_wave_saver import wiringspec as WS
-        cfg = {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="3.3", vrel="0")}], "nsweep": 30}}
+        cfg = {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="3.3")}], "nsweep": 30}}
         sp = WS.build_spec(cfg)
         psu = next(g for g in sp["groups"] if g.get("name") == "N6705C")
         self.assertEqual(psu["lines"], [("CH1 輸出 OFF（不接 DUT）", "—", "")])      # 不畫到 DUT 的線
