@@ -524,10 +524,12 @@ class Capture:
                     self.emit("progress", {"n": self.done, "N": n_tot, "state": "paused", "msg": str(e)})
                     continue
                 except TriggerTimeout as e:
-                    self._host_on_release()
                     if self._arb_on():                       # ARB：沒觸發也是結果（例 Brownout 沒造成 reset）
                         self.log(f"⚠ 第 {seq} 次：{e}（ARB {self._arb_txt}）→ 記為{'缺資料' if '缺資料' in str(e) else '未觸發'}，換下一個")
+                        # 0.141（12-16 實機 Test ID 5：主機關著上電的 case 沒觸發 → 先放開主機再認碟，認碟找不到這次的開機流程，
+                        # 主機還在開機就判「掉盤」停止）→ _summary_miss 的認碟自己放開主機、等開機連回再 rescan；之後保險再放一次
                         self._summary_miss(seq, str(e))
+                        self._host_on_release()
                         self._tid_row(seq, "缺資料（沒觸發、沒存波形）" if "缺資料" in str(e) else "未觸發（沒存波形）", "")
                         self.done = seq
                         self.emit("captured", {"seq": seq, "N": n_tot, "missed": True, "msg": str(e), "arb": self._arb_txt,
@@ -535,6 +537,7 @@ class Capture:
                         seq += 1
                         self._reboot_between(seq - 1, n_tot)
                     else:
+                        self._host_on_release()
                         self.log(f"⚠ 第 {seq} 次：{e} → 重新 arm")
                     continue
                 self.done = seq

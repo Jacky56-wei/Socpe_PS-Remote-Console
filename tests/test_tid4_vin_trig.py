@@ -416,6 +416,31 @@ class DownLearn(_TbTmp):
         self.assertTrue(any("畫面內主 RSTn 沒有拉低" in x for x in cap.logs), cap.logs)
 
 
+class MissWaitsBoot(unittest.TestCase):
+    """12-16 實機 Test ID 5：主機關著上電的 case 沒觸發（缺資料）→ 以前先放開主機再認碟，認碟找不到這次的開機流程，
+    主機還在開機就判「掉盤」停止擷取 → 現在先認碟（等這次的開機流程、rescan），之後才放開"""
+
+    def test_summary_miss_waits_this_boot(self):
+        from tests.test_host_retry_dut_off import NV, _cap as _hcap, _hostoff
+        cap = _hcap(lambda *a, **k: (True, "ok"))
+        logs = []
+        cap.log = logs.append
+        cap._nohot_seq = 1                                                        # _nvme_kick（M.2 不熱插拔）記的
+        _hostoff(cap, 1, {"r": (True, "測試主機重開完成（開機 44 s 後重新連上）")})
+        cap._summary_miss(1, "ARB 跑 1 次主都沒觸發 → 這次缺資料（不強制擷取）")
+        self.assertEqual(cap._nvme_last["result"], NV.OK, logs)
+        self.assertTrue(any("測試主機重開完成" in x for x in logs), logs)
+        self.assertFalse(any("M.2 不支援熱插拔" in x for x in logs), logs)
+        self.assertIsNone(cap._host_on_release())                                # 認碟已經放開過
+
+    def test_handler_order_in_source(self):
+        import inspect
+        src = inspect.getsource(C.Capture)
+        i = src.index("except TriggerTimeout as e:")
+        blk = src[i:i + 1200]
+        self.assertLess(blk.index("self._summary_miss(seq, str(e))"), blk.index("self._host_on_release()"))
+
+
 class Wiring(unittest.TestCase):
     def test_rev_cable_for_tid4(self):
         from scope_wave_saver import wiringspec as WS
