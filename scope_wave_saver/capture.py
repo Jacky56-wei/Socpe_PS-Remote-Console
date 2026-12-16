@@ -552,6 +552,7 @@ class Capture:
                 self._restore_slave_sync()
             except Exception:  # noqa: BLE001
                 pass
+            self._restore_master_trig()
             self._pw_i_stop()                                     # 0.135：PWRDIS 電流量測沒收的收掉（量測檔改回）
             try:
                 self._slave_names_restore()                       # 0.117：Test ID 13 的 C4 PWRDIS → 改回 IBUS（關閉）
@@ -1102,6 +1103,8 @@ class Capture:
         （主機開著時 PERST# 等訊號經 DUT pull-up 反灌約 0.9–1 V，50 % 的 0.89 V 可能一開始就已經在上面、等不到上升沿）"""
         if self._rev_sync():                         # 0.130 Test ID 11：主收輔 6104B AUX OUT（Trigger Out）
             from . import settings as ST
+            if self._sv4_vin():
+                self._sv4_trig_used = True
             for cmd in (f"TRIG_SELECT EDGE,SR,{ST.EXT_SRC},HT,OFF", f"{ST.EXT_SRC}:TRIG_LEVEL {ST.EXT_LEVEL:.6g}",
                         f"{ST.EXT_SRC}:TRIG_SLOPE {ST.EXT_SLOPE}"):
                 link.w(cmd)
@@ -1112,6 +1115,7 @@ class Capture:
         slope = str(t.get("slope") or "NEG").upper()
         if self._sv4_kind(getattr(self, "_case_seq", None)) == "rstn2":   # 0.141 第二張：RSTn ↓ 觸發
             slope = "NEG"
+            self._sv4_trig_used = True
         if level is None:
             level = 0.9
         if retry and slope == "POS":
@@ -1678,6 +1682,24 @@ class Capture:
             return False
         ms = (getattr(self, "links", None) or {}).get("master")
         return ms is not None and not bool(getattr(getattr(ms, "dev", None), "sim", False))
+
+    def _restore_master_trig(self):
+        """0.141（12-16 實機：第二張把主觸發改成 RSTn ↓、Power Off 改成 EXT，跑完留在示波器上 → 下次開程式讀回 UI 變成 Falling）
+        → 整輪結束把主觸發改回這輪設定（③ 的通道／準位／斜率）。這輪沒用到 Test ID 4 Power Off／第二張 → 不送"""
+        if not getattr(self, "_sv4_trig_used", False):
+            return
+        ms = (getattr(self, "links", None) or {}).get("master")
+        if ms is None:
+            return
+        self._case_seq = None
+        try:
+            self._apply_trig(ms)
+            t = self.cfg.get("trig") or {}
+            self.log(f"主觸發改回這輪設定：{str(t.get('src') or 'C8').split()[0]} {str(t.get('slope') or '').upper()} {t.get('level', '')} V")
+        except Disconnected:
+            pass
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 主觸發改回失敗：{type(e).__name__}: {e}")
 
     def _stack_texts(self, seq, ms, ss):
         """0.141（12-16 實機看圖：Test ID 4 Power Off 上下實圖右上還寫「觸發：主 C8 EITHER → Aux Out → 輔 EXT」、

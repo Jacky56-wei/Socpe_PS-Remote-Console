@@ -208,6 +208,21 @@ class Timebase(_TbTmp):
         self.assertIsNone(T.rstn2_ms({"rstn2": "abc"}))
 
 
+class RestoreTrig(_TbTmp):
+    def test_master_trigger_back_after_run(self):
+        cap = _cap()
+        ms = cap.links["master"]
+        cap._restore_master_trig()
+        self.assertEqual(ms.sent, [])                                             # 沒用到 → 不送
+        cap._case_seq = 3
+        cap._apply_trig(ms)
+        self.assertIn("C8:TRIG_SLOPE NEG", ms.sent)
+        n = len(ms.sent)
+        cap._restore_master_trig()
+        self.assertNotIn("C8:TRIG_SLOPE NEG", ms.sent[n:])                        # 改回 ③ 設定（Either）
+        self.assertTrue(any("主觸發改回這輪設定：C8 EITHER 0.9 V" in x for x in cap.logs), cap.logs)
+
+
 class StackTexts(_TbTmp):
     def test_actual_trigger_and_timebase(self):
         """12-16 實機看圖：上下實圖右上／下面要寫這次實際的觸發、時基（以前寫開跑時 UI 的）"""
