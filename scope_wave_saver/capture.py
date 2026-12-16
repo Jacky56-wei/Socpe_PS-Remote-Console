@@ -244,6 +244,31 @@ def _next125(x):
     return 10 ** (e + 1)
 
 
+def ramp_down_vin_timebase(t1, frac, td0, dl0, hold=PLP_HOLD_GUESS_S, dis=VBUS_DIS_GUESS_S):
+    """0.145（12-16 使用者：「Test id 3 兩條觸發線需確認」）Test ID 3 Ramp down 改輔 VIN ↓（frac × 標稱）觸發 → AUX OUT → 主 EXT：
+    觸發 = VIN 掉到 frac 那一刻（ramp 開始後 (1 − frac)·t1）。觸發前：ramp 開始前的穩態 PRE_STEADY_DIV 格 ＋ 1.3 × (1 − frac)·t1；
+    觸發後：1.3 ×（剩下的 ramp frac·t1 ＋ PLP 撐住 hold ＋ RSTn ↓ 後 VBUS 放電 dis）。T/div 取 1-2-5、觸發點在 0.5 格刻度
+    （至少第 1 格，前面看得到 VIN 穩態）；使用者的時基前後都夠就照用"""
+    import math
+    t1 = float(t1)
+    frac = min(max(float(frac), 0.0), 1.0)
+    pre = 1.3 * (1.0 - frac) * t1
+    post = 1.3 * (frac * t1 + max(float(hold or 0.0), 0.0) + max(float(dis or 0.0), 0.0))
+    if td0 and (5.0 + float(dl0 or 0.0) / td0) * td0 >= pre + PRE_STEADY_DIV * td0 \
+            and (5.0 - float(dl0 or 0.0) / td0) * td0 >= post:
+        return td0, dl0
+    td = max(_snap125((pre + post) / 9.0), td0 or 0.0)
+
+    def div(td_):
+        return max(1.0, math.ceil((pre / td_ + PRE_STEADY_DIV) * 2.0 - 1e-9) / 2.0)
+    for _i in range(12):
+        d = div(td)
+        if d <= 9.5 and (10.0 - d) * td >= post - 1e-12:
+            return td, round((d - 5.0) * td, 12)
+        td = _snap125(td * 1.01)
+    return td, round((div(td) - 5.0) * td, 12)
+
+
 def ramp_timebase(t1, down, td0, dl0, hold=PLP_HOLD_GUESS_S, dis=None):
     """Test ID 3 這次 case 的輔（VIN）時基 (T/div, Delay)。輔由主的觸發（RSTn 上升／下降）帶動：
     · Ramp up：RSTn 在 VIN 快到頂才拉高。使用者設的時基包得住整段 ramp（t1 ≤ 5.6 格）→ 照使用者的；
@@ -1121,7 +1146,7 @@ class Capture:
         （主機開著時 PERST# 等訊號經 DUT pull-up 反灌約 0.9–1 V，50 % 的 0.89 V 可能一開始就已經在上面、等不到上升沿）"""
         if self._rev_sync():                         # 0.130 Test ID 11：主收輔 6104B AUX OUT（Trigger Out）
             from . import settings as ST
-            if self._sv4_vin() or self._sv5_half_vin():
+            if self._sv4_vin() or self._sv5_half_vin() or self._sv3_down_vin():
                 self._sv4_trig_used = True
             for cmd in (f"TRIG_SELECT EDGE,SR,{ST.EXT_SRC},HT,OFF", f"{ST.EXT_SRC}:TRIG_LEVEL {ST.EXT_LEVEL:.6g}",
                         f"{ST.EXT_SRC}:TRIG_SLOPE {ST.EXT_SLOPE}"):
@@ -1658,7 +1683,7 @@ class Capture:
                 return False
             if ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") in self.REV_TIDS:
                 return True
-            return self._sv4_vin() or self._sv5_half_vin()
+            return self._sv4_vin() or self._sv5_half_vin() or self._sv3_down_vin()
         except Exception:  # noqa: BLE001
             return False
 
@@ -1666,6 +1691,25 @@ class Capture:
         """實機（不是示範模式 SimBus）"""
         ms = (getattr(self, "links", None) or {}).get("master")
         return ms is not None and not bool(getattr(getattr(ms, "dev", None), "sim", False))
+
+    def _sv3_down_vin(self, seq=None):
+        """0.145（12-16 使用者：「主輔示波器都有觸發線，所有 test id 確認這個功能都能正常」「Test id 3 兩條觸發線需確認」）：
+        Test ID 3 兩條線都用——Ramp up 主 RSTn ↑ → 主 AUX OUT → 輔 EXT（照舊）；Ramp down（實機）改輔 VIN ↓ 3.0 V
+        （U.2 同比例 10.9 V）→ 輔 AUX OUT → 主 EXT（同 Test ID 4 Power Off）。
+        12-16 實機 Test ID 3（PJ2）：前一個 Ramp up DUT 沒起來（掉盤）→ Ramp down RSTn 沒有下降沿，主等不到 RSTn ↓，
+        ARB 重跑 3 次都沒觸發、慢時基強制擷取也沒收完 → 沒存波形；PLP 撐住時間每次不同，觸發前的畫面要用猜的。
+        改 VIN ↓ 觸發：VIN 一定會掉，DUT 有沒有起來都抓得到；PLP 撐住、VBUS 放電改以主 RSTn 掉下去的時間為 0 量。
+        示範模式（SimBus 沒有 EXT）照舊主 RSTn ↓"""
+        seq = getattr(self, "_case_seq", None) if seq is None else seq
+        if getattr(self, "_rev_off", False):    # 主收不到輔 AUX OUT（反向那條線沒接）→ 之後照舊主 RSTn ↓（時基、分析都舊做法）
+            return False
+        try:
+            if seq is None or not self._arb_on() or not self._real():
+                return False
+            x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
+            return x.get("tpl") == "SV3" and self._case_powers_off(seq)
+        except AttributeError:                  # 測試用的半成品 Capture（沒有 psu／links）
+            return False
 
     def _sv5_half_vin(self, seq=None):
         """0.141 Test ID 5 半掉電 case（實機）→ 輔 VIN ↓ 3.0 V 觸發 → AUX OUT → 主 EXT。12-16 實機 PJ2：底部 2.6 V DUT 不 reset、
@@ -2280,14 +2324,25 @@ class Capture:
                 if getattr(self, "_slave_tb0", None) is None:
                     self._slave_tb0 = (_tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?")))
                 td0, dl0 = self._slave_tb0[0] or 0.0, self._slave_tb0[1] or 0.0
-                td, dl = ramp_timebase(t1, down, td0, dl0, getattr(self, "_plp_hold", PLP_HOLD_GUESS_S),
-                                       getattr(self, "_vbus_dis", VBUS_DIS_GUESS_S) if down else None)
+                vin_dn = down and self._sv3_down_vin(seq)    # 0.145：Test ID 3 Ramp down 輔 VIN ↓ 觸發
+                if vin_dn:
+                    td, dl = ramp_down_vin_timebase(t1, SV4_OFF_FRAC, td0, dl0, getattr(self, "_plp_hold", PLP_HOLD_GUESS_S),
+                                                    getattr(self, "_vbus_dis", VBUS_DIS_GUESS_S))
+                else:
+                    td, dl = ramp_timebase(t1, down, td0, dl0, getattr(self, "_plp_hold", PLP_HOLD_GUESS_S),
+                                           getattr(self, "_vbus_dis", VBUS_DIS_GUESS_S) if down else None)
                 if (td, dl) != getattr(self, "_slave_tb_cur", (td0, dl0)):
                     _tb_pending_save(ss.model, td0, dl0)              # 12-08：程式中途被關也還原得回來
                     ss.w(f"TIME_DIV {td:g}")
                     ss.w(f"TRIG_DELAY {dl:g}")
                     self._slave_tb_cur = (td, dl)
-                if td != td0:
+                if vin_dn:
+                    hold = getattr(self, "_plp_hold", PLP_HOLD_GUESS_S)
+                    self.log(f"第 {seq} 次 Ramp t1 {t1 * 1e3:g} ms down：輔 VIN ↓ {SV4_OFF_FRAC * 100:.0f} % 觸發 → AUX OUT → 主 EXT，"
+                             f"輔 {td:g} s/div、觸發點第 {5 + dl / td:g} 格（觸發前 VIN 穩態＋ramp 開始；觸發後剩下的 ramp、"
+                             f"PLP 撐住 RSTn 約 {hold * 1e3:.0f} ms、RSTn ↓ 後 VBUS 放電約 "
+                             f"{getattr(self, '_vbus_dis', VBUS_DIS_GUESS_S):.2g} s）")
+                elif td != td0:
                     hold = getattr(self, "_plp_hold", PLP_HOLD_GUESS_S)
                     self.log(f"第 {seq} 次 Ramp t1 {t1 * 1e3:g} ms {'down' if down else 'up'}：輔 {td:g} s/div、"
                              f"觸發點第 {5 + dl / td:g} 格（整段 VIN ramp 在畫面內"
@@ -2302,12 +2357,14 @@ class Capture:
         tb = getattr(self, "_slave_tb_cur", None)
         key = (slope, tb, round(getattr(self, "_plp_hold", 0.0), 3) if down and t1 is not None else None,
                getattr(self, "_master_tb_cur", None))
-        if key == getattr(self, "_gate_key", ("POS", None, None)):          # 跟上一次（或開跑時設的上電 Gate）一樣 → 不重送
+        if key == getattr(self, "_gate_key", ("POS", None, None, None)):    # 跟上一次（或開跑時設的上電 Gate）一樣 → 不重送
             return
         self._gate_key = key
         lead = 0.0
         if down and t1 is not None:      # 12-08：Ramp down 輔的 VIN 在觸發前 t1 ＋ PLP 撐住時間就開始掉 → Mean 要在那之前
             lead = 1.15 * (t1 + getattr(self, "_plp_hold", PLP_HOLD_GUESS_S))
+            if self._sv3_down_vin(seq):  # 0.145：輔 VIN ↓ 觸發 → VIN 在觸發前 (1 − frac)·t1 才開始掉
+                lead = 1.15 * (1.0 - SV4_OFF_FRAC) * t1
         for ln in self.links.values():
             slots = (getattr(self, "_pm_slots", {}) or {}).get(ln.model) or []
             if not slots:
@@ -2335,7 +2392,7 @@ class Capture:
             x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
         except Exception:  # noqa: BLE001
             return None
-        sv4 = self._sv4_vin() or self._sv5_half_vin()
+        sv4 = self._sv4_vin() or self._sv5_half_vin() or self._sv3_down_vin()   # 0.145：Test ID 3 Ramp down 也是 3.0 V
         if x.get("tpl") not in ("SV11", "SV12") and not sv4:
             return None
         ss = self.links["slave"]
@@ -2481,7 +2538,7 @@ class Capture:
         tb, self._slave_tb0 = getattr(self, "_slave_tb0", None), None
         cur, self._slave_tb_cur = getattr(self, "_slave_tb_cur", None), None
         user, self._slave_tb_user = getattr(self, "_slave_tb_user", None), None
-        self._gate_key = ("POS", None, None)
+        self._gate_key = ("POS", None, None, None)        # 0.145：key 0.138 起多了主時基（第 4 欄），開跑的上電 Gate 也要 4 欄才比得到
         if user is not None and user[0]:                 # 12-10：這輪套過標準時基 → 改回套之前的
             tb, cur = user, None
         elif not tb or not tb[0] or cur is None or cur == tb:
@@ -3872,17 +3929,23 @@ class Capture:
 
     def _down_learn(self, seq, w, r, waves):
         """Ramp down：PLP 撐住時間（VIN 掉到 0 → RSTn ↓）、RSTn ↓ 後 VBUS 放電、VIN／VBUS fall time。
+        兩台各自觸發（時間不對齊）→ 只量 fall time（PLP／VBUS 放電要用主 RSTn 對輔 VIN，對不齊就不量、不學）。
         這幾個都以「RSTn ↓ = t 0」量（舊做法主 RSTn ↓ 觸發）。0.141 Test ID 4 Power Off 改輔 VIN ↓ 觸發（t 0 = VIN 掉到 3.0 V）
         → 先從主 RSTn 波形找 RSTn 掉下去的時間 t_r，時間軸平移 t_r 再量（兩台同一瞬間觸發，時間對齊）；畫面內 RSTn 沒掉 → 只量 fall time"""
         out = {}
-        if self._sv4_vin(seq) and getattr(self, "_rev_hit", False):
+        if getattr(self, "_unsync", False):                                  # 0.145
+            self.log(f"第 {seq} 次 下電：主／輔各自觸發（時間不對齊）→ PLP 撐住時間、RSTn ↓ 後 VBUS 放電這次不量（只量 fall time）")
+            out.update(self._falls(seq, waves))
+            return out
+        if (self._sv4_vin(seq) or self._sv3_down_vin(seq)) and getattr(self, "_rev_hit", False):
+            what = "Power Off" if self._sv4_vin(seq) else "Ramp down"           # 0.145：Test ID 3 Ramp down 也是輔 VIN ↓ 觸發
             t_r = self._rstn_fall_t(waves)
             if t_r is None:
-                self.log(f"第 {seq} 次 Power Off（輔 VIN ↓ 觸發）：畫面內主 RSTn 沒有拉低（PLP 撐住超過觸發後"
+                self.log(f"第 {seq} 次 {what}（輔 VIN ↓ 觸發）：畫面內主 RSTn 沒有拉低（DUT 沒起來，或 PLP 撐住超過觸發後"
                          f" {posttrig_s(self.links['slave']) * 1e3:.0f} ms）→ PLP 撐住時間、RSTn ↓ 後 VBUS 放電這次不量")
                 out.update(self._falls(seq, waves))
                 return out
-            self.log(f"第 {seq} 次 Power Off：VIN ↓ 觸發後 {t_r * 1e3:.1f} ms 主 RSTn 拉低（PLP 撐住）")
+            self.log(f"第 {seq} 次 {what}：VIN ↓ 觸發後 {t_r * 1e3:.1f} ms 主 RSTn 拉低（PLP 撐住）")
             out["rstn_after_trig_ms"] = round(t_r * 1e3, 3)
             w = (np.asarray(w[0], float) - t_r, w[1])
             waves = {k: (np.asarray(v[0], float) - t_r, v[1]) for k, v in waves.items()}
@@ -4174,8 +4237,11 @@ class Capture:
             else:
                 self.log(f"⚠ 第 {seq} 次：ARB 跑完 {tmo:g} s 內主沒觸發（{self._arb_txt}）→ 強制擷取（FRTR）並存波形")
             prog("waiting", msg="沒觸發 → 強制擷取")
-            if not self._force(ms):
-                raise TriggerTimeout(f"等主觸發逾時 {tmo:g} s，強制擷取（FRTR）也沒完成")
+            # 0.145（12-16 實機 Test ID 3 #96／#98：主 5 s/div、觸發點第 1.5 格 → FRTR 後還要收 42 s，只等 3 s 就判
+            # 「強制擷取也沒完成」、整次沒存波形）→ 等觸發後那段收完（多留 30 %＋5 s，同輔 0.104）
+            fw = max(FORCE_WAIT_S, posttrig_s(ms) * 1.3 + 5.0)
+            if not self._force(ms, fw):
+                raise TriggerTimeout(f"等主觸發逾時 {tmo:g} s，強制擷取（FRTR）{fw:.0f} s 內也沒完成")
             forced = True
         self._trig_how = "未觸發 → 強制擷取" if forced else "主觸發"
         if rev:
@@ -4195,11 +4261,14 @@ class Capture:
             # 但截圖其實整段都有）：HDO 慢擷取（Slow Acquisition）收完觸發後那段還要處理、旗標才出來 → 多留 30 %＋5 s
             pt = posttrig_s(ss)
             s_wait = max(SLAVE_WAIT_S, pt * 1.3 + 5.0) if pt > 0 else SLAVE_WAIT_S
-        s_ok = wait_trig(ss, 0.5 if forced else s_wait, self.stop_evt)
+        if forced:                                              # 0.145：主 FRTR → AUX OUT → 輔 EXT；慢時基輔也要收完觸發後那段
+            pt = posttrig_s(ss)
+            s_wait = pt * 1.3 + 2.0 if pt > 1.0 else 0.5
+        s_ok = wait_trig(ss, s_wait, self.stop_evt)
         if not s_ok and not forced and s_wait > SLAVE_WAIT_S and wait_idle(ss, 10.0):
             s_ok = slave_done(ss)                               # 0.104：等完再確認一次（輔已停 = 有觸發收完）
         if not s_ok and forced:
-            s_ok = self._force(ss, SLAVE_WAIT_S)
+            s_ok = self._force(ss, max(SLAVE_WAIT_S, posttrig_s(ss) * 1.3 + 5.0))
         if not s_ok:
             self.log(f"⚠ 第 {seq} 次：主已觸發但輔 {s_wait:g} s 內沒觸發（檢查 主 AUX OUT → 輔 EXT BNC、輔有沒有 arm）")
         prog("reading", last=t_trig.strftime("%H:%M:%S"))

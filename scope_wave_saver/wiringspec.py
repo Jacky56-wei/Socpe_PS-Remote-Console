@@ -22,15 +22,16 @@ CAP_SUFFIX = "（依本輪設定自動產生）"
 
 
 # 0.130（12-15 使用者：「6104 aux out to 8208 ext 明天 cable 加上」）：Test ID 11 輔 VIN ↓ 觸發 → 輔 AUX OUT → 主 EXT
-REV_NOTE = ("Test ID 4／5／11／12 另接一條 BNC：6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（外部觸發輸入）。"
-            "輔在 VIN 掉下去那一刻觸發、同時觸發主，兩台時間對齊；沒接 → Test ID 11／12 第一個 case 主強制擷取、之後主改回 RSTn ↓；"
+REV_NOTE = ("Test ID 3／4／5／11／12 另接一條 BNC：6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（外部觸發輸入）。"
+            "輔在 VIN 掉下去那一刻觸發、同時觸發主，兩台時間對齊（Test ID 3 Ramp down、4 Power Off、5 半掉電、11、12）；"
+            "沒接 → Test ID 3／11／12 第一個 case 主強制擷取、之後主改回 RSTn ↓；"
             "Test ID 4 Power Off／5 半掉電不強制擷取，判這次缺資料")
 
 
 # 0.138（12-16 使用者：「接線圖要更新」）：Test ID 11／12 接線圖畫出反向那條 BNC（輔 6104B AUX OUT → 主 8208HD EXT）
-REV_TIDS = ("SV4", "SV5", "SV11", "SV12")     # 0.141：Test ID 4 Power Off、Test ID 5 半掉電也是輔 VIN ↓ 觸發
+REV_TIDS = ("SV3", "SV4", "SV5", "SV11", "SV12")   # 0.141：Test ID 4 Power Off、5 半掉電；0.145 Test ID 3 Ramp down 也是輔 VIN ↓ 觸發
 REV_KEY, REV_COLOR = "rev", "#1971C2"
-REV_LABEL = "反向觸發 Test ID 4／5／11／12（BNC）"
+REV_LABEL = "反向觸發 Test ID 3／4／5／11／12（BNC）"
 REV_OUT_PORT = "AUX OUT（背板，Trigger Out）"       # 6104B（HDO6000 手冊：背板 Aux Out 可設 Trigger Out）
 REV_IN_PORT = "EXT（外部觸發輸入）"                 # 8208HD
 # u2core.wiring._bnc_cables 線兩端寫死「→ SLAVE {to}」「← MASTER {from}」（主 → 輔那條）；反向那條畫完把字改對
@@ -189,7 +190,7 @@ def add_rev_cable(sp):
                                                  "to": m["name"], "from_port": "Aux Out", "to_port": "EXT"}]
     out["notes"] = [n for n in (sp.get("notes") or []) if n != REV_NOTE]
     out["notes"].insert(next((i + 1 for i, n in enumerate(out["notes"]) if str(n).startswith("BNC Trigger sync")), 0),
-                        "BNC 反向觸發（Test ID 4／5／11／12）：SLAVE 6104B 背板 AUX OUT（Trigger Out）→ MASTER 8208HD EXT"
+                        "BNC 反向觸發（Test ID 3／4／5／11／12）：SLAVE 6104B 背板 AUX OUT（Trigger Out）→ MASTER 8208HD EXT"
                         "（輔 VIN ↓ 觸發、同時觸發主；沒接 → Test ID 11／12 第一個 case 主強制擷取、之後主改回 RSTn ↓，"
                         "Test ID 4／5 判缺資料）")
     return out

@@ -9,6 +9,23 @@
 
 ## 更新紀錄
 
+## 0.145 Test ID 3 兩條觸發線都用：Ramp up 主 RSTn ↑ → 輔 EXT、Ramp down 輔 VIN ↓ 3.0 V → 主 EXT；慢時基強制擷取等收完（2026-12-16）
+
+使用者：「主輔示波器都有觸發線 所有 test id 確認這個功能都能正常」「Test id 3 兩條觸發線需確認」
+
+- **12-16 實機 Test ID 3（PJ2，52 case × 5 輪，跑到第 106 次）確認**：主 → 輔那條（8208HD AUX OUT → 6104B EXT）每次主觸發輔都跟著觸發（上電 50／50、下電 47／47，輔觸發 Y）；但 **反向那條（6104B AUX OUT → 8208HD EXT）Test ID 3 以前沒用到**，Ramp down 一律等主 RSTn ↓——前一個 Ramp up DUT 沒起來（t1 ≥ 990 ms 掉盤）時 RSTn 沒有下降沿，主等不到（#96、#98 ARB 重跑 3 次都沒觸發），慢時基強制擷取又只等 3 s（5 s/div、觸發點第 1.5 格，觸發後要收 42 s）→ 判「強制擷取也沒完成」、整次沒存波形（#8、#10、#96、#98、#99 共 5 次）。
+- **Test ID 3 Ramp down 改輔 VIN ↓ 觸發**（實機；同 Test ID 4 Power Off）：輔 6104B C1 VIN ↓ 3.0 V（U.2 同比例 10.9 V）→ 輔 AUX OUT ──BNC── 主 8208HD EXT，兩台同一瞬間觸發。VIN 一定會掉，DUT 有沒有起來都抓得到。
+  - 時基（新 `ramp_down_vin_timebase`）：觸發點靠左（0.5 格刻度、至少第 1 格），觸發前包住 VIN 穩態 0.8 格 ＋ ramp 開始那段（1.3 × 9 % t1），觸發後包住剩下的 ramp ＋ PLP 撐住 ＋ RSTn ↓ 後 VBUS 放電（1.3 倍，PLP／VBUS 照前幾次量到的學）；主時基跟輔一樣（時間格對齊）。輔 P Mean 量 VIN 開始掉之前那段。
+  - 分析：PLP 撐住時間、RSTn ↓ 後 VBUS 放電改以主 RSTn 掉下去的時間為 0 量（同 Test ID 4 Power Off）；畫面內 RSTn 沒掉（DUT 沒起來）→ 只量 fall time，log 寫原因。
+  - 反向那條線沒接（主沒收到輔 AUX OUT）→ 第一個 Ramp down 主強制擷取、log 提示，之後的 Ramp down 照舊主 RSTn ↓（時基、分析都舊做法）；兩台各自觸發的那次不學 PLP／VBUS 放電。
+  - **Ramp up 照舊**主 RSTn ↑ → 主 AUX OUT → 輔 EXT（RSTn 是上電要看的事件，觸發點第 7.5 格、前面整段 ramp）。
+  - 整輪結束主觸發改回 ③ 設定（同 Test ID 4）；Ramp up／down 交錯時每次 arm 前輔觸發在 EX10 ↔ VIN ↓ 之間切換。
+- **強制擷取（所有 Test ID）**：主 FRTR 後等「觸發後那段收完」（觸發後時間 × 1.3 ＋ 5 s，以前固定 3 s）；輔也一樣（主 FRTR → AUX OUT → 輔 EXT），沒觸發再強制擷取輔時也等收完。慢時基的 Ramp up DUT 沒起來（RSTn 不會升）時強制擷取的波形現在存得下來。
+- 接線圖／接線說明：反向那條 BNC 改寫「Test ID 3／4／5／11／12」，Test ID 3 的接線圖也畫出這條線。
+- P Mean Gate：0.138 起比對用的 key 多了主時基（第 4 欄），開跑設的上電 Gate 還是 3 欄 → 第一個 case 一定重送一次 Gate（`test_short_up_no_change` 從 0.138 起一直失敗）→ 改成 4 欄。
+- 示範模式（SimBus 沒有 EXT）照舊主 RSTn ↓。
+- 測試：`tests/test_tid3_dual_trig.py`（Ramp down 走反向線、U.2 準位、示範／線沒接照舊、Ramp up／down／up 觸發指令切換、新時基包住 ramp＋PLP＋VBUS、Mean gate、RSTn 時間平移、DUT 沒起來、各自觸發不學、強制擷取等 60 s、接線圖）；`test_tid4_vin_trig`／`test_tid12_rev_sync`／`gui_wiring_rev` 的反向線文字改成 3／4／5／11／12。
+
 ## 0.144 Test ID 7 · Noise on VIN 加進本工具：T3AFG／N6705 正弦注入 VIN、每個頻點 Idle＋Workload 強制擷取＋本機 FFT、噪訊中主機開著認碟（2026-12-16）
 
 使用者：「也把 noise on test id 加入」「功能加入 scope ps Ui 內」「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off／test board 跟 T3AG 要有 0.5 時間差」
