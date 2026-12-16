@@ -628,6 +628,39 @@ def health_table(s_head, s_rows, t_head=(), t_rows=(), pre=None):
              "警告溫度時間", "臨界溫度時間"], rows, {})
 
 
+def env_table(s_head, s_rows, t_head=(), t_rows=()):
+    """0.143（12-16 使用者：「su221，gl840，smart 溫度，AEN/Warn 值全共用到所有測試內」「4 corner」）：
+    summary.csv 每個 case 的溫箱 PV／SV、GL840 勾選通道、NVMe SMART 勾選的各組溫度、WCTEMP／CCTEMP、AEN 排成一張表。
+    只記錄不判（AEN 或 SMART 綜合 ≥ WCTEMP → 一頁式總結 WARN，見 _health_warns）。沒有任何值 → None"""
+    sh = {h: i for i, h in enumerate(s_head)}
+    th = {h: i for i, h in enumerate(t_head)}
+    cols = [h for h in s_head if str(h).endswith("°C")] + (["AEN"] if "AEN" in sh else [])
+    if not cols:
+        return None
+
+    def g(r, h, k):
+        i = h.get(k)
+        return r[i] if i is not None and i < len(r) else ""
+    cond = {g(r, th, "序號"): g(r, th, "條件") for r in t_rows}
+    rows = []
+    for r in s_rows:
+        vals = [str(g(r, sh, c)) for c in cols]
+        if not any(v.strip() for v in vals):
+            continue
+        cells = []
+        for c, v in zip(cols, vals):
+            if c == "AEN":
+                cells.append("—" if not v.strip() else ("無" if v.strip() == "無" else f"⚠ {v}"))
+            else:
+                cells.append(v.strip() or "—")
+        seq = g(r, sh, "序號")
+        rows.append([seq, cond.get(seq, "") or g(r, sh, "NVMe 觸發")] + cells)
+    if not rows:
+        return None
+    return ("環境溫度／AEN 每個 case（溫箱 SU-221、GL840、NVMe SMART；°C；只記錄不判，AEN 或 SMART 綜合 ≥ WCTEMP → WARN）",
+            ["序號", "條件"] + [c.replace(" °C", "") for c in cols], rows, {})
+
+
 def seq_order_tables(r_head, r_rows, design=None):
     """12-09 使用者：「Test ID 4 可自動量測 VIN－Each rail time slot；each rail rise time；fall time 嗎？然後按前後排在 report 內」
     → rail_時序整理.csv（railstat）→ 兩張表，依實測先後排：
@@ -1664,6 +1697,12 @@ def _health_warns(s_rows, col, pre=None):
             if prev.get(c) is not None and v > prev[c]:
                 why.append(f"{lab} +{v - prev[c]}（{v}）")
             prev[c] = v
+        aen = str(col(r, "AEN") or "").strip()            # 0.143：AEN（kernel log 非同步事件）
+        if aen and aen != "無":
+            why.append(f"AEN {aen}")
+        hs = str(col(r, "AER／SMART") or "")
+        if "⚠ SMART" in hs:                               # 0.143：SMART 綜合溫度 ≥ WCTEMP（nvmecheck.warn_extra 標的）
+            why.append("SMART 溫度 ≥ WCTEMP")
         if why:
             out[str(col(r, "序號"))] = why
     return out
@@ -2163,6 +2202,13 @@ def build(run_dir, out=None, log=None):
     except Exception as e:  # noqa: BLE001
         if log:
             log(f"⚠ AER／SMART 前後比較表失敗：{type(e).__name__}: {e}")
+    try:                                             # 0.143：溫箱／GL840／SMART 多組溫度、AEN 每個 case
+        et = env_table(s_head, s_rows, t_head, t_rows)
+        if et:
+            tables.append(et)
+    except Exception as e:  # noqa: BLE001
+        if log:
+            log(f"⚠ 環境溫度表失敗：{type(e).__name__}: {e}")
     spk = []
     try:                                             # 0.116：MP5519／Reset 觸發 實測／spec 對比表（只當參考）
         spt, spk = spec_tables(caps)

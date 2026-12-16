@@ -9,6 +9,21 @@
 
 ## 更新紀錄
 
+## 0.143 Abnormal VIN 4 corner：⑤ 溫度環境卡（溫箱 SU-221 0/25/38/50 °C、GL840 10 ch、SMART 多組溫度、AEN），所有 Test ID 與排程共用（2026-12-16）
+
+使用者：「這個 Ui 把 su221，gl840，smart 溫度，AEN/Warn 值全共用到所有測試內，計畫 4 corner 測試（溫度 0/25/38/50）」「Abnormal vin with 4 corner」「GL840 開 10ch 就可以」「要能輸入溫度通道名」「Smart 溫度可以參 all in test 可開多組 smart」「GL840 UI 要多一個安裝 USB driver」「用溫箱…改為啟動溫箱環溫測試要明顯直覺設定」「測試過程多一個目前溫箱溫度/SMART溫度」
+
+- **⑤ 溫度環境卡（新，所有 Test ID 共用；`scope_wave_saver/envcard.py`）**：
+  - **🌡 啟動溫箱環溫測試**（淺橘底大字一列）：溫度點預設 **0/25/38/50 °C**、到溫 ± °C 維持 s（共用元件 `u2core.chamberpanel.AutoBar`，到溫範圍跟 All in Test 同一份）；下面一行寫按開始後會怎麼跑（沒勾／勾了但溫箱沒連／已啟動）；下一列 SU-221 控制列（`CtlBar`）。溫箱從 Test ID 10 參數搬過來，`_tid10_temps` 留成轉呼叫。
+  - **單一 Test ID**：每個溫度點設溫、到溫才跑勾選的 case，每個溫度一個資料夾、一份報告（標題帶溫度）。**Test ID 排程**：每個溫度跑完整個排程再換下一個溫度（一個溫度只等一次到溫）；全部跑完／停止 → 溫箱轉待機。排程摘要寫溫度點進度。
+  - **GL840 10 ch**：通道表（量／CH／名稱可改／熱電偶／目前 °C）用 All in Test 的 `u2core.health.TempPanel`；「連線」（示範 = 模擬）、**「安裝 USB 驅動」**（同 All in Test `u2core.usbdriver.ensure`：libusbK，非管理員跳一次 UAC；連線失敗也提示按它）；連著每 5 s 讀一次；勾「每個 case 記錄」→ 開始前自動連、每個 case 讀一次。
+  - **NVMe SMART 溫度（多組，同 All in Test ③ 功耗）**：綜合＋Temperature Sensor 1～8＋* SSSTC 廠商 SoC／NAND CH0～7（Admin 0xF2，勾了才送、跟 smart-log 同一次往返、Win11 不送）；名稱可改、勾的才記；表格「目前 °C」跟著每次認碟更新。
+  - **AEN／Warn**：每個 case 認碟時一起記 WCTEMP／CCTEMP（id-ctrl，同一條連線讀一次）、AEN（kernel log async event，只列新出現的；解碼同 All in Test spor17）；SMART critical warning／Media errors／Error log／警告／臨界溫度時間原本就有。
+- **頂列溫度標籤**：「🌡 環溫測試 0/25/38/50 °C｜溫箱 25.1 °C（設 25）｜SMART 41 °C」——勾了環溫測試、溫箱連著、認過碟才出現，測試中一直更新（溫箱每 5 s 讀；SMART = 最近一次認碟）；點一下打開 ⑤。
+- **記錄**：summary.csv 加「溫箱 PV／SV °C」「GL840 名稱 °C」、SMART 勾的各組溫度（例「SSD 溫度 (SMART) °C」「SMART SoC °C」）、「WCTEMP °C」「CCTEMP °C」「AEN」；info.json 加 `env`；log 每個 case 一行溫度；「AER／SMART」欄後面加 SMART 溫度（≥ WCTEMP 標 ⚠）與 AEN。
+- **報告**：新表「環境溫度／AEN 每個 case」（放在 AER／SMART 表後面）；一頁式總結 AEN 或 SMART 綜合溫度 ≥ WCTEMP → WARN（只記錄、不判 FAIL）。
+- 測試：`tests/test_env_4corner.py`（SMART 多組／廠商溫度／WCTEMP／AEN 解析與讀法、summary 欄、報告表與 WARN、溫度點）、`tests/gui_env_card.py`（1920×1080 卡片真的顯示、兩張表並排不超出、名稱可改、啟動狀態與頂列標籤、廠商溫度開關、安裝 USB 驅動、排程溫度外圈、示範跑一輪 summary／報告有環境欄）；`gui_tid10_chamber` 改成所有 Test ID 都看得到；`gui_audit_text_clip` 加 ④ 更多、⑤（1920×1080 沒有被切掉的字）。
+
 ## 0.142 ④ 測試主機卡簡化：只留常用的（重開主機／關機／PWR_SW），其他收進「▸ 更多」；碟機資訊框拿掉；主機列只寫作業系統；繼電器改 4 路板 PWR_SW = CH4（2026-12-16）
 
 使用者：「可以把底下電腦控制選單簡化 重開機/關機/PWRSW 都可以留，留這幾次常用的即可」「碟機資訊上面有顯示了 底下是不用了」「電腦主機資訊只要顯示作業系統是那個即可（連線成功顯示）」「PSON 會用 ch1；PWRSW 會用 ch4」「要變更控制 channel 連同 all in test／SPOR UI」「PSON:COM-NC; PWRSW:COM-NO」「未來都是用這顆 relay」（附 4 路 USB 繼電器板照片）

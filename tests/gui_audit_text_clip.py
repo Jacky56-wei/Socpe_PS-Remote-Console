@@ -180,6 +180,19 @@ def main(argv=None):
     app._nvme_toggle()
     pump(app, 2.5)
     take("④ 自動認碟＋碟機資訊")
+    app._host_more_show(True)                                                # 0.142：④「▸ 更多」
+    take("④ ▸ 更多")
+    app._host_more_show(False)
+    app.folds["nvme_cfg"].set_open(False)                                    # 0.143：⑤ 溫度環境（溫箱、GL840、SMART）
+    app.folds["env"].set_open(True)
+    if getattr(app, "env", None) is not None:
+        app.env.connect(wait=True)
+        app.env.auto.on.set(True)
+    pump(app, 1.5)
+    take("⑤ 溫度環境")
+    if getattr(app, "env", None) is not None:
+        app.env.auto.on.set(False)
+    app.folds["nvme_cfg"].set_open(True)
     for k in ("arb", "trig"):
         app.folds[k].set_open(True)
     app.v["folder"].set(tempfile.mkdtemp())
