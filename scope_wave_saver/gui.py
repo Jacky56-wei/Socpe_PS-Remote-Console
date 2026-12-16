@@ -94,7 +94,7 @@ RELAY_MAP_V = "1216"            # 設定檔標記：舊存檔的 PWR_SW 通道�
 # 0.116（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」→ Pattern 預設改 1–10）：設定檔存的是舊預設 → 換新預設
 ARB_OLD_DEFAULTS = {"arb_SV12_pat": "1/2/3/4"}
 # 12-09 使用者：「採用 1 方式」→ 預設改「主機開機瞬間上電」；設定鍵改 nvme_dut_on_v2（舊鍵存的是之前的預設，不沿用）
-SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
+SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "addr_T3AFG", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv_v2", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
              "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each", "nvme_dut_on_v2",
              "rl_sw_ch", "rl_sw_wr", "rl_sw_auto",
@@ -615,9 +615,10 @@ class WaveSaverUI(tk.Tk):
         for m in (MASTER_DEF, SLAVE_DEF):
             self._sv(f"addr_{m}", ADDR[m])
         self._sv("addr_N6705", DEF_ADDR)
+        self._sv("addr_T3AFG", "AUTO")                   # 0.144 Test ID 7 雜訊注入（AUTO = USB 自動找）
         strip = ttk.Frame(body.conn)
         strip.pack(fill="x", pady=(0, 2))
-        items = ((MASTER_DEF, "8208HD", "主"), (SLAVE_DEF, "6104B", "輔"), ("N6705", "N6705", "ARB"))
+        items = ((MASTER_DEF, "8208HD", "主"), (SLAVE_DEF, "6104B", "輔"), ("N6705", "N6705", "ARB"), ("T3AFG", "T3AFG", "雜訊"))
         for m, short, role in items:
             chip = ttk.Frame(strip)
             chip.pack(side="left", padx=(0, 14))
@@ -630,6 +631,11 @@ class WaveSaverUI(tk.Tk):
             ttk.Label(chip, textvariable=self.st_var[m], style="U.Muted.TLabel").pack(side="left", padx=(4, 0))
             self.rows[m] = type("Chip", (), {"dot": dot, "model": m})()
             self.Tip(chip, lambda m=m, s=short: (self.idn_var[m].get() or self.st_var[m].get() or s))
+        # 0.144：T3AFG 只有 Test ID 7（Noise on VIN）用 → 選 Test ID 7 才連線（平常不在背景一直重試）
+        self.st_var["T3AFG"].set("Test ID 7 才連")
+        self.Tip(self.rows["T3AFG"].dot.master, lambda: (self.idn_var["T3AFG"].get() or
+                                                         "Teledyne T3AFG120 訊號產生器：Test ID 7 Noise on VIN 用，經 AC 耦合把正弦疊到 VIN；"
+                                                         "選 Test ID 7 才自動連線（USB 自動找；位址在 ⚙ 位址）"))
         # 測試主機（Windows w2agent／Linux u2agent）：開程式就背景自動連線（u2core.pclink，同 All in Test）
         self.host_chip = ttk.Frame(strip)
         self.host_chip.pack(side="left", padx=(0, 14))
@@ -665,7 +671,7 @@ class WaveSaverUI(tk.Tk):
         w.geometry(f"{min(1400, self.winfo_screenwidth() - 80)}x{min(960, self.winfo_screenheight() - 80)}+40+20")
         self._conn_win = w
         for m, title in ((MASTER_DEF, TITLE_M[MASTER_DEF]), (SLAVE_DEF, TITLE_M[SLAVE_DEF]),
-                         ("N6705", "Keysight N6705（ARB 電源）")):
+                         ("N6705", "Keysight N6705（ARB 電源）"), ("T3AFG", "Teledyne T3AFG120（Test ID 7 雜訊注入）")):
             lf = ttk.LabelFrame(w, text=f" {title} ", padding=8)
             lf.pack(fill="x", padx=12, pady=4)
             r = ttk.Frame(lf)
@@ -673,6 +679,11 @@ class WaveSaverUI(tk.Tk):
             ttk.Label(r, text="VISA").pack(side="left")
             ttk.Entry(r, textvariable=self.v[f"addr_{m}"], width=56, font=("Consolas", 9)).pack(
                 side="left", padx=6, fill="x", expand=True)
+            if m == "T3AFG":                                 # 0.144：平常不連，這裡可以先連
+                ttk.Button(r, text="連線", style="U.Small.TButton", command=lambda: self._fg_start(restart=True)).pack(side="left")
+                ttk.Label(lf, text="AUTO = USB 自動找（Siglent／Teledyne T3AFG）；只有 Test ID 7 用，選 Test ID 7 時自動連線。"
+                                   "連線時先關輸出（安全）",
+                          style="U.Muted.TLabel").pack(anchor="w", pady=(4, 0))
             ttk.Label(lf, textvariable=self.idn_var[m], style="U.Muted.TLabel").pack(anchor="w", pady=(4, 0))
             if self.demo:
                 ttk.Button(lf, text="模擬拔 USB 5 s（示範）", style="U.Small.TButton",
@@ -715,6 +726,7 @@ class WaveSaverUI(tk.Tk):
         ("SV3", "Test ID 3", "Voltage ramp", "▲", "#1a7f37"),
         ("SV4", "Test ID 4", "Power sequence", "⇅", "#1f6feb"),      # 12-09 使用者：「Power sequence 也加入」
         ("SV5", "Test ID 5", "Reset IC 階梯", "▤", "#8250df"),
+        ("SV7", "Test ID 7", "Noise on VIN", "∿", "#9a6700"),     # 0.144：T3AFG／N6705 正弦注入 ＋ FFT
         ("SV10", "Test ID 10", "Voltage margin", "≡", "#0969da"),
         ("SV11", "Test ID 11", "Instant ON/OFF", "⚡", "#0550ae"),
         ("SV12", "Test ID 12", "Brownout", "▼", "#bc4c00"),
@@ -807,6 +819,9 @@ class WaveSaverUI(tk.Tk):
         self.arb_tid = ttk.Frame(self.arb_body)
         self.arb_par = ttk.Frame(self.arb_tid)
         self.arb_par.pack(fill="x", pady=(4, 0))
+        self.v_n7 = tk.StringVar(self, value="")         # 0.144 Test ID 7 說明列（選 Test ID 7 才 pack）
+        self.lb_n7 = ttk.Label(self.arb_tid, textvariable=self.v_n7, foreground="#9a6700", justify="left")
+        TF.autowrap(self.lb_n7, pad=16)
         # -- case 表（2026-12-02 使用者：「這個不是很多個 test case」→ 每個 Test ID 的 case 一列，可勾選要跑哪些）
         cb_bar = ttk.Frame(self.arb_tid)
         cb_bar.pack(fill="x", pady=(4, 0))
@@ -860,6 +875,8 @@ class WaveSaverUI(tk.Tk):
         tv.tag_configure("st_run", foreground=ERR_C[0], background=ERR_C[1], font=(self.fam, 10, "bold"))
         tv.tag_configure("st_pass", foreground=PASS_C[0])
         tv.tag_configure("st_fail", foreground=FAIL_C[0])
+        tv.tag_configure("st_na", foreground="#57606a")              # 0.144 Test ID 7：N/A（不注入／超出範圍）
+        tv.tag_configure("st_env", foreground="#9a6700")             # 0.144 Test ID 7：注入不到位（測試環境 ERROR）
         tbox.pack(fill="both", expand=True, pady=(2, 0))
         tv.bind("<Button-1>", self._case_click, add="+")
         tv.bind("<<TreeviewSelect>>", lambda _e: self._arb_changed())
@@ -918,7 +935,7 @@ class WaveSaverUI(tk.Tk):
         self._style_ch_btns()
 
     # ---- Test ID 排程（2026-12-08 使用者：「可以多一個功能加入 test id 排程嗎」「UI 給我一個可以加入 test id 的功能，晚上可以放下去跑」）
-    SCHED_TIDS = ("SV3", "SV4", "SV5", "SV10", "SV11", "SV12", "SV13")
+    SCHED_TIDS = ("SV3", "SV4", "SV5", "SV7", "SV10", "SV11", "SV12", "SV13")
     # 12-08 使用者：「每個 test id 要有預估完成時間」→ 每次擷取估多久（還沒實測時用；跑起來後改用這次實測的平均）
     SCHED_CAP_HOST_S = 80.0     # 主機關著上電：OS 關機＋斷電＋DUT 放電＋ARB／擷取／存檔＋開機約 50 s＋認碟（12-08 實機 1:18～1:20）
     SCHED_CAP_S = 15.0          # 不重開主機：ARB／擷取／存檔＋rescan
@@ -966,7 +983,7 @@ class WaveSaverUI(tk.Tk):
             m = re.fullmatch(r"(?:SV|TID|Test\s*ID)?\s*(\d+)\s*(?:[×xX*]\s*(\d+)\s*(?:次)?)?", tok, re.I)
             key = f"SV{int(m.group(1))}" if m else None
             if key not in self.SCHED_TIDS:
-                raise ValueError(f"看不懂「{tok}」（Test ID 只能是 3／4／5／10／11／12／13，例 10×3）")
+                raise ValueError(f"看不懂「{tok}」（Test ID 只能是 3／4／5／7／10／11／12／13，例 10×3）")
             n = int(m.group(2)) if m.group(2) else 1
             if n <= 0:
                 raise ValueError(f"「{tok}」循環次數要 ≥ 1")
@@ -1124,7 +1141,7 @@ class WaveSaverUI(tk.Tk):
     def _sched_add(self):
         key = self.v["arb_tpl"].get()
         if key not in self.SCHED_TIDS:
-            self.v_status.set("✗ 排程只能加 Test ID 3／5／10／11／12（自訂 ARB 不行）")
+            self.v_status.set("✗ 排程只能加 Test ID 3／4／5／7／10／11／12／13（自訂 ARB 不行）")
             return
         try:
             n = max(1, int(float(self.v["arb_loops"].get())))
@@ -1341,6 +1358,11 @@ class WaveSaverUI(tk.Tk):
             key = "SV3"
         self.v["arb_tpl"].set(key)
         self._names_now = names_for(key)                 # 0.117：Test ID 13 輔 C4 = PWRDIS（背景執行緒讀這份）
+        if key == "SV7" and hasattr(self, "fg_link"):    # fg_link 在 _make_links 建（UI 建好、儀器開始連線之後）
+            try:
+                self._fg_start()                          # 0.144 Test ID 7：T3AFG 這時才連線
+            except Exception as e:  # noqa: BLE001
+                self.log(f"⚠ T3AFG 連線啟動失敗：{type(e).__name__}: {e}")
         if getattr(self, "tv_case", None) is not None:
             self.tv_case.selection_remove(*self.tv_case.selection())
         if not keep_slope:
@@ -1556,6 +1578,36 @@ class WaveSaverUI(tk.Tk):
                 "PWRDIS IO（N6705 CH3 輸出，用電壓探棒）；程式自動打開 C4、通道名稱＋Label 改 PWRDIS、單位 V。"
                 "跑完自動改回 IBUS（關閉）；之後要量 IBUS 再把電流探棒接回 C4。"))
             lb.grid(row=(len(T.FIELDS.get(tpl, [])) + 3) // 4 * 2, column=0, columnspan=4, sticky="w", pady=(2, 4))
+        lb = getattr(self, "lb_n7", None)              # 0.144 Test ID 7：注入來源（依 VIN 自動分 M.2／U.2）＋ 測試板 ＋ 接線提醒
+        if lb is not None:                             # 只建一次（參數格每次切 Test ID 會重建，說明列不跟著建，免得 autowrap 綁到舊的）
+            if tpl == T.NOISE:
+                lb.pack(fill="x", after=self.arb_par, pady=(2, 4))
+                self._n7_text()
+            else:
+                lb.pack_forget()
+
+    def _n7_text(self):
+        """Test ID 7 參數下面的說明（VIN 改了跟著換：M.2 全頻 T3AFG；U.2 ≤ 150 kHz N6705 正弦、以上 T3AFG）"""
+        if not hasattr(self, "v_n7"):
+            return
+        try:
+            from . import noise7 as NZ
+            _tpl, p = self._arb_params()
+            ln = getattr(self, "fg_link", None)
+            fg = ("已連線" if ln is not None and ln.up else "連線中" if ln is not None and ln.state == "connecting" else "未連線")
+            bch, gap = NZ.board_ch(p), NZ.board_gap(p)
+            brd = (f"Ripple 測試板：USB 繼電器 CH{bch}（COM–NO，吸合 = ON），T3AFG 注入的頻點測試板先開、{gap:g} s 後 T3AFG 輸出 ON；"
+                   f"T3AFG 先關、{gap:g} s 後測試板關（N6705 注入、Initial 不開）。\n" if bch is not None else
+                   "Ripple 測試板：不控制（relay CH 填 0）。\n")
+            self.v_n7.set(
+                f"注入：{NZ.freq_line(p)}\n" + brd +
+                f"接線：T3AFG CH1 →（AC 耦合治具）→ DUT VIN；N6705 CH1 供 VIN（整輪一直有電、測試主機開著）；T3AFG 目前{fg}。"
+                f"每個頻點：注入 → 停留 → Idle 強制擷取（兩台 {NZ.TDIV_S * 1e3:g} ms/div）＋ 本機 FFT"
+                + ("→ fio Workload 再擷取一次 ＋ FFT" if NZ.wl_on(p) else "") +
+                " → 噪訊中主機開著 rescan（PCIe link／SMART）→ 關注入。判定同 All in Test：噪訊中 link 掉／降速 = FAIL；"
+                "VIN 實測注入不到位（目標 0.5–1.5 倍外）= 測試環境 ERROR；有填 FFT 衰減下限才判 FFT。")
+        except Exception as e:  # noqa: BLE001
+            self.v_n7.set(f"（Test ID 7 說明讀不到：{e}）")
 
     # ---- 溫箱 SU-221（12-07 使用者：「在 DC margin 加入 SU-221 0/25/50 degree 控制，會量三種溫度下的 DC margin」）
     # 0.143（12-16 使用者：「這個 Ui 把 su221，gl840，smart 溫度，AEN/Warn 值全共用到所有測試內，計畫 4 corner 測試（溫度 0/25/38/50）」
@@ -1755,6 +1807,9 @@ class WaveSaverUI(tk.Tk):
         tpl, p, rows = self._case_list()
         if not rows:
             return []
+        if tpl == T.NOISE:                                  # 0.144 Test ID 7：正弦注入（T3AFG／N6705），沒有 ARB 點可匯出
+            self.v_status.set("Test ID 7 Noise on VIN 是正弦注入（T3AFG／N6705），沒有 ARB 點可匯出；頻點改「注入頻率」欄")
+            return []
         asked = folder is None and xlsx is None             # 從按鈕來（跳存檔對話框）才顯示完成訊息
         if asked:
             tid = os.path.splitext(T.case_csv_name(tpl, 1))[0].rsplit("_Case", 1)[0]
@@ -1799,6 +1854,8 @@ class WaveSaverUI(tk.Tk):
                 return []
         ch, groups, skip, n = self._arb_sel_ch(), [], [], 0
         for tpl in T.TESTIDS:
+            if tpl == T.NOISE:                              # 0.144 Test ID 7 沒有 ARB 點（正弦注入）
+                continue
             try:
                 p = self._arb_params_for(tpl)
                 cases = []
@@ -1892,7 +1949,7 @@ class WaveSaverUI(tk.Tk):
 
         def get_ctx(tpl):
             if tpl not in ctx:
-                if tpl not in T.TESTIDS:
+                if tpl not in T.TESTIDS or tpl == T.NOISE:      # 0.144 Test ID 7 沒有 ARB 點可匯入
                     ctx[tpl] = None
                 else:
                     pp = self._arb_params_for(tpl)
@@ -1990,6 +2047,9 @@ class WaveSaverUI(tk.Tk):
         tpl, p, rows = self._case_list()
         row = next((r for r in rows if r[0] == idx), None)
         if row is None or tpl not in T.TESTIDS:
+            return None
+        if tpl == T.NOISE:                                  # 0.144 Test ID 7：雙擊不編 ARB（正弦注入）
+            self.v_status.set("Test ID 7 的頻點、注入量在上面參數改（注入頻率／T3AFG Vpp／N6705 Vpp），沒有 ARB 可編")
             return None
         ch = self._arb_sel_ch()
         cfg = T.build(tpl, p, ch=ch, idx=idx)
@@ -2111,12 +2171,20 @@ class WaveSaverUI(tk.Tk):
                 self._case_fill()
             except Exception as e:  # noqa: BLE001
                 msgs.append(str(e))
+        if tpl == T.NOISE:
+            self._n7_text()
         if a is not None:
             try:
-                c0 = T.build(a["chans"][0]["tpl"], a["chans"][0]["p"], ch=ch, idx=0)
-                sums.append(f"CH{ch} {T.TPL_NAME[tpl]} · {AM.SHAPE_NAME.get(c0.shape, c0.shape)} · "
-                            f"{AM.duration(c0) * 1e3:.1f} ms" + (f" × {c0.repeat}" if c0.repeat > 1 else "")
-                            + (f" · {a['nsweep']} case" if a["nsweep"] > 1 else ""))
+                if tpl == T.NOISE:                     # 0.144 Test ID 7：正弦連續輸出，ARB 長度沒意義 → 寫停留／段數
+                    from . import noise7 as NZ
+                    p0 = a["chans"][0]["p"]
+                    sums.append(f"CH{ch} {T.TPL_NAME[tpl]} · 每頻點停留 {NZ.dwell_s(p0):g} s · "
+                                + ("Idle＋Workload" if NZ.wl_on(p0) else "只量 Idle") + f" · {a['nsweep']} case")
+                else:
+                    c0 = T.build(a["chans"][0]["tpl"], a["chans"][0]["p"], ch=ch, idx=0)
+                    sums.append(f"CH{ch} {T.TPL_NAME[tpl]} · {AM.SHAPE_NAME.get(c0.shape, c0.shape)} · "
+                                f"{AM.duration(c0) * 1e3:.1f} ms" + (f" × {c0.repeat}" if c0.repeat > 1 else "")
+                                + (f" · {a['nsweep']} case" if a["nsweep"] > 1 else ""))
             except Exception:  # noqa: BLE001
                 pass
             try:
@@ -4386,10 +4454,48 @@ class WaveSaverUI(tk.Tk):
         self.psu = Link("N6705", fac, log=self.log, on_state=lambda *a: self.q_ui.put(("link",) + a),
                         on_setup=self._psu_setup, name="N6705")
         self.psu.start()
+        self.fg_link = None                          # 0.144 Test ID 7：T3AFG 選 Test ID 7 才連（_fg_start）
+        if self.v["arb_tpl"].get() == "SV7":
+            self._fg_start()
         self._host_start()                           # 測試主機（w2agent／u2agent）開程式就自動連線
         if self.v["nvme_on"].get() and self.demo:
             self.after(300, self._nvme_now)
         self.after(1500, self._live_tick)
+
+    def _fg_start(self, restart=False):
+        """0.144 Test ID 7：T3AFG 背景連線（示範 → SimT3AFG，輸出 ON 時在模擬示波器的 VIN 疊正弦）"""
+        from . import noise7 as NZ
+        from .link import Link
+        ln = getattr(self, "fg_link", None)
+        if ln is not None and not restart:
+            ln._spawn()
+            return ln
+        if ln is not None:
+            try:
+                ln.close()
+            except Exception:  # noqa: BLE001
+                pass
+        addr = self.v["addr_T3AFG"].get().strip() if "addr_T3AFG" in self.v else "AUTO"
+        fac = (lambda: NZ.SimT3AFG(addr, log=self.log, bus=self.bus)) if self.demo else (lambda: NZ.T3AFG(addr, log=self.log))
+        self.fg_link = Link("T3AFG", fac, log=self.log, on_state=lambda *a: self.q_ui.put(("link",) + a),
+                            on_setup=self._fg_setup, name="T3AFG")
+        self.fg_link.start()
+        return self.fg_link
+
+    def _fg_setup(self, dev, first):
+        """T3AFG 連線 / 重連後：輸出確認 OFF（open 已送）→ 對時（u2core.timesync：手冊有指令才送）"""
+        from .link import is_link_error
+        tag = "" if first else "（重連後）"
+        try:
+            st = dev.output_state()
+            self._bg("T3AFG", "輸出確認 OFF" + tag, st is not True, "讀回 OFF" if st is False else "讀不到輸出狀態" if st is None else "仍是 ON")
+            from u2core import timesync
+            msg = timesync.sync(dev.q, dev.w, dev.idn)
+            self._bg("T3AFG", "對時（中控電腦時間）" + tag, "失敗" not in msg and "未當成成功" not in msg, msg)
+        except Exception as e:  # noqa: BLE001
+            if is_link_error(e):
+                raise
+            self._bg("T3AFG", "連線設定" + tag, False, f"{type(e).__name__}: {e}")
 
     def _psu_setup(self, dev, first):
         """N6705 連線 / 重連後：*CLS → 記下有模組的通道 → 對時（u2core.timesync）。不動輸出 / ARB（安全）"""
@@ -4492,7 +4598,8 @@ class WaveSaverUI(tk.Tk):
             step("讀回 H/V 設定 → UI", lambda: self._read_hv(m, dev))
 
     def _on_link(self, m, state, detail):
-        role = "ARB 電源" if m == "N6705" else "MASTER 主" if m == self.master_model.get() else "SLAVE 輔"
+        role = ("ARB 電源" if m == "N6705" else "Test ID 7 雜訊注入" if m == "T3AFG"
+                else "MASTER 主" if m == self.master_model.get() else "SLAVE 輔")
         lb = self.bg_warn.get(m)
         if state == "up":
             self.st_var[m].set(f"已連線 · {role}")
@@ -4510,7 +4617,9 @@ class WaveSaverUI(tk.Tk):
             self.rows[m].dot.set("#999999" if state != "up" else PASS_C[0])
         except Exception:  # noqa: BLE001
             pass
-        if m != "N6705" and not (self.cap and self.cap.running):
+        if m == "T3AFG" and self.v.get("arb_tpl") is not None and self.v["arb_tpl"].get() == "SV7":
+            self._n7_text()
+        if m not in ("N6705", "T3AFG") and not (self.cap and self.cap.running):
             self._sync_pill()
             ups = [k for k, ln in self.links.items() if ln.up]
             self.v_status.set("兩台已連線，待命" if len(ups) == 2 else
@@ -4649,6 +4758,12 @@ class WaveSaverUI(tk.Tk):
             self.v_arb_msg.set("✗ N6705 還沒連線（背景重連中）")
             self.v_status.set("✗ N6705 還沒連線（背景重連中）")
             return
+        why = self._fg_needed(arb)                        # 0.144 Test ID 7：要用 T3AFG 注入的頻點 → T3AFG 要連得上
+        if why:
+            self.v_arb_msg.set(f"✗ {why}")
+            self.v_status.set(f"✗ {why}")
+            self.log(f"✗ {why}")
+            return
         try:
             n = int(float(self.v["arb_loops"].get())) if loops is None else int(loops)
         except ValueError:
@@ -4665,6 +4780,73 @@ class WaveSaverUI(tk.Tk):
             self._temp_run(ch, temps, arb, count)
             return
         self.start_capture(count=count, arb=arb)
+
+    def _fg_needed(self, arb):
+        """Test ID 7：勾選的頻點有 T3AFG 注入、T3AFG 又不是已連線／連線中 → 原因字串；沒問題 → """""
+        x = ((arb or {}).get("chans") or [{}])[0]
+        if x.get("tpl") != "SV7":
+            return ""
+        from . import hostpower as HP
+        from . import noise7 as NZ
+        bch = NZ.board_ch(x.get("p") or {})
+        if bch is not None:                               # 12-16：Ripple 測試板繼電器（4 路板：CH1 PS_ON#、CH4 PWR_SW）
+            if bch == HP.ch_override(self.v["rl_sw_ch"].get()):
+                return f"Test ID 7 的 Ripple 測試板 relay 選 CH{bch}，跟 ④ PWR_SW 同一路 → 請改別路（例 CH2／CH3）"
+            if bch == self._pson_ch():
+                return f"Test ID 7 的 Ripple 測試板 relay 選 CH{bch}，這一路是 All in Test 的 PS_ON# → 請改別路（例 CH2／CH3）"
+            if not self.demo and self.pclink is None:
+                return "Test ID 7 的 Ripple 測試板 relay 要用 USB 繼電器，但共用設定還沒載入（④ 測試主機連線）；不控制請填 0"
+        cs = NZ.tid_cases(x.get("p") or {})
+        sel = [cs[i] for i in (arb.get("cases") or range(len(cs))) if 0 <= i < len(cs)]
+        need = [c["freq_label"] for c in sel if c.get("src") == "fgen"]
+        if not need:
+            return ""
+        ln = getattr(self, "fg_link", None) or self._fg_start()
+        if ln.up or ln.state == "connecting":
+            return ""                                     # 連線中 → 開始後最多等 15 s
+        return (f"Test ID 7 的 {need[0]}{'…' if len(need) > 1 else ''} 等 {len(need)} 個頻點要用 T3AFG 注入，T3AFG 還沒連線"
+                f"（{(ln.detail or '連線中')[:80]}）— 確認 T3AFG 開機、USB 接好（⚙ 位址可改 VISA）")
+
+    def _board_fn(self, arb):
+        """0.144 Test ID 7（12-16「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off」）：
+        → fn(on, log) → 說明；Test ID 7 有設測試板通道才有，其他 → None。接 COM–NO（吸合 = 測試板 ON；繼電器板沒電 = OFF）。
+        實機：同一時間只跑一個繼電器動作、跟 PWR_SW 至少隔 hostpower.RELAY_GAP_S（同 PWR_SW 的規則），切完讀回整塊板。"""
+        x = (((arb or {}).get("chans") or [{}])[0]) if arb else {}
+        if x.get("tpl") != "SV7":
+            return None
+        from . import hostpower as HP
+        from . import noise7 as NZ
+        ch = NZ.board_ch(x.get("p") or {})
+        if ch is None:
+            return None
+        if self.demo:
+            self._sim_board = getattr(self, "_sim_board", None) or []
+
+            def sim(on, log):
+                self._sim_board.append((time.monotonic(), bool(on)))
+                return f"（示範）CH{ch} {'吸合' if on else '釋放'}"
+            return sim
+        S = getattr(self.pclink, "S", None) or self._chamS()
+
+        def real(on, log):
+            from u2core import usbrelay as UR
+            with HP.acting(f"Ripple 測試板 {'ON' if on else 'OFF'}", wait=True, ch=ch, log=log):
+                try:
+                    r = HP.open_relay(S, ch, "NO")
+                except HP.RelayChannelError as e:
+                    raise RuntimeError(f"繼電器板只有 {e.nch} 路，Ripple 測試板 relay 選 CH{ch} → Test ID 7 參數改 CH1–{e.nch}"
+                                       "（不能跟 PWR_SW／PS_ON 同一路）") from e
+                try:
+                    r.on_note = log
+                    r.set_relay(UR.energize_for(bool(on), "NO"))
+                    g = HP._guard_notes(r)
+                    return f"{HP.relay_name(r)} CH{ch} {'吸合' if on else '釋放'}" + (f"；{g}" if g else "")
+                finally:
+                    try:
+                        r.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        return real
 
     def start_capture(self, count=None, arb=None, temp=None):
         from .capture import Capture
@@ -4697,6 +4879,8 @@ class WaveSaverUI(tk.Tk):
                            emit=lambda k, d: self.q_ui.put(("cap", k, d)), psu=self.psu if arb else None)
         if env is not None:
             self.cap.env_fn = env.snapshot                # 每個 case 讀溫箱 PV／SV、GL840（擷取執行緒）
+        self.cap.fg = getattr(self, "fg_link", None)      # 0.144 Test ID 7：T3AFG 注入
+        self.cap.board_fn = self._board_fn(arb)           # 0.144 Test ID 7：Ripple 測試板繼電器（比 T3AFG 早開、晚關）
         n = cfg["count"]
         self.pb.configure(mode="determinate" if n > 0 else "indeterminate", maximum=max(n, 1), value=0)
         if n <= 0:
@@ -4720,7 +4904,10 @@ class WaveSaverUI(tk.Tk):
 
     def _wiring_spec(self, cfg):
         from . import wiringspec as WS
-        addr = {k: (self.v[f"addr_{k}"].get() if f"addr_{k}" in self.v else "") for k in ("8208HD", "6104B", "N6705")}
+        addr = {k: (self.v[f"addr_{k}"].get() if f"addr_{k}" in self.v else "") for k in ("8208HD", "6104B", "N6705", "T3AFG")}
+        ln = getattr(self, "fg_link", None)                # 0.144：T3AFG 實際連上的 VISA（AUTO 找到的）
+        if ln is not None and ln.up and getattr(ln.dev, "addr", ""):
+            addr["T3AFG"] = ln.dev.addr
         addr["host"] = str((cfg.get("nvme") or {}).get("host") or "")
         relay = {"ch": self.v["rl_sw_ch"].get() if "rl_sw_ch" in self.v else "",
                  "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "backend": "USB 繼電器",
@@ -4988,6 +5175,12 @@ class WaveSaverUI(tk.Tk):
             nvr = (nv or {}).get("result") if isinstance(nv, dict) else None
             if d.get("missed"):
                 self._case_mark(self._run_case, f"✗ 未觸發 {self._mmss(self._run_t0)}", "st_fail")
+            elif d.get("verdict"):                         # 0.144 Test ID 7：噪訊中 link ＋ 注入 ＋ FFT 的綜合判定
+                vd = str(d["verdict"])
+                lk = (nv or {}).get("link", "") if isinstance(nv, dict) else ""
+                txt = {"PASS": "✓ PASS", "FAIL": "✗ FAIL", "ERROR": "! 環境 ERROR"}.get(vd, "— " + vd)
+                self._case_mark(self._run_case, f"{txt} {lk} {self._mmss(self._run_t0)}".replace("  ", " "),
+                                {"PASS": "st_pass", "FAIL": "st_fail", "ERROR": "st_env"}.get(vd, "st_na"))
             else:
                 ok = nvr in (None, "", "OK")
                 lk = (nv or {}).get("link", "") if isinstance(nv, dict) else ""
@@ -5194,7 +5387,8 @@ class WaveSaverUI(tk.Tk):
                 self.cap.th.join(3.0)                 # 等 N6705 安全中止送完
         # 2026-12-04 本機：6104B 背景重連卡在 VISA（USB 找不到／別的 VISA 工具在掃描），按 ✕ 關程式整個畫面卡死，
         # 只能工作管理員結束 → 關儀器、放開測試主機改在背景做，最多等 QUIT_WAIT_S 秒，卡住也照樣關視窗、結束程式
-        links = list(self.links.values()) + ([self.psu] if self.psu else [])
+        links = list(self.links.values()) + ([self.psu] if self.psu else []) + \
+            ([self.fg_link] if getattr(self, "fg_link", None) is not None else [])      # 0.144 T3AFG
         pcl = self.pclink
 
         def close_all():

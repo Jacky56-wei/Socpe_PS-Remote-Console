@@ -1,0 +1,447 @@
+# -*- coding: utf-8 -*-
+"""0.144 Test ID 7 · Noise on VIN（scope_wave_saver/noise7.py）：頻點／注入來源、本機 FFT（跟 All in Test id7fft 同結果）、
+PCIe link 判定、T3AFG 指令、Workload 指令、報告表、接線圖、示範波形。
+
+    U2_TOOL_DIR=<Autotest_tool> python -m pytest tests/test_noise7.py
+"""
+from __future__ import annotations
+
+import os
+import sys
+import unittest
+
+_ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+if _ROOT not in sys.path:
+    sys.path.insert(0, _ROOT)
+
+from scope_wave_saver import tooldir  # noqa: E402
+
+tooldir.setup()
+try:
+    import numpy as np
+    from scope_wave_saver import arbtpl as T
+    from scope_wave_saver import noise7 as NZ
+    from scope_wave_saver import nvmecheck as NV
+    from u2core import id7fft as FFT
+    from u2core import vinsv as SV
+    HAVE = True
+except Exception as _e:  # noqa: BLE001
+    HAVE, _WHY = False, str(_e)
+
+
+def _p(**kw):
+    p = {k: d for k, _l, d, _u, _s in T.FIELDS["SV7"]}
+    p.update(kw)
+    return p
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class CasesTest(unittest.TestCase):
+    def test_template_registered(self):
+        self.assertIn("SV7", T.TESTIDS)
+        self.assertEqual(T.NOISE, "SV7")
+        self.assertIn("Noise on VIN", T.TPL_NAME["SV7"])
+
+    def test_default_30_cases_same_numbers_as_all_in_test(self):
+        cs = NZ.tid_cases(_p())
+        self.assertEqual(len(cs), len(SV.ID7_CASES))
+        for c, (no, f, _lab) in zip(cs, SV.ID7_CASES):
+            self.assertEqual(c["case"], f"{int(no):02d}")
+            self.assertEqual(c["freq_hz"], None if f is None else float(f))
+        self.assertEqual(cs[0]["src"], None)                       # 00 Initial 不注入
+        self.assertIn("不加干擾", cs[0]["point"])
+
+    def test_m2_all_t3afg(self):
+        """M.2（VIN 3.3 V）：全頻 T3AFG（同 vinsv.id7_source）"""
+        for c in NZ.tid_cases(_p(vin="3.3"))[1:]:
+            src, vpp = SV.id7_source(c["freq_hz"], 3.3)
+            self.assertEqual((c["src"], c["vpp_v"]), (src, vpp))
+            self.assertEqual(c["src"], "fgen")
+
+    def test_u2_split_150k(self):
+        cs = {c["freq_label"]: c for c in NZ.tid_cases(_p(vin="12"))}
+        self.assertEqual(cs["1K"]["src"], "n6705")
+        self.assertEqual(cs["150K"]["src"], "n6705")
+        self.assertEqual(cs["220K"]["src"], "fgen")
+        self.assertAlmostEqual(cs["1K"]["vpp_v"], SV.id7_source(1e3, 12.0)[1])
+        self.assertAlmostEqual(cs["220K"]["vpp_v"], SV.id7_source(220e3, 12.0)[1])
+
+    def test_overrides_and_extra_freq(self):
+        cs = NZ.tid_cases(_p(vin="3.3", freq="Initial/1K/25K/20M", fg_mv="100"))
+        self.assertEqual([c["case"] for c in cs], ["00", "01", "30", "29"])   # 表外 25K 接在 29 後
+        self.assertAlmostEqual(cs[1]["vpp_v"], 0.1)
+        with self.assertRaises(ValueError):
+            NZ.parse_freq("abc")
+
+    def test_fg_out_vpp_gain_and_limit(self):
+        self.assertAlmostEqual(NZ.fg_out_vpp(_p(gain="0.5"), 0.12), 0.24)
+        with self.assertRaises(ValueError):
+            NZ.fg_out_vpp(_p(gain="0.01"), 0.12)               # 12 Vpp > 2 Vpp 安全上限
+
+    def test_n6705_sin_config(self):
+        c = NZ.arb_cfg(1, _p(vin="12"), 2200.0, "n6705", 0.96)
+        self.assertEqual(c.shape, "SIN")
+        self.assertTrue(c.continuous)
+        self.assertEqual(c.params["SIN"], {"v0": 0.48, "v1": 12.0, "f": 2200.0})
+        d = NZ.arb_cfg(1, _p(vin="3.3", dwell="2s"), 2200.0, "fgen", 0.12)
+        self.assertEqual(d.shape, "UDEF")
+        self.assertAlmostEqual(d.steps[0][0], 3.3)
+
+    def test_case_rows_length_is_dwell(self):
+        rows = T.case_rows("SV7", _p(dwell="3s"))
+        self.assertEqual(len(rows), 30)
+        self.assertTrue(all(abs(r[4] - 3.0) < 1e-9 for r in rows))
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class FftTest(unittest.TestCase):
+    def _sig(self, f=10e3, amp=0.06, n=4096, fs=2e6, dc=3.3, seed=1):
+        rng = np.random.default_rng(seed)
+        t = np.arange(n) / fs
+        y = dc + amp * np.sin(2 * np.pi * f * t) + rng.normal(0, 0.002, n)
+        return t, y
+
+    def test_same_as_all_in_test(self):
+        """numpy 版 spectrum／analyze 跟 All in Test id7fft.pc_spectrum／analyze 同結果"""
+        for f in (1e3, 10e3, 150e3, 470e3):
+            t, y = self._sig(f=f)
+            mine = NZ.analyze(NZ.spectrum(t, y), f)
+            fr, mg = FFT.pc_spectrum(list(t), list(y))
+            ref = FFT.analyze(fr, mg, f)
+            for k in ("f_peak", "amp_peak", "f_at_inj", "amp_at_inj"):
+                self.assertIsNotNone(mine[k], k)
+                self.assertAlmostEqual(mine[k], ref[k], delta=abs(ref[k]) * 1e-9 + 1e-12, msg=f"{k} @ {f:g} Hz")
+
+    def test_amplitude_close_to_injected(self):
+        t, y = self._sig(f=22e3, amp=0.06)
+        a = NZ.analyze(NZ.spectrum(t, y), 22e3)["amp_at_inj"]
+        self.assertAlmostEqual(a, 0.06, delta=0.06 * 0.1)
+
+    def test_measure_atten_and_base(self):
+        t, vin = self._sig(f=10e3, amp=0.06)
+        _t, vbus = self._sig(f=10e3, amp=0.006, dc=12.0, seed=2)
+        sigs = {"VIN": (t, vin, "B", 1), "VBUS": (t, vbus, "B", 2)}
+        base = NZ.base_amps({"VIN": (t, self._sig(amp=0.0)[1], "B", 1)}, [10e3])
+        d = NZ.measure(sigs, 10e3, limit_db=10.0, base=base)
+        f = {x["src"]: x for x in d["ffts"]}
+        self.assertAlmostEqual(f["VBUS"]["atten_db"], 20.0, delta=1.0)
+        self.assertEqual(f["VBUS"]["verdict"], "PASS")
+        self.assertIn("err", f["CORE"])                         # 沒有這個訊號 → N/A
+        self.assertIsNotNone(f["VIN"]["base"]["delta_db"])
+        self.assertIn("VBUS", d["vpp"])                         # Ripple Vp-p 表的電源軌（vinsv.ID7_RAILS）
+        self.assertAlmostEqual(NZ.vin_vpp(sigs), 120.0, delta=15.0)
+        d2 = NZ.measure(sigs, 10e3, limit_db=30.0)
+        self.assertEqual({x["src"]: x for x in d2["ffts"]}["VBUS"]["verdict"], "FAIL")
+
+    def test_rows_multi_accepts_measure(self):
+        """measure 的 ffts 結構 All in Test 報告表看得懂（id7fft.rows_multi）"""
+        t, vin = self._sig(f=10e3)
+        d = NZ.measure({"VIN": (t, vin, "B", 1)}, 10e3)
+        rows = FFT.rows_multi([{"case": 7, "freq_hz": 10e3, "freq_label": "10K", "ffts": d["ffts"]}])
+        self.assertTrue(rows)
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class LinkTest(unittest.TestCase):
+    def _nv(self, result=None, link="32.0 GT/s PCIe x4", **kw):
+        r = {"result": result or NV.OK, "found": 1, "link": link,
+             "drives": [{"dev": "/dev/nvme1n1", "link": link, "bdf": "0000:01:00.0"}]}
+        r.update(kw)
+        return r
+
+    def test_link_string_for_vinsv(self):
+        self.assertEqual(NZ.link_of(self._nv()), "32.0 GT/s x4 · bound")
+        rec, disp, _n = NZ.link_verdict(self._nv())
+        self.assertEqual(rec, SV.id7_format_link("32.0 GT/s x4 · bound")[0])
+
+    def test_fail_cases(self):
+        self.assertEqual(NZ.link_verdict(self._nv(NV.DOWN_SPEED, "16.0 GT/s PCIe x4"))[0], "FAIL")
+        self.assertEqual(NZ.link_verdict(self._nv(NV.DROP, found=0, drives=[]))[0], "FAIL")
+        self.assertEqual(NZ.link_verdict(self._nv(link_reset={"ok": True}))[0], "FAIL")   # 噪訊中要 link reset 才認到
+        self.assertEqual(NZ.link_verdict(self._nv(NV.ERR, drives=[]))[0], NZ.NA)
+        self.assertEqual(NZ.link_verdict(None)[0], NZ.NA)
+
+    def test_wl_dev(self):
+        self.assertEqual(NZ.wl_dev(self._nv()), "/dev/nvme1n1")
+        self.assertIsNone(NZ.wl_dev({"drives": [{"dev": "nvme1n1"}]}))
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class WorkloadTest(unittest.TestCase):
+    def test_cmd(self):
+        c = NZ.wl_cmd("/dev/nvme1n1")
+        self.assertIn("fio", c)
+        self.assertIn("--filename=/dev/nvme1n1", c)
+        self.assertIn(SV.ID7_WL_OUT, c)                          # vinsv.ID7_WL_STOP／READ 找得到
+        self.assertIn("u2_id7_wl", c)
+        with self.assertRaises(ValueError):
+            NZ.wl_cmd("/dev/sda")
+
+    def test_start_guards(self):
+        class H:
+            is_windows = True
+        self.assertFalse(NZ.wl_start(H(), "/dev/nvme1n1")[0])
+        self.assertFalse(NZ.wl_start(None, "/dev/nvme1n1")[0])
+
+        class BG:
+            def __init__(self):
+                self.started = []
+
+            def start_bg(self, cmd, t):
+                self.started.append(cmd)
+
+        class Host:
+            is_windows = False
+
+            def __init__(self, guard_out):
+                self.h, self.out = BG(), guard_out
+
+            def run(self, cmd, timeout=30):
+                return 0, self.out, ""
+        from scope_wave_saver import cdm as CD
+        ok_out = next((o for o in ("OK", "GUARD_OK", "SAFE") if CD.guard_ok(o)[0]), None)
+        if ok_out is not None:
+            h = Host(ok_out)
+            self.assertTrue(NZ.wl_start(h, "/dev/nvme1n1")[0])
+            self.assertEqual(len(h.h.started), 1)
+        h = Host("MOUNTED /dev/nvme1n1p1 /")
+        ok, why = NZ.wl_start(h, "/dev/nvme1n1")
+        if not CD.guard_ok("MOUNTED /dev/nvme1n1p1 /")[0]:
+            self.assertFalse(ok)
+            self.assertEqual(h.h.started, [])
+
+    def test_skip_system_disk(self):
+        """測試主機系統碟也是 NVMe：第一顆有分割區 → 略過、寫第二顆（DUT 裸碟）"""
+        class BG:
+            def __init__(self):
+                self.started = []
+
+            def start_bg(self, cmd, t):
+                self.started.append(cmd)
+
+        class Host:
+            is_windows = False
+
+            def __init__(self):
+                self.h = BG()
+
+            def run(self, cmd, timeout=30):
+                if "nvme0n1" in cmd:
+                    return 0, "disk\npart /\npart /boot/efi", ""
+                return 0, "disk", ""
+        h = Host()
+        ok, name = NZ.wl_start(h, ["/dev/nvme0n1", "/dev/nvme1n1"])
+        self.assertTrue(ok)
+        self.assertIn("/dev/nvme1n1", name)
+        self.assertEqual(len(h.h.started), 1)
+        self.assertIn("--filename=/dev/nvme1n1", h.h.started[0])
+        self.assertEqual(NZ.wl_devs({"drives": [{"dev": "/dev/nvme0n1"}, {"dev": "/dev/nvme1n1"}, {"dev": "x"}]}),
+                         ["/dev/nvme0n1", "/dev/nvme1n1"])
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class T3afgTest(unittest.TestCase):
+    class Inst:
+        def __init__(self, clip=None):
+            self.sent, self.clip, self.bswv = [], clip, {}
+
+        def write(self, c):
+            self.sent.append(c)
+            m = NZ.parse_bswv(c)
+            if m:
+                self.bswv.update(m)
+
+        def query(self, c):
+            if c.endswith("BSWV?"):
+                f = self.bswv.get("FRQ", 0)
+                a = self.clip if self.clip is not None else self.bswv.get("AMP", 0)
+                return f"C1:BSWV WVTP,SINE,FRQ,{f:g}HZ,PERI,1S,AMP,{a:g}V,OFST,0V"
+            if c.endswith("OUTP?"):
+                return "C1:OUTP OFF,LOAD,HZ,PLRT,NOR"
+            return "Teledyne LeCroy,T3AFG120,X,1.0"
+
+    def test_program_commands_and_readback(self):
+        d = NZ.T3AFG("USB0::X")
+        d.inst = self.Inst()
+        cmds = d.program(10e3, 0.12)
+        self.assertTrue(any("BSWV" in c and "SINE" in c for c in cmds))
+        self.assertTrue(any("LOAD" in c for c in cmds))            # 高阻負載（AC 耦合治具）
+        d.output(True)
+        d.output(False)
+        self.assertEqual([c for c in d.inst.sent if "OUTP" in c and ("ON" in c or "OFF" in c)][-2:],
+                         ["C1:OUTP ON", "C1:OUTP OFF"])
+        self.assertFalse(d.output_state())
+
+    def test_readback_mismatch_raises(self):
+        d = NZ.T3AFG("USB0::X")
+        d.inst = self.Inst(clip=0.05)
+        with self.assertRaises(RuntimeError):
+            d.program(10e3, 0.12)
+
+    def test_parse_bswv(self):
+        self.assertEqual(NZ.parse_bswv("C1:BSWV WVTP,SINE,FRQ,1000HZ,AMP,0.12V,OFST,0V"), {"FRQ": 1000.0, "AMP": 0.12})
+
+    def test_sim_sets_bus_noise(self):
+        class Bus:
+            noise = None
+        b = Bus()
+        d = NZ.SimT3AFG(bus=b)
+        d.open()
+        d.program(22e3, 0.12)
+        d.output(True)
+        self.assertEqual(b.noise, (22e3, 0.12))
+        d.output(False)
+        self.assertIsNone(b.noise)
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class BoardRelayTest(unittest.TestCase):
+    """12-16 使用者：「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off」「test board 跟 T3AG 要有 0.5 時間差」
+    → 開：測試板繼電器先吸合、間隔後 T3AFG 輸出 ON；關：T3AFG 先 OFF、間隔後測試板釋放"""
+
+    class Link:
+        def __init__(self, dev):
+            self.dev, self.up = dev, True
+
+        def call(self, fn, *a, **kw):
+            return fn(self.dev, *a, **kw)
+
+    class Cap:
+        def __init__(self):
+            import threading
+            self.stop_evt = threading.Event()
+            self.logs, self.board, self.links, self.psu = [], [], {}, None
+            self.fg = BoardRelayTest.Link(NZ.SimT3AFG())
+            self.fg.dev.open()
+
+        def log(self, t):
+            self.logs.append(t)
+
+        def board_fn(self, on, log):
+            import time as _t
+            self.board.append((_t.monotonic(), bool(on)))
+            return ""
+
+    def test_params(self):
+        self.assertEqual(NZ.board_ch({"brd": "2"}), 2)
+        self.assertEqual(NZ.board_ch({"brd": "CH3"}), 3)
+        self.assertIsNone(NZ.board_ch({"brd": "0"}))
+        self.assertIsNone(NZ.board_ch({"brd": ""}))
+        self.assertIsNone(NZ.board_ch({"brd": "9"}))
+        self.assertEqual(NZ.board_ch({}), 2)                      # 預設 CH2（4 路板 CH1 PS_ON#、CH4 PWR_SW）
+        self.assertAlmostEqual(NZ.board_gap({}), 0.5)
+        self.assertAlmostEqual(NZ.board_gap({"brd_gap": "1s"}), 1.0)
+        self.assertIn("brd", [k for k, *_r in T.FIELDS["SV7"]])
+
+    def test_order_and_gap(self):
+        import time as _t
+        p = _p(vin="3.3", brd="2", brd_gap="0.3s")
+        cap = self.Cap()
+        st = {"p": p, "ch": 1, "vin": 3.3, "brd": NZ.board_ch(p), "brd_gap": NZ.board_gap(p), "brd_on": None,
+              "fg_on": False, "n6705_sin": False}
+        case = next(c for c in NZ.tid_cases(p) if c["freq_label"] == "10K")
+        res = {}
+        self.assertTrue(NZ._inject_on(cap, st, case, res))
+        ev = cap.fg.dev.events
+        self.assertEqual(cap.board[-1][1], True)
+        t_on = next(t for t, on in ev if on)
+        self.assertGreaterEqual(t_on - cap.board[-1][0], 0.3 - 0.02)       # 測試板先開，間隔後 T3AFG ON
+        self.assertAlmostEqual(res["board"]["on_gap_s"], 0.3, delta=0.1)
+        _t.sleep(0.05)
+        NZ._inject_off(cap, st, why="t", res=res)
+        t_off = [t for t, on in cap.fg.dev.events if not on][-1]
+        self.assertEqual(cap.board[-1][1], False)
+        self.assertGreaterEqual(cap.board[-1][0] - t_off, 0.3 - 0.02)      # T3AFG 先關，間隔後測試板關
+        self.assertAlmostEqual(res["board"]["off_gap_s"], 0.3, delta=0.1)
+        self.assertFalse(cap.fg.dev.on)
+        self.assertFalse(st["brd_on"])
+
+    def test_initial_and_no_board(self):
+        p = _p(vin="3.3", brd="2")
+        cap = self.Cap()
+        st = {"p": p, "ch": 1, "vin": 3.3, "brd": 2, "brd_gap": 0.1, "brd_on": None, "fg_on": False, "n6705_sin": False}
+        self.assertFalse(NZ._inject_on(cap, st, NZ.tid_cases(p)[0], {}))   # Initial：不注入、測試板不動
+        self.assertEqual(cap.board, [])
+        st0 = dict(st, brd=None)
+        case = next(c for c in NZ.tid_cases(p) if c["freq_label"] == "10K")
+        self.assertTrue(NZ._inject_on(cap, st0, case, {}))                # 填 0 = 不控制：T3AFG 直接開
+        self.assertEqual(cap.board, [])
+        NZ._inject_off(cap, st0)
+
+    def test_board_fail_keeps_t3afg_off(self):
+        p = _p(vin="3.3")
+        cap = self.Cap()
+
+        def bad(on, log):
+            raise OSError("USB 繼電器沒接")
+        cap.board_fn = bad
+        st = {"p": p, "ch": 1, "vin": 3.3, "brd": 2, "brd_gap": 0.1, "brd_on": None, "fg_on": False, "n6705_sin": False}
+        case = next(c for c in NZ.tid_cases(p) if c["freq_label"] == "10K")
+        with self.assertRaises(RuntimeError):
+            NZ._inject_on(cap, st, case, {})
+        self.assertFalse(cap.fg.dev.on)                                    # 測試板開不了 → T3AFG 不輸出
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class ReportTest(unittest.TestCase):
+    def _res(self, case, f, lab, rec="PASS"):
+        t = np.arange(4096) / 2e6
+        y = 3.3 + (0.06 * np.sin(2 * np.pi * f * t) if f else np.zeros_like(t))
+        d = NZ.measure({"VIN": (t, y, "B", 1)}, f)
+        return {"seq": case + 1, "noise7": NZ._jsonable({
+            "case": case, "freq_hz": f, "freq_label": lab, "point": "x", "rec": rec, "notes": "n",
+            "link": "32.0 GT/s x4 · bound", "link_rec": "PASS", "link_disp": "PASS", "cycle_rec": "PASS",
+            "phases": {"Idle": d}, "skip": [], "inj_text": "T3AFG 正弦 120 mVpp", "vin_vpp_mv": 120.0, "inj_ok": "到位",
+            "wl_name": "Idle"})}
+
+    def test_tables(self):
+        caps = [self._res(7, 10e3, "10K"), self._res(0, None, "Initial")]
+        tabs = NZ.report_tables(caps)
+        titles = [t[0] for t in tabs]
+        self.assertTrue(titles[0].startswith("Test ID 7 · Noise on VIN 總表"))
+        self.assertTrue(any("Noise on power rail with VIN" in x for x in titles), titles)
+        self.assertTrue(any("FFT" in x for x in titles))
+        self.assertTrue(all(len(t) == 4 for t in tabs))
+        rows = tabs[0][2]
+        self.assertEqual([r[0] for r in rows], ["00", "07"])        # 照 case 編號排
+        self.assertEqual(rows[1][8], "PASS")
+
+    def test_no_results_no_tables(self):
+        self.assertEqual(NZ.report_tables([{"seq": 1}]), [])
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class SimWaveTest(unittest.TestCase):
+    def test_steady_waves_carry_noise(self):
+        from scope_wave_saver import lecroy as L
+        rng = np.random.default_rng(3)
+        w = L.sim_steady_waves("6104B", {"vin": 3.3, "noise": None}, (10e3, 0.12), rng=rng)
+        t, y = w[1]                                              # 6104B C1 = VIN
+        a = NZ.analyze(NZ.spectrum(t, y), 10e3)["amp_at_inj"]
+        self.assertAlmostEqual(a, 0.06 * L.NOISE_GAIN.get("VIN", 1.0), delta=0.01)
+        self.assertAlmostEqual(float(np.mean(y)), 3.3, delta=0.05)
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class WiringTest(unittest.TestCase):
+    def test_fg_group_and_guide(self):
+        from scope_wave_saver import wiringspec as WS
+        cfg = {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="3.3")}], "nsweep": 30}}
+        sp = WS.build_spec(cfg, addr={"T3AFG": "USB0::0xF4EC::X"})
+        g = next(g for g in sp["groups"] if "T3AFG" in g.get("name", ""))
+        self.assertIn("fixture", g)
+        self.assertIn("USB0::0xF4EC::X", g["sub"])
+        self.assertTrue(any("AC coupling" in n for n in sp["notes"]))
+        txt = "\n".join(x for _t, lines in WS.guide_sections(cfg) for x in lines)
+        self.assertIn("T3AFG", txt)
+        self.assertIn("AC coupling fixture", txt)
+        self.assertIn("Ripple 測試板", txt)                                 # 12-16：測試板繼電器那一路
+        rl = next(g for g in sp["groups"] if g.get("name") == "USB 繼電器")
+        self.assertTrue(any("Ripple 測試板" in str(x[1]) for x in rl["lines"]))
+        sp2 = WS.build_spec(cfg, relay={"ch": "4", "wr": "NO", "pson": "1"})
+        rl2 = next(g for g in sp2["groups"] if g.get("name") == "USB 繼電器")
+        self.assertEqual([x[0] for x in rl2["lines"]][:4], ["CH4 COM", "CH4 NO", "CH1 COM／NC", "CH2 COM／NO"])
+
+
+if __name__ == "__main__":
+    unittest.main()

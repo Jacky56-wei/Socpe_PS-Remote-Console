@@ -9,6 +9,24 @@
 
 ## 更新紀錄
 
+## 0.144 Test ID 7 · Noise on VIN 加進本工具：T3AFG／N6705 正弦注入 VIN、每個頻點 Idle＋Workload 強制擷取＋本機 FFT、噪訊中主機開著認碟（2026-12-16）
+
+使用者：「也把 noise on test id 加入」「功能加入 scope ps Ui 內」「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off／test board 跟 T3AG 要有 0.5 時間差」
+
+- **② 新按鈕「∿ Test ID 7　Noise on VIN」**（在 Test ID 5 後面；`scope_wave_saver/noise7.py`）：做法、頻點、注入量、判定、報告表都跟 All in Test Test ID 7 一樣（共用 `u2core.vinsv`：`ID7_CASES`、`id7_source`、`id7_inject_check`、`id7_format_link`、`id7_merge_verdict`、`id7_fio_parse`、`id7_official_tables`／`id7_report_tables`、`_id7_fft_table`）。
+  - **頻點**：預設 30 個（Case 00 Initial 不注入、01 1K … 29 20M，編號同 All in Test），「注入頻率」欄 `/` 分隔可增減（1K、1.5K、20M、Initial；表外的頻率接在 30 以後）；> 20 MHz 不注入（N/A）。
+  - **注入來源（依 VIN 自動分）**：M.2（VIN < 6 V）全頻 **T3AFG 正弦 120 mVpp** 經 AC 耦合治具疊到 VIN；U.2 **≤ 150 kHz N6705 ARB 正弦 960 mVpp**（VIN 標稱為偏移）、**150 kHz–20 MHz T3AFG 150 mVpp**。參數「T3AFG Vpp mV」「N6705 Vpp mV」空白 = 預設；「注入增益」= 治具增益（T3AFG 輸出 = VIN 目標 ÷ 增益，> 2 Vpp 不送、這個頻點 N/A）。參數下面一行寫目前 VIN 用哪個來源（VIN 改了跟著換）。
+  - **每個頻點**：注入（T3AFG：設定後讀回 `BSWV?` 頻率／振幅差 > 1 % 不輸出；N6705：下載後讀回 `ARB:VOLT:SIN:FREQ?／AMPL?`，被模組限制 → 這個頻點 N/A、回 DC）→ 停留（預設 5 s）→ **Idle 強制擷取**（兩台 arm、主 FRTR、AUX OUT 帶輔；兩台時基 2 ms/div，跑完還原）→ 勾 Workload 再背景跑 **fio Seq Write 128K QD32**（All in Test 共用 Workload 清單；認碟結果裡的 NVMe 照順序試，有分割區／掛載點的（系統碟）略過，同 CDM 的保護）→ **Workload 強制擷取** → **噪訊中主機開著 rescan**（PCIe link、SMART；不先移除碟）→ 停 fio、讀 JSON 效能 → 關注入。DUT VIN 整輪一直有電、主機不重開（同 Test ID 11 的主機開著模式；認不到 → link reset，噪訊中要 link reset 才認到 = FAIL）。
+  - **本機 FFT**（同 All in Test `id7fft` 本機分析：去平均、Hann 窗、×4/n V-peak、注入頻率 ±5 %（至少 ±2 格）找峰，numpy 版、跟 `id7fft.pc_spectrum／analyze` 結果相同）：11 根（VIN、VBUS、BUSPG、CORE、DDRVPP、GPIO、DDRIO、PHYIO、NFIO、NFCORE、RSTn）注入頻率處振幅、相對 VIN 衰減 dB、對 Case 00 原始 FFT 的差；每段一張頻譜圖（`FFT_Idle.png`／`FFT_Workload.png`，紅虛線 = 注入頻率）。
+  - **判定**：噪訊中 link 掉／降速／要 link reset = FAIL；VIN 實測 Vpp（波形 max − min）在注入目標 0.5–1.5 倍外 = 注入不到位，**測試環境 ERROR**（不計入 DUT，case 表「! 環境 ERROR」）；「FFT 衰減下限 dB」有填才判 FFT（相對 VIN 衰減 < 下限 = FAIL），空白只記錄。
+- **Ripple 測試板繼電器（新參數「Ripple 測試板 relay CH」預設 CH2、「測試板 ↔ T3AFG 間隔」預設 0.5 s）**：USB 繼電器板另一路（4 路板 CH1 = All in Test PS_ON#、CH4 = PWR_SW → 預設 CH2；接 COM–NO，吸合 = 測試板 ON、繼電器板沒電 = OFF）。T3AFG 注入的頻點：T3AFG 先設定好（輸出還關著）→ **測試板 ON → 0.5 s → T3AFG 輸出 ON**；關的時候 **T3AFG 輸出 OFF → 0.5 s → 測試板 OFF**（按停止也照這個順序、等滿間隔）。N6705 注入、Case 00 Initial 測試板不開；開始前、結束都確認 T3AFG OFF → 測試板 OFF。填 0 = 不控制。跟 PWR_SW／PS_ON 同一路 → 不開始、寫原因；同一時間只跑一個繼電器動作、跟 PWR_SW 至少隔 5 s（同 PWR_SW 的規則），切完讀回整塊板。實際間隔寫進 info.json（`noise7.board`）與報告每個 case 段；接線圖的 USB 繼電器方塊多一行「CH2 COM／NO → Ripple 測試板 ON／OFF」。
+- **① 新增 T3AFG（雜訊）連線**：選 Test ID 7 才連（USB 自動找 Siglent／Teledyne VID，不掃 LeCroy）；連線先關輸出、對時（`u2core.timesync` Siglent SYST:DATE／TIME，讀回對得上才算成功）；⚙ 位址可填 VISA、按「連線」。開始前：要用 T3AFG 的頻點而 T3AFG 沒連 → 不開始、寫原因；結束／停止／錯誤一律關 T3AFG 輸出、N6705 停正弦回 VIN DC、時基還原。
+- **排程**可加 Test ID 7（`7×1`）；case 表「進度」欄寫 ✓ PASS／✗ FAIL／! 環境 ERROR／— N/A；case ARB 匯出／匯入／雙擊編輯不含 Test ID 7（正弦注入，沒有 ARB 點）。
+- **接線圖**：Test ID 7 多畫「訊號產生器 T3AFG120 → AC coupling fixture → 電源輸入（P_VIN）」（同 All in Test 接線圖方塊 `u2core.wiring.fg_group`）、接線說明第 1 步寫 T3AFG 接法與注入來源。
+- **記錄／報告**：info.json `noise7`（All in Test Test ID 7 result 同結構）；TestID_結果.csv 每個頻點一列；HTML 報告加「Test ID 7 · Noise on VIN 總表」（注入、VIN 實測、注入到位、噪訊中 link、Idle 衰減最小、Workload、判定）＋ All in Test Test ID 7 正式表（Test command、Sequential Write、Ripple Idle／Workload、PCIe 認碟明細、Workload performance、Ripple Vp-p／FFT、Noise on power rail with VIN、11 根 FFT），每個 case 段多 FFT 圖、Workload 實圖與注入／VIN 實測／衰減欄；一頁式總結的判定依據、關鍵實測（VIN 實測 Vpp／目標、最小衰減）改成 Test ID 7 的寫法。
+- 示範模式：模擬 T3AFG（輸出 ON 時模擬示波器 VIN 疊正弦）、模擬 N6705 讀回正弦參數、DC 穩態波形（各 rail 依示範增益帶一點注入）。
+- 測試：`tests/test_noise7.py`（頻點／來源／M.2 U.2、numpy FFT 跟 All in Test 同結果、衰減與原始 FFT、link 判定、fio 指令與系統碟保護、T3AFG 指令與讀回、**測試板繼電器順序與間隔（開：測試板先；關：T3AFG 先；繼電器開不了 → T3AFG 不輸出）**、報告表、接線圖、示範波形）、`tests/gui_tid7_noise.py`（1920×1080 按鈕／T3AFG／說明列真的顯示、VIN 換 U.2 說明跟著換、測試板通道跟 PWR_SW／PS_ON 同一路擋下、排程可加；示範跑 4 個頻點 → info.json、FFT 圖、TestID_結果.csv、HTML 表、每次 T3AFG ON 前 ≥ 0.5 s 測試板已開、OFF 後 ≥ 0.5 s 才關、跑完 T3AFG 輸出與測試板都關）；`test_testid_schedule` 改成 `7×3` 可以排。
+
 ## 0.143 Abnormal VIN 4 corner：⑤ 溫度環境卡（溫箱 SU-221 0/25/38/50 °C、GL840 10 ch、SMART 多組溫度、AEN），所有 Test ID 與排程共用（2026-12-16）
 
 使用者：「這個 Ui 把 su221，gl840，smart 溫度，AEN/Warn 值全共用到所有測試內，計畫 4 corner 測試（溫度 0/25/38/50）」「Abnormal vin with 4 corner」「GL840 開 10ch 就可以」「要能輸入溫度通道名」「Smart 溫度可以參 all in test 可開多組 smart」「GL840 UI 要多一個安裝 USB driver」「用溫箱…改為啟動溫箱環溫測試要明顯直覺設定」「測試過程多一個目前溫箱溫度/SMART溫度」

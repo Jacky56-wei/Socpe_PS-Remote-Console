@@ -298,6 +298,10 @@ class SimBus:
         self.arb = None                             # N6705 模擬 ARB：{"fire_at": 牆鐘, "waves": {model: {ch: (t, y)}}}
         self.cur = None                             # 這次觸發的 ARB 波形（read_raw_wave 用）
         self.trig = {"src": "C8", "level": 6.0, "slope": "NEG"}  # 預設主 C8 VIN、50 % × 12 V
+        # 0.144 Test ID 7 示範：steady = {"vin": V, "noise": (Hz, Vpp) or None}（強制擷取 → DC＋注入正弦，不是上／下電）；
+        # noise = SimT3AFG 輸出 ON 時的 (Hz, Vpp)
+        self.steady = None
+        self.noise = None
 
     def set_trig(self, src="C8", level=0.9, slope="NEG"):
         """主觸發（預設 C8 VIN）；slope = POS / NEG / EITHER"""
@@ -323,6 +327,12 @@ class SimBus:
     def fire(self):
         """主觸發的那一刻：產生這次的上電波形（兩台共用時間軸）＋ 有 arm 的輔一起觸發"""
         self.n_trig += 1
+        if self.steady is not None:                 # 0.144 Test ID 7：DC＋注入正弦（N6705 正弦 ARB 也在這裡模擬）
+            self.dir, self.cur, self.arb = "steady", None, None
+            for sc in self.scopes.values():
+                if sc.mode == "SINGLE":
+                    sc.mode, sc.inr, sc.jit, sc.t_trig = "STOP", 1, {}, time.time()
+            return
         if self.arb is not None:                    # ARB 帶動（N6705）：用 ARB 算出的波形
             self.dir, self.cur, self.arb = "arb", self.arb["waves"], None
             for sc in self.scopes.values():
@@ -352,6 +362,41 @@ RIPPLE_PP = {"CORE": 0.006, "DDRVPP": 0.004, "GPIO": 0.003, "DDRIO": 0.005, "PHY
              "NFCORE": 0.005, "VIN": 0.002, "VBUS": 0.003}          # 漣波 Vpp 佔標稱的比例（NFIO 故意超過預設 2 %）
 LOAD_STEP = {"DDRVPP": +0.10, "CORE": -0.05, "GPIO": +0.03, "NFCORE": -0.02}   # 負載暫態環鈴振幅（+ 先過衝、− 先欠衝）
 RIPPLE_HZ, RING_HZ, RING_TAU, LOAD_STEP_T = 40e3, 2.5e3, 0.25e-3, 2.0e-3
+
+
+# 0.144 Test ID 7 示範：注入到 VIN 的正弦在各 rail 剩多少（VBUS 經 PLP 開關幾乎全過；穩壓後的 rail 只剩一點；> 1 MHz 再減半）
+STEADY_RIPPLE = {"VIN": 0.0004, "VBUS": 0.0008}          # 0.144：DC 穩態 VIN／VBUS 的 ripple 佔標稱比例（示範值）
+NOISE_GAIN = {"VIN": 1.0, "VBUS": 0.85, "BUSPG": 0.01, "CORE": 0.02, "DDRVPP": 0.03, "GPIO": 0.015, "DDRIO": 0.02,
+              "PHYIO": 0.02, "NFIO": 0.03, "NFCORE": 0.025, "RSTn": 0.005, "IBUS": 0.0}
+
+
+def sim_steady_waves(model, steady=None, noise=None, rng=None, n=200000):
+    """Test ID 7 強制擷取：各 rail 標稱 DC（VIN／VBUS = steady["vin"]）＋ 小 ripple ＋ 注入正弦 × NOISE_GAIN。
+    畫面 20 ms（同 2 ms/div）；注入 > 100 kHz → 縮到 200 個週期（至少 50 µs），模擬點數不用到幾百萬也看得到。
+    DC 穩態的 VIN／VBUS 是電源直接供，ripple 比上電暫態那組小（N6705 輸出雜訊幾 mV，不然 Vpp 注入到位檢查會失真）"""
+    from .rails import NAMES, VNOM as _VNOM
+    VNOM = dict(_VNOM)
+    vin = float((steady or {}).get("vin") or VNOM.get("VIN") or 12.0)
+    VNOM.update({"VIN": vin, "VBUS": vin, "BUSPG": vin if vin < 6 else 3.3})
+    rng = rng or np.random.default_rng()
+    f, vpp = noise or (steady or {}).get("noise") or (None, 0.0)
+    win = max(200.0 / f, 50e-6) if f and f > 100e3 else 20e-3
+    t = np.linspace(-win / 2, win / 2, n)
+    out = {}
+    for i, nm in enumerate(NAMES[model]):
+        v = VNOM.get(nm, 1.0) or 1.5
+        y = np.full(n, 0.35 if nm == "IBUS" else float(v))
+        if nm in ("RSTn", "BUSPG", "IBUS") or nm.endswith("n"):
+            y = y + 0.0008 * rng.standard_normal(n)
+        else:
+            rp = STEADY_RIPPLE.get(nm, RIPPLE_PP.get(nm, 0.004))
+            ph = (sum(map(ord, nm)) % 7) * 0.9
+            y = y + 0.5 * rp * v * np.sin(2 * np.pi * RIPPLE_HZ * t + ph) + 0.0004 * rng.standard_normal(n)
+        if f and vpp:
+            g = NOISE_GAIN.get(nm, 0.02) * (1.0 if f < 1e6 else 0.5)
+            y = y + 0.5 * float(vpp) * g * np.sin(2 * np.pi * float(f) * t + 0.3 * i)
+        out[i + 1] = (t, y)
+    return out
 
 
 def sim_ripple(t, y, nm, v, rng):
@@ -693,6 +738,10 @@ class SimScope(LeCroyScope):
         self._chk()
         k = int(re.sub(r"\D", "", trace) or 1)
         rng = np.random.default_rng(self.bus.n_trig * 100 + k)
+        if self.bus.dir == "steady":                       # 0.144 Test ID 7
+            t, y = sim_steady_waves(self.model, self.bus.steady, self.bus.noise, rng=rng)[k]
+            return encode_wavedesc(y, float(t[1] - t[0]), float(t[0]), "A" if (self.model, k) == ("6104B", 4) else "V",
+                                   k - 1, self.model)
         if self.bus.dir == "arb" and self.bus.cur:
             t, y = self.bus.cur[self.model][k]
             v = max(float(np.max(np.abs(y))), 0.05)

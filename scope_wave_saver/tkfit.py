@@ -154,6 +154,8 @@ def autowrap(label, pad=12, minimum=120, ref=None, siblings=False):
 
     def on(_e=None):
         try:
+            if not label.winfo_exists():            # label 已經拆掉（父框還在、綁定還在）→ 不動
+                return
             w = ref.winfo_width()
             if siblings:
                 w -= sum(c.winfo_reqwidth() + 12 for c in label.master.winfo_children()
@@ -167,7 +169,10 @@ def autowrap(label, pad=12, minimum=120, ref=None, siblings=False):
             except (tk.TclError, ValueError):
                 cur = -1
             if cur != v:                         # 值一樣不要重設（重設會再觸發 <Configure> → 無限重排）
-                label.configure(wraplength=v)
+                try:
+                    label.configure(wraplength=v)
+                except tk.TclError:
+                    return
     ref.bind("<Configure>", on, add="+")
     label.after_idle(on)
     return label
