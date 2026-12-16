@@ -98,6 +98,19 @@ def _report_shot(run_dir):
         print("→ docs/img/10_HTML報告.png、screenshots/report_html.png")
 
 
+def nvme_shot():
+    """0.147：只重產 ④ 自動認碟那張（繼電器列旁邊多標 CH3 = DUT VIN 來源）；同 main() 第 3 步開頭"""
+    app = _app()
+    app.v["folder"].set(tempfile.mkdtemp(prefix="sws_doc_"))
+    app.v["nvme_on"].set(True)
+    app._nvme_toggle()
+    _spin(app, 1.5)
+    app._apply_fold(fold="arb")
+    _spin(app, 0.5)
+    _grab(app, os.path.join(IMG, "05_自動認碟.png"), _card(app, "nvme_cfg"))
+    app._quit()
+
+
 def tid7_shots():
     """0.144 Test ID 7 Noise on VIN：② Test ID 按鈕列（含 Test ID 7）＋ Test ID 7 參數、注入說明、case 表；① T3AFG 已連線"""
     app = _app()
@@ -106,6 +119,8 @@ def tid7_shots():
     _spin(app, 1.5)                                   # 選 Test ID 7 才連 T3AFG（示範 = 模擬）
     _grab(app, os.path.join(IMG, "17_TestID7_Noise.png"), _card(app, "arb"))
     _grab(app, os.path.join(IMG, "18_T3AFG連線.png"), app.rows["T3AFG"].dot.master.master.master)   # ① 狀態列（含 T3AFG）
+    app._pick_ch(1)                                   # 實機 ② 輸出通道 CH1（N6705 CH1 → relay CH3 NC）
+    _spin(app, 0.5)
     wwin = app.show_wiring()                          # 0.146：Test ID 7 M.2 接線圖（VIN 主機板供電、T3AFG → AC ripple board）
     _spin(app, 1.2)
     _grab(app, os.path.join(IMG, "19_TestID7_接線圖.png"), wwin)

@@ -90,12 +90,24 @@ class Tid7NoiseGuiTest(unittest.TestCase):
         self.assertIn("T3AFG", a.v_n7.get())
         self.assertIn("M.2", a.v_n7.get())
         self.assertIn("由主機板供電", a.v_n7.get())                               # 12-16：M.2 VIN 來自主機板
+        self.assertIn("relay CH3 吸合", a.v_n7.get())                             # 0.147：relay CH3 切 VIN 來源
         self.assertIn("vsrc", [k.split("_")[-1] for k in a.v if k.startswith("arb_SV7_")])   # 「VIN 供電」欄
+        self.assertEqual(a.v["arb_SV7_vrel"].get(), "3")                          # 「VIN 來源 relay CH」欄，預設 CH3
+        lb_vrel = [w for w in a.arb_par.winfo_children() if w.winfo_class() == "TLabel" and "VIN 來源 relay" in str(w.cget("text"))]
+        self.assertTrue(lb_vrel and self._shown(lb_vrel[0]), "「VIN 來源 relay CH」欄沒顯示")
+        self.assertIn("CH3 = DUT VIN 來源", str(a.lb_pson_ch.cget("text")))         # ④ 繼電器列旁邊標出來
+        a.v["arb_SV7_vrel"].set("0")
+        self._spin(0.6)
+        self.assertNotIn("VIN 來源", str(a.lb_pson_ch.cget("text")))               # 0 = 不切 → 不標
+        self.assertIn("轉接板自己切", a.v_n7.get())
+        a.v["arb_SV7_vrel"].set("3")
+        self._spin(0.6)
+        self.assertIn("CH3 = DUT VIN 來源", str(a.lb_pson_ch.cget("text")))
         a.v["arb_SV7_vin"].set("12")
         self._spin(0.6)
         self.assertIn("U.2", a.v_n7.get())                        # VIN 改了說明跟著換
         self.assertIn("N6705 ARB 正弦", a.v_n7.get())
-        self.assertIn(f"N6705 CH{a._arb_sel_ch()} → DUT VIN", a.v_n7.get())      # U.2：N6705 供 VIN
+        self.assertIn(f"N6705 CH{a._arb_sel_ch()} → relay CH3 NC → DUT VIN", a.v_n7.get())      # U.2：N6705 經 relay NC 供 VIN
         # 每個參數欄都看得到
         for w in a.arb_par.winfo_children():
             if w.winfo_class() in ("TEntry", "TLabel"):
@@ -112,6 +124,13 @@ class Tid7NoiseGuiTest(unittest.TestCase):
             self.assertIn("PWR_SW", a._fg_needed(arb))
         arb = {"chans": [{"tpl": "SV7", "p": dict(a._arb_params()[1], brd=str(a._pson_ch()))}]}
         self.assertIn("PS_ON", a._fg_needed(arb))
+        # 0.147 VIN 來源 relay 不能跟 AC ripple board／PWR_SW／PS_ON 同一路
+        for v, who in (("2", "AC ripple board"), (str(a._pson_ch()), "PS_ON"), (a.v["rl_sw_ch"].get(), "PWR_SW")):
+            if v.strip() in ("", "無", "0"):
+                continue
+            arb = {"chans": [{"tpl": "SV7", "p": dict(a._arb_params()[1], vrel=v)}]}
+            self.assertIn("VIN 來源 relay", a._fg_needed(arb), who)
+            self.assertIn(who, a._fg_needed(arb))
         # 排程可以加 Test ID 7
         a.v["sched"].set("")
         a._sched_add()
@@ -190,6 +209,13 @@ class Tid7NoiseGuiTest(unittest.TestCase):
             if later and any(t0 < t for t0 in ons):
                 self.assertGreaterEqual(min(later) - t, 0.5 - 0.03)
         self.assertEqual(sum(1 for _t, on in brd if on), 2)
+        # 0.147 VIN 來源 relay（CH3）：開始吸合（切主機板）在第一個 T3AFG ON 之前，結束放開（切回 N6705）在最後一個 T3AFG OFF 之後
+        vs = a._sim_vsel
+        self.assertEqual([on for _t, on in vs], [True, False], vs)
+        self.assertLess(vs[0][0], min(ons))
+        self.assertGreater(vs[-1][0], max(offs))
+        self.assertFalse(a._sim_vsel_on, "跑完 VIN 來源 relay 沒放開（DUT VIN 還在主機板）")
+        self.assertIn("relay CH3 吸合", r10["vin_src"])
         self.assertAlmostEqual(r10["board"]["on_gap_s"], 0.5, delta=0.15)
         self.assertAlmostEqual(r10["board"]["off_gap_s"], 0.5, delta=0.15)
         self.assertIsNone(a.bus.steady)
