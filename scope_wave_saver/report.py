@@ -280,6 +280,7 @@ def _n7_kvs(n7):
             ("注入", n7.get("inj_text") or ""),
             ("VIN 實測", (f"{n7['vin_vpp_mv']:.1f} mVpp　" if n7.get("vin_vpp_mv") is not None else "") + str(n7.get("inj_ok") or "")),
             ("噪訊中 PCIe link", n7.get("link_disp") or ""),
+            ("注入關掉後認碟", n7.get("cycle_note") or ""),          # 0.149：rescan → link reset → PWR_SW 重開
             ("相對 VIN 衰減最小（Idle）", f"{w['src']} {w['atten_db']:.1f} dB" if w else "—"),
             ("Workload", f"{n7.get('wl_name', '')}　Write {p['write']:.0f} MB/s" if p.get("write") else (n7.get("wl_note") or "—")),
             ("AC ripple board", _n7_board(n7.get("board"))),

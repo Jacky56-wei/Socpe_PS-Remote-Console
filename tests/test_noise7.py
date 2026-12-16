@@ -393,13 +393,13 @@ class VinSupplyTest(unittest.TestCase):
         self.assertTrue(NZ.mb_vin(_p(vin="3.3")))
         self.assertFalse(NZ.mb_vin(_p(vin="12")))
 
-    def test_explicit(self):
-        self.assertEqual(NZ.vin_supply(_p(vin="3.3", vsrc="CH1")), ("n6705", 1))
-        self.assertEqual(NZ.vin_supply(_p(vin="12", vsrc="主機板")), ("mb", None))
-        self.assertEqual(NZ.vin_supply(_p(vin="12", vsrc="0")), ("mb", None))
-        self.assertEqual(NZ.vin_supply(_p(vin="12", vsrc="3")), ("n6705", 3))
-        with self.assertRaises(ValueError):
-            NZ.vin_supply(_p(vsrc="CH2"))
+    def test_no_choice_m2_always_motherboard(self):
+        """0.149（12-17「M2 一律主版供電」）：不給選——舊設定檔留下的「VIN 供電」欄位不讀"""
+        self.assertEqual(NZ.vin_supply(_p(vin="3.3", vsrc="CH1")), ("mb", None))
+        self.assertEqual(NZ.vin_supply(_p(vin="12", vsrc="主機板"), 1), ("n6705", 1))
+        self.assertEqual(NZ.vin_supply(_p(vin="12", vsrc="CH2"), 3), ("n6705", 3))
+        from scope_wave_saver import arbtpl as AT
+        self.assertNotIn("vsrc", [f[0] for f in AT.FIELDS["SV7"]])
 
     def test_freq_line(self):
         """參數下面那一行：頻段振幅同 All in Test，注入路徑寫 AC ripple board、主機板供電寫清楚"""
@@ -407,20 +407,20 @@ class VinSupplyTest(unittest.TestCase):
         self.assertIn("全頻由 T3AFG 正弦 120 mVpp 經 AC ripple board 疊到 VIN", m2)
         self.assertIn("VIN 由主機板供電、N6705 不輸出", m2)
         self.assertNotIn("N6705 只供電", m2)
-        self.assertIn("N6705 只供電不注入", NZ.freq_line(_p(vin="3.3", vsrc="CH1")))
+        self.assertIn("VIN 由主機板供電、N6705 不輸出", NZ.freq_line(_p(vin="3.3", vsrc="CH1")))   # 舊欄位不讀
         u2 = NZ.freq_line(_p(vin="12"))
         self.assertIn("1 kHz – 150 kHz 由 N6705 ARB 正弦 960 mVpp", u2)
         self.assertIn("150 kHz – 20 MHz 由 T3AFG 正弦 150 mVpp 經 AC ripple board", u2)
-        self.assertIn("1 kHz – 150 kHz 由 T3AFG 正弦 960 mVpp", NZ.freq_line(_p(vin="12", vsrc="主機板")))
+        self.assertIn("1 kHz – 150 kHz 由 N6705 ARB 正弦 960 mVpp", NZ.freq_line(_p(vin="12", vsrc="主機板")))
         for vin in ("3.3", "12"):                                           # 頻段、振幅跟 All in Test 同一組數字
             at = SV.id7_freq_line(float(vin))
             for tok in ("120 mVpp", "150 mVpp", "960 mVpp", "20 MHz", "150 kHz"):
                 self.assertEqual(tok in at, tok in NZ.freq_line(_p(vin=vin)), (vin, tok))
 
-    def test_u2_motherboard_low_freq_moves_to_t3afg(self):
-        """VIN 主機板供電時 N6705 沒接 DUT → U.2 ≤ 150 kHz 原本 N6705 打的改 T3AFG 打同樣振幅"""
+    def test_sources_same_as_all_in_test(self):
+        """0.149：注入來源同 All in Test vinsv.id7_source——U.2 ≤ 150 kHz N6705、M.2 全頻 T3AFG"""
         cs = {c["freq_label"]: c for c in NZ.tid_cases(_p(vin="12", vsrc="主機板"))}
-        self.assertEqual(cs["1K"]["src"], "fgen")
+        self.assertEqual(cs["1K"]["src"], "n6705")
         self.assertAlmostEqual(cs["1K"]["vpp_v"], SV.id7_source(1e3, 12.0)[1])
         self.assertEqual({c["src"] for c in NZ.tid_cases(_p(vin="3.3"))[1:]}, {"fgen"})
 
@@ -526,17 +526,155 @@ class VinSupplyTest(unittest.TestCase):
         sp = WS.build_spec(cfg)
         psu = next(g for g in sp["groups"] if g.get("name") == "N6705C")
         self.assertEqual(psu["lines"], [("CH1 輸出 OFF（不接 DUT）", "—", "")])      # 不畫到 DUT 的線
-        self.assertTrue(any("DUT VIN 由主機板供電" in n for n in sp["notes"]), sp["notes"])
+        self.assertTrue(any("DUT VIN 一律由主機板供電" in n for n in sp["notes"]), sp["notes"])
         g = next(g for g in sp["groups"] if "T3AFG" in g.get("name", ""))
         self.assertIn("主機板", g["lines"][0][1])
         txt = "\n".join(x for _t, lines in WS.guide_sections(cfg) for x in lines)
-        self.assertIn("DUT VIN 由主機板供電", txt)
+        self.assertIn("M.2 DUT VIN 一律由主機板供電", txt)
+        self.assertNotIn("不吃主機板的電", txt)                                  # 0.149：第 6 步也寫主機板供電
         sp2 = WS.build_spec({"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="12")}], "nsweep": 30}})
         psu2 = next(g for g in sp2["groups"] if g.get("name") == "N6705C")
         self.assertEqual(psu2["lines"][0][0], "CH1 +")
 
 
 @unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class UnifyFlowTest(unittest.TestCase):
+    """0.149（12-17 使用者：「M2 一律主版供電，其他流程統一」「都用 PWRSW 正常開關機」）：同 All in Test 0.334——
+    噪訊中主機開著 rescan 只看（不 link reset、不重開、不停止）；注入關掉後再 rescan，認不到 → link reset →
+    還是認不到 → 照「認不到時」PWR_SW 重開主機；要 link reset／重開才認到 = FAIL"""
+
+    def _cap(self, during, after_first, lr_after, gate_fail="next", stop_on_drop=True):
+        import threading
+        from scope_wave_saver import capture as C
+        from scope_wave_saver import nvmecheck as NVC
+        cap = C.Capture.__new__(C.Capture)
+        cap.logs = []
+        cap.log = cap.logs.append
+        cap.cfg = {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": {"vin": "3.3"}}]}}
+        cap._arb_on = lambda: True
+        cap._is_pwrdis = lambda: False
+        cap.psu = None
+        cap.stop_evt = threading.Event()
+        cap._nohot, cap._nohot_seq, cap._hostoff, cap._pw = None, None, None, None
+        cap.gate_fails, cap.reboots, cap.events = [], [], []
+        cap.emit = lambda k, d: cap.events.append(k)
+        cap._hold_output = False
+
+        def reboot(log, stop_evt, **kw):
+            cap.reboots.append(kw)
+            nv.state = NVC.OK
+            return True, "OS 關機 → PWR_SW 開機，測試主機連回"
+        cap.cfg["nvme"] = {"gate": True, "gate_s": 0.2, "gate_fail": gate_fail, "reboot": reboot, "reboot_each": reboot}
+
+        class _NV:
+            enabled = True
+            n = {"stop_on_drop": stop_on_drop}
+
+            def __init__(self):
+                self.kicks, self.job, self.state = [], None, during
+
+            def kick(self, seq, phase, delay=0.0):
+                self.kicks.append(phase)
+                self.job = seq
+                return True
+
+            def pending(self, seq=None):
+                return self.job is not None and (seq is None or self.job == seq)
+
+            def wait(self, seq):
+                self.job = None
+                r = self.state
+                ok = r == NVC.OK
+                return {"result": r, "found": int(ok), "link": "32.0 GT/s x4" if ok else "",
+                        "drives": [{"link": "32.0 GT/s x4"}] if ok else [], "attempts": 1, "seq": seq}
+
+            def link_reset_check(self, seq, bdfs=None):
+                self.kicks.append("link reset")
+                self.state = lr_after
+                return True, "Secondary Bus Reset → rescan", self.wait(seq)
+        nv = _NV()
+        cap._nv = nv
+        cap._after_first = after_first
+        return cap, NVC
+
+    def _run(self, cap):
+        """run_case 裡的順序：噪訊中 kick → collect(gate=False) → 關注入 → kick → collect（含 link reset／重開）"""
+        cap._nvme_kick(1, "雜訊注入中（主機開著）", 0.0)
+        during = cap._nvme_collect(1, None, gate=False)
+        cap._nv.state = cap._after_first                     # 關注入後碟自己回來了沒
+        cap._nvme_kick(1, "注入關掉後（主機開著）", 0.0)
+        after = cap._nvme_collect(1, None)
+        return during, after
+
+    def test_during_noise_drop_only_observed(self):
+        cap, NVC = self._cap(NVC_DROP, NVC_DROP, NVC_DROP)
+        cap._nvme_kick(1, "雜訊注入中（主機開著）", 0.0)
+        d = cap._nvme_collect(1, None, gate=False)
+        self.assertEqual(d["result"], NVC.DROP)
+        self.assertEqual(cap._nv.kicks, ["雜訊注入中（主機開著）"])          # 沒 link reset
+        self.assertEqual(cap.reboots, [])                                     # 沒重開主機
+        self.assertFalse(cap.stop_evt.is_set())                               # 勾「掉盤停止」也不停（注入還沒關）
+        self.assertNotIn("nvme_drop", cap.events)
+        self.assertFalse(cap._hold_output)
+
+    def test_back_by_itself_after_noise_pass(self):
+        cap, NVC = self._cap(NVC_OK, NVC_OK, NVC_OK)
+        during, after = self._run(cap)
+        self.assertEqual(NZ.cycle_verdict(after, during), ("PASS", "注入關掉後重掃認到碟"))
+        self.assertEqual(NZ.link_verdict(during)[0], "PASS")
+        self.assertEqual(cap.reboots, [])
+
+    def test_link_reset_recovers_fail(self):
+        cap, NVC = self._cap(NVC_DROP, NVC_DROP, NVC_OK)
+        during, after = self._run(cap)
+        self.assertEqual(NZ.link_verdict(during)[0], "FAIL")
+        rec, note = NZ.cycle_verdict(after, during)
+        self.assertEqual(rec, "FAIL")
+        self.assertIn("link reset 後認到", note)
+        self.assertEqual(after["_recover"], "link reset")
+        self.assertEqual(cap.reboots, [])                                     # link reset 就回來 → 不重開主機
+        self.assertEqual(cap._nv.kicks, ["雜訊注入中（主機開著）", "注入關掉後（主機開著）", "link reset"])
+        self.assertEqual(SV.id7_merge_verdict(NZ.link_verdict(during)[0], rec), "FAIL")
+
+    def test_pwrsw_reboot_recovers_fail(self):
+        cap, NVC = self._cap(NVC_DROP, NVC_DROP, NVC_DROP, stop_on_drop=False)    # ④「掉盤時停止」預設不勾
+        during, after = self._run(cap)
+        rec, note = NZ.cycle_verdict(after, during)
+        self.assertEqual(rec, "FAIL")
+        self.assertIn("PWR_SW 重開主機", note)
+        self.assertIn("認到", note)
+        self.assertEqual(len(cap.reboots), 1)                                 # 照「認不到時」= 記 FAIL、繼續 → 重開
+        self.assertEqual(after["reboot"]["after"], NVC.OK)
+        self.assertEqual(cap.gate_fails, [1])
+        self.assertEqual(after["_recover"], "PWR_SW 重開主機")
+        self.assertFalse(cap.stop_evt.is_set())
+
+    def test_link_down_during_noise_but_back_after_is_still_fail(self):
+        """噪訊中認不到、關注入後自己回來：噪訊中 link FAIL → 總判 FAIL（同 All in Test 噪訊中 link 為主）"""
+        cap, NVC = self._cap(NVC_DROP, NVC_OK, NVC_OK)
+        during, after = self._run(cap)
+        self.assertEqual(NZ.cycle_verdict(after, during)[0], "PASS")
+        self.assertEqual(SV.id7_merge_verdict(NZ.link_verdict(during)[0], "PASS"), "FAIL")
+
+    def test_no_check_na(self):
+        self.assertEqual(NZ.cycle_verdict(None, None)[0], NA_)
+        self.assertEqual(NZ.cycle_verdict(None, {"result": "OK"})[0], NA_)
+        self.assertEqual(NZ.cycle_verdict({"result": "連線失敗", "detail": "x"}, None)[0], NA_)
+
+    def test_run_case_order(self):
+        """run_case：噪訊中 collect(gate=False) 在 finally 關注入之前；注入關掉後才 collect（會救）"""
+        import inspect
+        src = inspect.getsource(NZ.run_case)
+        i_nf = src.index("_nvme_collect(seq, prog, gate=False)")
+        i_off = src.index("_inject_off(cap, st")
+        i_af = src.index("after = cap._nvme_collect(seq, prog)")
+        self.assertLess(i_nf, i_off)
+        self.assertLess(i_off, i_af)
+
+
+NVC_OK, NVC_DROP, NA_ = "OK", "掉盤", "N/A"
+
+
 class ReportTest(unittest.TestCase):
     def _res(self, case, f, lab, rec="PASS"):
         t = np.arange(4096) / 2e6

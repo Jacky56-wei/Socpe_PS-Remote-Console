@@ -5,9 +5,21 @@
 
 > **📘 操作手冊（圖文版）：[docs/操作手冊.md](docs/操作手冊.md)　｜　[PDF](docs/操作手冊.pdf)**
 
+> **主機開關機（2026-12-17 使用者：「Read me：pson 只用在 SPoR，其他 TId 都用正常開關機 PWRSW」）：PS_ON# 只用在 SPOR（FW 穩定後，All in Test）；本工具所有 Test ID 的測試主機開關機都用 PWR_SW 正常開關機——OS 關機 → PWR_SW 短按開機；主機沒回應才 PWR_SW 長按強制關機。4 路 USB 繼電器板：CH1 PS_ON#（COM–NC，只給 SPOR，本工具不切）、CH2 AC ripple board（Test ID 7，COM–NO）、CH4 PWR_SW（COM–NO）。All in Test 同一條規則。**
+
 ![主畫面（示範模式，Test ID 11 跑完）](screenshots/ui_main.png)
 
 ## 更新紀錄
+
+## 0.149 Test ID 7：M.2 一律主機板供電、流程跟 All in Test 統一；PS_ON# 只用在 SPOR（2026-12-17）
+
+使用者 12-17：「M2 一律主版供電，其他流程統一」「都用 PWRSW 正常開關機」「PSON 只用在 SPOR（FW 穩定後）」「Read me：pson 只用在 SPoR，其他 TId 都用正常開關機 PWRSW」。
+
+- **M.2 一律主機板供電**：拿掉 0.146 的「VIN 供電」參數（不給選）。M.2（VIN < 6 V）→ 主機板供電（N6705 ② 輸出通道開始時關掉、整輪不輸出）；U.2 → N6705 ② 輸出通道整輪供 DC，≤ 150 kHz 由 N6705 ARB 疊正弦（注入來源同 All in Test `vinsv.id7_source`）。舊設定檔留下的值不讀、不擋。參數下面橘字、接線說明、接線圖第 6 步都寫「M.2 DUT VIN 一律由主機板供電」。
+- **流程跟 All in Test（0.334）統一**：每個頻點 **噪訊中** 主機開著 rescan 認碟只看（link、SMART；不 link reset、不重開、勾「掉盤時停止」也不停——注入還沒關）→ 停 fio → 關注入（T3AFG OFF → 0.5 s → AC ripple board OFF）→ **注入關掉後** 主機開著再 rescan：認不到 → link reset（Secondary Bus Reset）再認 → 還是認不到 → 照 ④「認不到時」：PWR_SW 重開主機（OS 關機 → PWR_SW 開機）跑下一個頻點／停止。`capture._nvme_collect(gate=False)` = 只看。
+- **判定**：噪訊中 link 掉／降速 = FAIL（照舊）；**注入關掉後要 link reset 或重開主機才認到 = FAIL**（`noise7.cycle_verdict`，同 All in Test「上下電認碟」那欄；重開只為了下一個頻點）；總判 `vinsv.id7_merge_verdict`。報告每個 case 段多一列「注入關掉後認碟」，info.json 多 `nvme_after`；case 表、summary.csv 的 NVMe 欄、SMART 溫度照「噪訊中」那次。
+- **PS_ON# 只用在 SPOR**：本工具 0.115 起就不切 PS_ON#；這版把字面寫清楚——④ 繼電器旁標「（CH1 = PS_ON# COM–NC，只給 SPOR）」、PWR_SW 通道提示、接線說明第 5 步、`_reboot_rescan`／`_no_hotplug` 說明改寫 PWR_SW。開機前仍會讀回 PS_ON#（`pson_check`），不是開機狀態才改回（保護，不是開關機）。README 開頭加這條規則。
+- 測試：`tests/test_noise7.py` 多 7 個（噪訊中只看不救不停、關注入後自己回來 PASS、link reset 才回來 FAIL、PWR_SW 重開才回來 FAIL、噪訊中掉／關注入後回來總判 FAIL、沒認碟 N/A、run_case 順序）、改 3 個（舊「VIN 供電」不讀、注入來源同 All in Test、接線第 6 步寫主機板供電），`tests/gui_tid7_noise.py`（1920×1080：說明寫「一律由主機板供電」、「VIN 供電」欄不見、舊值不擋）。
 
 ## 0.148 拿掉 0.147 的繼電器 CH3 切 VIN 來源（2026-12-16）
 

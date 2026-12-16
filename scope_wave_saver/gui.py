@@ -1587,15 +1587,11 @@ class WaveSaverUI(tk.Tk):
                 lb.pack_forget()
 
     def _n7_vin_txt(self, p):
-        """Test ID 7 VIN 誰供電（說明列用）"""
+        """Test ID 7 VIN 誰供電（說明列用；0.149 M.2 一律主機板、U.2 一律 N6705）"""
         from . import noise7 as NZ
-        try:
-            sup, ch = NZ.vin_supply(p, self._arb_sel_ch())
-        except ValueError as e:
-            return f"✗ {e}"
+        sup, ch = NZ.vin_supply(p, self._arb_sel_ch())
         if sup == "mb":
-            return (f"DUT VIN 由主機板供電（{'M.2 槽 3.3 V' if NZ.vin_of(p) < 6 else '主機板／背板'}；"
-                    f"N6705 CH{self._arb_sel_ch()} 開始時關掉、整輪不輸出）")
+            return f"M.2 DUT VIN 一律由主機板供電（M.2 槽 3.3 V；N6705 CH{self._arb_sel_ch()} 開始時關掉、整輪不輸出）"
         return f"N6705 CH{ch} → DUT VIN（DC {NZ.vin_of(p):g} V，整輪一直有電、測試主機開著）"
 
     def _n7_text(self):
@@ -1616,7 +1612,8 @@ class WaveSaverUI(tk.Tk):
                 f"接線：{self._n7_vin_txt(p)}；T3AFG CH1 → AC ripple board（AC 耦合）→ DUT VIN；T3AFG 目前{fg}。"
                 f"每個頻點：注入 → 停留 → Idle 強制擷取（兩台 {NZ.TDIV_S * 1e3:g} ms/div）＋ 本機 FFT"
                 + ("→ fio Workload 再擷取一次 ＋ FFT" if NZ.wl_on(p) else "") +
-                " → 噪訊中主機開著 rescan（PCIe link／SMART）→ 關注入。判定同 All in Test：噪訊中 link 掉／降速 = FAIL；"
+                " → 噪訊中主機開著 rescan（PCIe link／SMART，只看）→ 關注入 → 再 rescan：認不到 → link reset → 還認不到 → "
+                "PWR_SW 重開主機（④「認不到時」）。判定同 All in Test：噪訊中 link 掉／降速、關注入後要 link reset 或重開才認到 = FAIL；"
                 "VIN 實測注入不到位（目標 0.5–1.5 倍外）= 測試環境 ERROR；有填 FFT 衰減下限才判 FFT。")
         except Exception as e:  # noqa: BLE001
             self.v_n7.set(f"（Test ID 7 說明讀不到：{e}）")
@@ -2609,7 +2606,7 @@ class WaveSaverUI(tk.Tk):
         cbsw.pack(side="left", padx=2)
         self.cb_pwrsw_ch = cbsw
         self.Tip(cbsw, f"4 路 USB 繼電器板（12-16）：CH{PWRSW_CH_DEF} = PWR_SW（COM–NO，這裡）、CH{pson} = ATX PS_ON#（COM–NC；"
-                       f"All in Test SPOR／PWRDIS／主機當機救回用，本工具不切，不能選）")
+                       f"PS_ON# 只用在 SPOR（12-17 使用者），本工具不切，不能選；其他 Test ID 開關機都用 PWR_SW）")
         ttk.Combobox(rw, textvariable=self._sv("rl_sw_wr", PWRSW_WR_DEF), values=("NO", "NC"), state="readonly", width=4).pack(side="left")
         bsw = ttk.Button(rw, text="💡 PWR_SW", style="U.Small.TButton", command=lambda: self._relay_blink("sw"))
         bsw.pack(side="left", padx=(8, 0))
@@ -2618,7 +2615,7 @@ class WaveSaverUI(tk.Tk):
                       "（主機開著 → 5 秒多後關機；關著 → 開機）。擷取中不能點（主機沒連回時會叫出「測試主機沒連回」視窗）")
         csw = ttk.Checkbutton(rw, text="卡住 → 自動救", variable=self._bv("rl_sw_auto", True))
         csw.pack(side="left", padx=(10, 0))
-        lps = ttk.Label(rw, text=f"（CH{pson} = PS_ON# COM–NC，All in Test 用）", style="U.Muted.TLabel")
+        lps = ttk.Label(rw, text=f"（CH{pson} = PS_ON# COM–NC，只給 SPOR）", style="U.Muted.TLabel")
         lps.pack(side="left", padx=(10, 0))
         self.lb_pson_ch = lps
         self.Tip(csw, f"開主機沒連回（主機卡在 BIOS）→ DUT 先斷電、PWR_SW 長按 {HP_LONG_S():g} s 強制關機、"
@@ -4800,10 +4797,6 @@ class WaveSaverUI(tk.Tk):
             return ""
         from . import hostpower as HP
         from . import noise7 as NZ
-        try:
-            NZ.vin_supply(x.get("p") or {})               # 0.146「VIN 供電」看不懂 → 不開始
-        except ValueError as e:
-            return str(e)
         bch = NZ.board_ch(x.get("p") or {})
         if bch is not None:                               # 12-16：AC ripple board 繼電器（4 路板：CH1 PS_ON#、CH4 PWR_SW）
             if bch == HP.ch_override(self.v["rl_sw_ch"].get()):

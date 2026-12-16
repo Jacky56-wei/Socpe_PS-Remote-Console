@@ -90,7 +90,11 @@ class Tid7NoiseGuiTest(unittest.TestCase):
         self.assertIn("T3AFG", a.v_n7.get())
         self.assertIn("M.2", a.v_n7.get())
         self.assertIn("由主機板供電", a.v_n7.get())                               # 12-16：M.2 VIN 來自主機板
-        self.assertIn("vsrc", [k.split("_")[-1] for k in a.v if k.startswith("arb_SV7_")])   # 「VIN 供電」欄
+        self.assertIn("一律由主機板供電", a.v_n7.get())                           # 0.149：M.2 一律主機板，不給選
+        self.assertIn("關注入 → 再 rescan：認不到 → link reset", a.v_n7.get())     # 0.149：流程同 All in Test
+        self.assertIn("PWR_SW 重開主機", a.v_n7.get())
+        self.assertGreaterEqual(lbs[0].winfo_height(), lbs[0].winfo_reqheight())  # 說明多一行也整段看得到
+        self.assertNotIn("vsrc", [k.split("_")[-1] for k in a.v if k.startswith("arb_SV7_")])   # 「VIN 供電」欄拿掉
         a.v["arb_SV7_vin"].set("12")
         self._spin(0.6)
         self.assertIn("U.2", a.v_n7.get())                        # VIN 改了說明跟著換
@@ -103,9 +107,9 @@ class Tid7NoiseGuiTest(unittest.TestCase):
                                 f"參數欄沒顯示：{w}")
         self.assertIn("AC ripple board", a.v_n7.get())
         self.assertIn("CH2", a.v_n7.get())
-        # 0.146「VIN 供電」看不懂 → 不開始、寫原因
-        bad = {"chans": [{"tpl": "SV7", "p": dict(a._arb_params()[1], vsrc="CH2")}]}
-        self.assertIn("VIN 供電", a._fg_needed(bad))
+        # 0.149：舊設定檔留下的「VIN 供電」值不讀、不擋
+        old = {"chans": [{"tpl": "SV7", "p": dict(a._arb_params()[1], vsrc="CH2")}]}
+        self.assertNotIn("VIN 供電", a._fg_needed(old) or "")
         # AC ripple board 繼電器不能跟 PWR_SW／PS_ON 同一路
         arb = {"chans": [{"tpl": "SV7", "p": dict(a._arb_params()[1], brd=a.v["rl_sw_ch"].get())}]}
         if a.v["rl_sw_ch"].get().strip() not in ("", "無", "0"):

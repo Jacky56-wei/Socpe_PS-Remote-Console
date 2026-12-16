@@ -97,15 +97,12 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
     elif tpl == T.NOISE:                                # 0.144 Test ID 7：N6705 整輪供 VIN DC；U.2 ≤ 150 kHz 疊 ARB 正弦
         from . import noise7 as NZ
         ch = a0.get("ch") or 1
-        if NZ.mb_vin(p):                                # 0.146：M.2 VIN 由主機板供電（N6705 不輸出）
+        if NZ.mb_vin(p):                                # 0.146／0.149：M.2 一律主機板供電（N6705 不輸出）
             lines = [(f"CH{ch} 輸出 OFF（不接 DUT）", "—", "")]     # 圖上不畫線（VIN 由主機板供電）
-            notes.append(f"Test ID 7：DUT VIN 由主機板供電（{'M.2 槽 3.3 V' if vin < 6 else '主機板／背板'}），轉接板切到主機板供電；"
+            notes.append(f"Test ID 7：M.2 DUT VIN 一律由主機板供電（M.2 槽 3.3 V），轉接板切到主機板供電；"
                          f"N6705 CH{ch} 開始時關掉、整輪不輸出")
         else:
-            try:
-                _sup, vch = NZ.vin_supply(p, ch)
-            except ValueError:
-                vch = ch
+            _sup, vch = NZ.vin_supply(p, ch)
             lines += W.psu_lines(vin, None, vch or ch, note=f"VIN DC {vin:g} V（整輪一直供電）"
                                  + ("；≤ 150 kHz 疊 ARB 正弦" if ff == "U2" else ""))
     elif tpl:
@@ -350,8 +347,8 @@ def guide_sections(cfg, relay=None):
     elif tpl == T.NOISE:
         from . import noise7 as NZ
         ch = a0.get("ch") or 1
-        if NZ.mb_vin(p):                                # 0.146（12-16「驗證 m2 時，還是 vin 要來自主機板」）
-            psu = [f"Test ID 7：DUT VIN 由主機板供電——{ffn} 轉接板切到主機板供電（{'M.2 槽 3.3 V' if vin < 6 else '主機板／背板'}），"
+        if NZ.mb_vin(p):                                # 0.146／0.149（12-17「M2 一律主版供電」）
+            psu = [f"Test ID 7：M.2 DUT VIN 一律由主機板供電——M.2 轉接板切到主機板供電（M.2 槽 3.3 V），"
                    f"N6705 不接 DUT VIN；程式開始時把 N6705 CH{ch} 輸出關掉、整輪不輸出"]
         else:
             psu = [f"CH{ch} ＋ → {ffn} 轉接板電源輸入（P_VIN），CH{ch} − → GND：DUT VIN 直接由 N6705 供（不經主機板），"
@@ -395,7 +392,7 @@ def guide_sections(cfg, relay=None):
         out.append(("5. USB 繼電器 → 測試主機 PWR_SW（USB 接中控 PC）",
                     [f"CH{rch} COM、CH{rch} {wr} 並接在測試主機前面板電源鍵針腳（PWR_SW）上；只接乾接點，不接電壓源",
                      "每個 case：OS 關機 → 繼電器短接 PWR_SW 開機（PS_ON 不控制）"]
-                    + ([f"同一塊板 CH{pson} 接 ATX PS_ON#（All in Test SPOR／PWRDIS／主機當機救回用）；本工具不切 CH{pson}"]
+                    + ([f"同一塊板 CH{pson} 接 ATX PS_ON#（PS_ON# 只用在 SPOR）；本工具不切 CH{pson}，開關機都用 PWR_SW"]
                        if pson and pson != rch else [])
                     + _brd_guide(tpl, p)))
     else:
@@ -406,8 +403,10 @@ def guide_sections(cfg, relay=None):
         host = HO.pick("Linux 主機（u2agent.py）", "Win11 主機（w2agent）")
     except Exception:  # noqa: BLE001
         host = "測試主機（u2agent／w2agent）"
+    mb = (tpl == T.NOISE and vin and vin < 6.0) or (tpl == T.PWRDIS and not _pwrdis_chans(p)[1])
     out.append(("6. 測試主機",
-                [f"DUT 插在{host}的 PCIe 插槽（{ffn} 轉接板）；VIN 由 N6705 供，不吃主機板的電",
+                [f"DUT 插在{host}的 PCIe 插槽（{ffn} 轉接板）；"
+                 + ("VIN 由主機板供電（N6705 不接 DUT VIN）" if mb else "VIN 由 N6705 供，不吃主機板的電"),
                  "測試主機用網路線連中控 PC（pclink）；④ 自動認碟：每個 case 後 rescan，結果顯示在頂列大字"]))
     out.append(("7. 實拍照片與報告",
                 ["按「加入實測環境圖…」加實拍照片（可多張）；點「已選 N 張」看縮圖、改說明、移除單張",
