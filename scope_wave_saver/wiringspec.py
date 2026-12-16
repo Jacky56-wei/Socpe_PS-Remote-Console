@@ -22,8 +22,20 @@ CAP_SUFFIX = "（依本輪設定自動產生）"
 
 
 # 0.130（12-15 使用者：「6104 aux out to 8208 ext 明天 cable 加上」）：Test ID 11 輔 VIN ↓ 觸發 → 輔 AUX OUT → 主 EXT
-REV_NOTE = ("Test ID 11 另接一條 BNC：6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（外部觸發輸入）。"
-            "輔在 OFF 那一刻（VIN ↓）觸發、同時觸發主，兩台時間對齊；沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓")
+REV_NOTE = ("Test ID 11／12 另接一條 BNC：6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（外部觸發輸入）。"
+            "輔在 VIN 掉下去那一刻觸發、同時觸發主，兩台時間對齊；沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓")
+
+
+# 0.138（12-16 使用者：「接線圖要更新」）：Test ID 11／12 接線圖畫出反向那條 BNC（輔 6104B AUX OUT → 主 8208HD EXT）
+REV_TIDS = ("SV11", "SV12")
+REV_KEY, REV_COLOR = "rev", "#1971C2"
+REV_LABEL = "反向觸發 Test ID 11／12（BNC）"
+REV_OUT_PORT = "AUX OUT（背板，Trigger Out）"       # 6104B（HDO6000 手冊：背板 Aux Out 可設 Trigger Out）
+REV_IN_PORT = "EXT（外部觸發輸入）"                 # 8208HD
+# u2core.wiring._bnc_cables 線兩端寫死「→ SLAVE {to}」「← MASTER {from}」（主 → 輔那條）；反向那條畫完把字改對
+# （All in Test 改成看每條線的方向之前先這樣，等 ScopeWaveSaver 實機驗完再搬回 u2core）
+_REV_FIX = {f"{REV_LABEL} → SLAVE EXT": f"{REV_LABEL} → MASTER 8208HD EXT",
+            f"{REV_LABEL} ← MASTER Aux Out": f"{REV_LABEL} ← SLAVE 6104B Aux Out"}
 
 
 def _num(x, dflt=0.0):
@@ -120,14 +132,65 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
                         + ("；M.2 > 6 V 一律拒絕" if ff == "M2" else ""))
     if tpl == T.PWRDIS:
         notes.append("輔 6104B C4 平常是 IBUS（關閉）→ Test ID 13 探棒改勾 PWRDIS IO；程式自動打開 C4、名稱＋Label 改 PWRDIS，跑完改回 IBUS（關閉）")
-    if tpl == "SV11":
+    if tpl in ("SV11", "SV12"):                          # 0.137：Test ID 12 也用這條線
         notes.append(REV_NOTE)
     rows_all = [(int(c), str(n), "") for m in chans for c, n in chans[m]]
     notes += [W.label_note(rows_all), W.GND_NOTE]
     n = (cfg.get("arb") or {}).get("nsweep") or 1
     summary = (f"Test ID {tid} · {T.TPL_NAME.get(tpl, tpl).split(' · ')[-1]}：{n} 個 case" if tid else
                ("自訂 ARB" if tpl == "CUSTOM" else "只擷取（不跑 ARB）")) + (f"；{ffname}" if ffname else "")
-    return {"page": page_name(cfg), "dut": "NVMe SSD", "groups": groups, "notes": notes, "summary": summary, "sim": bool(sim)}
+    return {"page": page_name(cfg), "dut": "NVMe SSD", "groups": groups, "notes": notes, "summary": summary, "sim": bool(sim),
+            "rev": tpl in REV_TIDS}
+
+
+def add_rev_cable(sp):
+    """0.138：augment 過的 spec（主 MASTER ／輔 SLAVE 方塊、主 → 輔 Trigger sync）再加反向那條：
+    輔 6104B 方塊最下面多 AUX OUT 端子、主 8208HD 方塊最上面多 EXT 端子、spec["bnc"] 多一條輔 → 主的線
+    （u2core.scopebnc.bnc_routes：比主 → 輔那條長 → 放外側，兩條不交叉）。已經加過／找不到主或輔 → 原樣"""
+    groups = [dict(g) for g in (sp.get("groups") or [])]
+    m = next((g for g in groups if "8208HD" in str(g.get("name")) and "MASTER" in str(g.get("name")).upper()), None)
+    sl = next((g for g in groups if "6104B" in str(g.get("name")) and "SLAVE" in str(g.get("name")).upper()), None)
+    if m is None or sl is None or any(c.get("key") == REV_KEY for c in sp.get("bnc") or []):
+        return sp
+    m["bnc_in"] = list(m.get("bnc_in") or []) + [(REV_IN_PORT, REV_KEY)]
+    sl["bnc_out"] = list(sl.get("bnc_out") or []) + [(REV_OUT_PORT, REV_KEY)]
+    out = dict(sp)
+    out["groups"] = groups
+    out["bnc"] = list(sp.get("bnc") or []) + [{"key": REV_KEY, "label": REV_LABEL, "color": REV_COLOR, "from": sl["name"],
+                                                 "to": m["name"], "from_port": "Aux Out", "to_port": "EXT"}]
+    out["notes"] = [n for n in (sp.get("notes") or []) if n != REV_NOTE]
+    out["notes"].insert(next((i + 1 for i, n in enumerate(out["notes"]) if str(n).startswith("BNC Trigger sync")), 0),
+                        "BNC 反向觸發（Test ID 11／12）：SLAVE 6104B 背板 AUX OUT（Trigger Out）→ MASTER 8208HD EXT"
+                        "（輔 VIN ↓ 觸發、同時觸發主；沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓）")
+    return out
+
+
+def augment(spec):
+    """u2core.scopebnc.augment（主 8208HD → 輔 6104B：AUX OUT → EXT）＋ Test ID 11／12 反向那條（add_rev_cable）"""
+    from u2core import scopebnc as B
+    sp = B.augment(spec, on=True, ref10m=False, slave_model="HDO6104B",
+                   slave_addr=next((g.get("sub", "") for g in spec.get("groups", []) if "6104B" in str(g.get("name"))), ""))
+    return add_rev_cable(sp) if spec.get("rev") else sp
+
+
+def fix_rev_svg(svg):
+    """反向那條線兩端的字改對（SVG 文字）"""
+    for a, b in _REV_FIX.items():
+        svg = svg.replace(a, b)
+    return svg
+
+
+def fix_rev_canvas(cv):
+    """反向那條線兩端的字改對（Canvas 文字）→ 改了幾個"""
+    n = 0
+    for it in cv.find_all():
+        try:
+            if cv.type(it) == "text" and cv.itemcget(it, "text") in _REV_FIX:
+                cv.itemconfigure(it, text=_REV_FIX[cv.itemcget(it, "text")])
+                n += 1
+        except Exception:  # noqa: BLE001
+            pass
+    return n
 
 
 def _purge_art_cache(master):
@@ -143,14 +206,24 @@ def _purge_art_cache(master):
 
 
 def render(master, spec):
-    """主執行緒：spec → SVG（u2core.wiring.snapshot：畫 Canvas → canvassvg，同時登記到 envphoto）；失敗 → None"""
-    from u2core import scopebnc as B
+    """主執行緒：spec → SVG（u2core.wiring.snapshot：畫 Canvas → canvassvg，同時登記到 envphoto）；失敗 → None。
+    0.138：Test ID 11／12 多畫反向那條 BNC（augment／add_rev_cable），線兩端的字改對後重新登記"""
     from u2core import wiring as W
     _purge_art_cache(master)
     try:
-        sp = B.augment(spec, on=True, ref10m=False, slave_model="HDO6104B",
-                       slave_addr=next((g.get("sub", "") for g in spec.get("groups", []) if "6104B" in str(g.get("name"))), ""))
-        return W.snapshot(master, sp, False)
+        sp = augment(spec)
+        svg = W.snapshot(master, sp, False)
+        if svg and sp.get("bnc") and any(c.get("key") == REV_KEY for c in sp["bnc"]):
+            fixed = fix_rev_svg(svg)
+            if fixed != svg:
+                try:
+                    from u2core import envphoto as EP
+                    EP.set_wiring(sp.get("page", ""), fixed, confirmed=False, when=time.strftime("%Y-%m-%d %H:%M:%S"),
+                                  sim=bool(sp.get("sim")))
+                except Exception:  # noqa: BLE001
+                    pass
+            svg = fixed
+        return svg
     except Exception:  # noqa: BLE001
         return None
 
@@ -236,7 +309,7 @@ def guide_sections(cfg, relay=None):
     out.append(("4. 主 → 輔觸發同步（BNC）",
                 ["8208HD 背板 AUX OUT（Trigger Out）──BNC── 6104B EXT（外部觸發輸入）",
                  "程式連線後自動設定：主 TriggerOut、輔 EX10 0.5 V ↑；兩台時間軸才對得上"]
-                + ([REV_NOTE] if tpl == "SV11" else [])))
+                + ([REV_NOTE] if tpl in ("SV11", "SV12") else [])))
     rch = str(relay.get("ch") or "").strip()
     if rch and rch not in ("無", "0"):
         wr = str(relay.get("wr") or "NO").upper()
@@ -268,10 +341,8 @@ def guide_window(master, spec, sections):
     import tkinter as tk
     from tkinter import ttk
     from u2core import panesplit as PS
-    from u2core import scopebnc as B
     from u2core import wiring as W
-    sp = B.augment(spec, on=True, ref10m=False, slave_model="HDO6104B",
-                   slave_addr=next((g.get("sub", "") for g in spec.get("groups", []) if "6104B" in str(g.get("name"))), ""))
+    sp = augment(spec)
     _purge_art_cache(master)
     top = tk.Toplevel(master)
     top.title("連線接線圖操作說明 — " + str(spec.get("page", "")).replace(CAP_SUFFIX, ""))
@@ -304,7 +375,7 @@ def guide_window(master, spec, sections):
     cv.configure(yscrollcommand=sb.set)
     sb.pack(side="right", fill="y")
     cv.pack(side="left", fill="both", expand=True)
-    cv.bind("<Configure>", lambda e: W.draw(cv, sp, e.width))
+    cv.bind("<Configure>", lambda e: (W.draw(cv, sp, e.width), fix_rev_canvas(cv)))
     cv.bind("<MouseWheel>", lambda e: cv.yview_scroll(int(-e.delta / 120), "units"))
     txt = tk.Text(dn, wrap="word", font=W._font(11), relief="flat", bg="#F6F8FA", padx=12, pady=8, height=12)
     tsb = ttk.Scrollbar(dn, command=txt.yview)

@@ -9,6 +9,62 @@
 
 ## 更新紀錄
 
+## 0.140 RSTn VIH／VIL、VBUS → RSTn release／reset delay：PJ2／EQ1 各自對設計，Test ID 5 報告全部列出（2026-12-16）
+
+使用者：「測試RSTn 時,VIH/VIL 也要報告說明」「VBUS-RSTn release/reset delay time 如果有也要量測並記錄」「PJ2/EQ1 各自對比designspec」「有關 RSTn 新數據都要加入 Test ID 5 報告內」；「EQ1 vin-restn 對比，(但) reset ic vcc 是偵測 vin 12V」→「你先看 pj2/eq1 線路設計」→ 看完回報 →「VBus」
+
+- **線路圖確認 Reset 來源看哪一點**（Autotest_tool DesignSpec_MD）：
+  - PJ2：RT5147 AVIN 在 P_VIN_3V3（M.2 輸入 P_M2_3V3 → MP5519 IN／BUS 之後）＝工具量的 VBUS（輔 C2）；nRESET（GPIO1，open drain）→ V_RST_N → SoC EXRSTN，上拉 1.8 V。
+  - EQ1：U510 R3150 在 p.17，這頁唯一的 12 V 是 P_12V；p.16 SGM41664 IN＝P_VIN_12V、BUS＝P_12V（P_HOST_12V → F1 → P_VIN_12V → SGM41664 → P_12V → 全部 DC/DC）→ R3150 VDD＝P_12V＝工具的 VBUS；EQ1 PLP 設計表的 Reset IC 測試也是「CH2 PLP VBUS < 5.91–6.09 V → Reset H→L」。使用者確認「VBus」→ EQ1 照 VBUS → RSTn 比設計。
+- **RSTn VIH／VIL**（`designref.rstn_io(dut)`）：上拉 1.8 V（dut_power JSON RSTn nom）→ VIH 1.17 V、VIL 0.63 V。VIH／VIL 是 SoC 輸入腳的規格，兩個 SoC datasheet 都不在 design kit（PJ2 只有線路圖、MV-SS1333 那份沒內容）→ 用 All in Test gpiocheck 的工具預設（1.8 V LVCMOS JESD8-7：0.65／0.35 × VDD，非規範值），報告寫明出處；拿到 SoC datasheet 填 `RSTN_IO[dut]["vih"／"vil"]` 就換掉。Reset 來源那一端：PJ2 RT5147 VOL ≤ 0.55 V（DS-P00 Digital I/O）；EQ1 R3150 DS 沒給 VOL（只給 IOUT）。
+- **RSTn 轉態一律用 VIH／VIL（遲滯）**：低於 VIL 才算拉 low、高於 VIH 才算拉 high（`wavecheck.trips(low_v=)`、`first_lh(low_v=)`、`pg_rst_dt(rst_vih=, rst_vil=)`、新的 `rstn_trans`）——Test ID 5 觸發電壓、實圖 Label、BUSPG↑→RSTn↑、Sequence rail（RSTn 上電過 VIH、下電低於 VIL；`sequencing.default_rails(logic_th=)`）全部一致。以前各處門檻不一樣（> 1 V、0.7 × 標稱、50 %）。BUSPG 照舊 > 1 V。
+- **主 EXT 觸發時 RSTn 有沒有掉**（Test ID 11／12，`_rstn_dropped`）：最低 < VIL = reset、一直 ≥ VIH = 沒掉、掉到 VIL～VIH 之間 = 不確定（log 寫最低值；原本 < 觸發前 50 % 就算 reset）。
+- **每一次擷取量 RSTn**（`capture._rstn_check` → info.json `rstn`、log 一行）：H／L 準位對 VIH／VIL（PJ2 L 另比 VOL）、拉 low／拉 high 時間與 rise／fall time；release delay：EQ1 = VBUS 過 +VDET typ → RSTn ↑ 對 R3150 tdelay 22 ms（14.3–30.8 ms）、PJ2 = CORE POK（CORE 到 90 %）→ RSTn ↑ 對 RT5147 nRESET 8 ms（同一台示波器；PJ2 的 VBUS → RSTn ↑ 只記錄，設計不是從 VBUS 算）；reset delay = VBUS 過 −VDET／UVLO ↓ typ → RSTn ↓（只記錄：EQ1 CR 沒上件、PJ2 RT5147 UVLO 立即關）。delay 終點是 RSTn 邊 50 %（R3150 tdelay／treset 定義）。VBUS 在輔、RSTn 在主 → 兩台同步觸發才量；Test ID 5 直接用觸發電壓那段量好的數字。
+- **報告**：spec 對比多一張「RSTn VIH／VIL 與 release／reset delay 實測／{PJ2／EQ1} design spec 對比」（第一列寫 VIH／VIL 出處、Reset 來源、看哪一點、release／reset 設計；每個 case 列 H、L、↑、↓、release、reset；⚠ = 超出設計，只記錄不判 FAIL）。**Test ID 5 一定有**，另外：結果總表關鍵實測加「CORE POK→RSTn↑」（PJ2）或「VBUS→RSTn↑」（EQ1），判定依據加這輪 DUT 的 RSTn 設計一句。其他 Test ID 有 RSTn 波形也列這張表。Test ID 4 的 Design spec 欄 RSTn 加 VIH／VIL；Reset 觸發表 RSTn 列寫「低於 VIL／高於 VIH 那一刻」。
+- 測試：`tests/test_rstn_vihvil.py`（設計值、遲滯、準位、PJ2／EQ1 delay、沒同步不量、`_rstn_dropped`、Sequence rail 門檻、報告表／關鍵實測／判定依據、示範模式跑 Test ID 5 報告有 RSTn 表）。
+
+## 0.139 Test ID 4 上／下電順序表加「Design spec 範圍」欄（2026-12-16）
+
+使用者：「Sequence rail 量測時 要有 each rail：delta time／rise／fall 表格數據，並增加一欄 design spec 範圍」
+
+- Test ID 4 報告的「Power On 順序」（每個 rail Δt 上電＋Rise time＋電壓）、「Power Off 順序」（Δt 下電＋Fall time＋電壓）兩張表最後多一欄 **Design spec 範圍**（`designref.rail_design(dut)`；DUT 依 VIN 標稱自動選 PJ2／EQ1，其他 DUT 不加欄）：
+  - PJ2：電壓範圍（dut_power JSON）｜開始時間（RT5147 POR time slot，以 CORE 開始為 0，±0.25 ms；NFIO = NFCORE PG 後、GPIO 依 P_SB）｜Rise 10–90 % = 設計 soft-start（0–100 %）× 0.8，括號寫原本 SS｜RSTn = CORE POK ＋ 8 ms。
+  - EQ1：電壓範圍｜上電第幾組（PG 串接）｜Rise 10–90 % 換算｜RSTn = 最後一顆 DC/DC 之後約 14 ms。
+  - 下電那張：電壓範圍＋「下電順序／Fall time：設計沒給」（兩個 DUT 設計都沒有下電時序，不自己編）。
+  - 表題註明：設計值（非正式規格），只對照、不判；設計時間以 CORE 開始為 0、Δt 以 VIN 為 0（設計沒有 VIN → CORE 的時間）。
+  - 設計值跟「PJ2／EQ1 rail 實測／spec」表同一個來源（designref.load／eq1_seq／dc_ref → All in Test u2core.designspec、dut_power JSON）。
+- 測試：`tests/test_tid4_powerseq.py` 加設計欄內容（PJ2／EQ1、沒在設計表的 rail、沒給設計時跟以前一樣）、示範模式整段跑 Test ID 4 報告有這一欄。
+
+## 0.138 上下實圖時間格對齊（主時基跟輔）；接線圖畫出 Test ID 11／12 反向觸發線（2026-12-16）
+
+使用者：「接線圖要更新」「確認上下疊圖時 輔波形要在主波形前 這樣時序才一致，不是只有記錄」
+
+- **上下實圖時間格對齊**：
+  - 每個 case arm 前（`_case_timebase` → `_master_follow_slave`），主 8208HD 的 T/div、Delay 一律設成跟輔 6104B 一樣；兩台本來就同一瞬間觸發（主 RSTn → AUX OUT → 輔 EXT；Test ID 11／12 輔 → AUX OUT → 主 EXT）→ 上下圖同一條直線 = 同一時間，輔的 VIN／VBUS／BUSPG 畫在主的 rail／RSTn 前面，跟實際上電順序一樣。
+  - 以前只改輔時基（Test ID 3 Ramp、5 半掉電、10／12 標準時基、11 OFF t），主照使用者時基 → 兩張圖刻度、觸發點不一樣，上下對看時序是錯的，只有 log／報告數字對。
+  - 主原本的記下來（`_master_tb0`＋pending 檔 role master，程式中途被關下次開始先改回），整輪跑完改回。一樣就不送。
+  - 輔自己觸發、主沒跟著（Test ID 11／12 線沒接、改回各自觸發）→ 兩台時間本來就對不齊 → 主改回原本的。
+  - 主時基改了 → 主的 P Mean Gate 依新時基重算（Gate key 加主時基）。
+  - 上下圖標題照實寫：對齊 →「時間格對齊：x s/div、觸發點第 n 格」；各自觸發／時基不同 →「⚠ …時間格沒對齊」（以前一律寫「時間格對齊」）。
+  - Test ID 11／12 原本的主時基跟輔（0.130／0.137）併進同一個做法（`_rev_master_tb` 拿掉）。
+  - Test ID 3 Ramp 主畫面跟輔一樣寬（整段 ramp），rail 細節看 PC 畫的波形／放大圖。
+- **接線圖**（報告的接線圖.svg、🔌 接線圖視窗）：Test ID 11／12 多畫一條反向 BNC：SLAVE 6104B 背板 AUX OUT（Trigger Out）→ MASTER 8208HD EXT（藍色，主方塊最上面多 EXT 端子、輔方塊最下面多 AUX OUT 端子，走外側不跟主 → 輔那條交叉）；注意事項多一行說明。
+  - All in Test `u2core.wiring` 線兩端的字寫死「→ SLAVE」「← MASTER」→ 本 repo 畫完把反向那條的字改對（`fix_rev_svg`／`fix_rev_canvas`），All in Test 不動（等實機驗完再搬回 u2core）。
+- 測試：新 `tests/test_master_follow.py`（Test ID 10 標準時基、3 Ramp、已經一樣不送、沒 ARB 不動、各自觸發改回、標題、時基比對）；新 `tests/gui_wiring_rev.py`（只有 Test ID 11／12 有反向線、端子、路線不交叉、SVG／視窗的字、視窗真的顯示）；`tests/test_tid12_rev_sync.py` 改 log 文字。
+
+## 0.137 Test ID 12 也改用 6104B AUX OUT → 8208HD EXT 實體線觸發（2026-12-16）
+
+使用者：「6104 aux out to 8205 ext，test id 已經有自動化開啟觸發功能了是嗎」（只有 Test ID 11）→「一起改為實體線觸發」
+
+- Test ID 12 brownout 跟 Test ID 11 一樣：6104B C1 VIN ↓ 觸發 → 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（EX10 0.5 V ↑），兩台在 dip 那一刻一起觸發、時間對齊。以前輔 VIN ↓、主 RSTn ↓ 各自觸發，兩台時間不對齊。
+- 主時基跟輔標準時基一樣（0.5 s/div、觸發點第 1 格；原本的記下來＋pending 檔，跑完改回），整段 dip ＋ PLP 放完接回都看得到 RSTn。
+- DUT reset：改看主 RSTn 波形有沒有掉到觸發前的 50 % 以下（同 Test ID 11 `_rstn_dropped`）；以前是「主 RSTn ↓ 有觸發」。看不出來 → 「DUT 有沒有 reset 不確定」。
+- 線沒接（主收不到）：第一個 case 主強制擷取、log ⚠；同一輪後面的 case 改回主 RSTn ↓（主時基也改回）；下一輪再試。示範模式不用（SimBus 沒有 EXT）。
+- 兩台對齊後：實圖 RSTn 也會標轉態 VIN（0.136）、合併圖標題不再寫「時間不對齊」、`info.json` 沒有 `sync: false`。
+- `capture._rev_tid()`（Test ID 11／12）取代原本只看 Test ID 11 的判斷；主時基跟輔的程式收成 `_rev_master_tb()`（Test ID 11 每個 case 依 OFF t、Test ID 12 固定）。log 文字改成「Test ID {n}」「VIN 掉下去那一刻」。
+- 接線確認、接線圖注意事項：Test ID 11／12 都提醒另接這條 BNC；報告 Test ID 12 判定說明改寫。
+- 測試：新 `tests/test_tid12_rev_sync.py`（主 EX10、輔 C1 ↓ ＋ AUX OUT、主時基跟輔再改回、線沒接改回、示範模式／其他 Test ID 不用、RSTn 波形判 reset、接線提醒、報告文字）。
+
 ## 0.136 實圖 BUSPG／RSTn 轉態處標當時的 VIN（2026-12-15）
 
 使用者：「實際波形 BUSPG /RSTn 可以 label vin 轉態觸發電壓嗎」

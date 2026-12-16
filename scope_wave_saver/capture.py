@@ -329,6 +329,15 @@ def _snap125(x):
     return float(10 ** (e + 1))
 
 
+def _tb_same(a, b):
+    """兩組 (T/div, Delay) 一樣（T/div 差 < 1 ppm、Delay 差 < 0.1 % 格或 1 ns）"""
+    try:
+        return (abs(float(a[0]) - float(b[0])) <= 1e-6 * abs(float(b[0]))
+                and abs(float(a[1] or 0) - float(b[1] or 0)) <= max(1e-9, 1e-3 * abs(float(b[0]))))
+    except (TypeError, ValueError, IndexError):
+        return False
+
+
 def _tnum(r):
     """「TDIV 1E-2」「TRDL -15.2E-3S」→ float；讀不到 → None"""
     import re as _re
@@ -1586,14 +1595,44 @@ class Capture:
         except Exception:  # noqa: BLE001
             return False
 
+    REV_TIDS = ("SV11", "SV12")
+
+    def _rev_tid(self):
+        """0.137（12-16 使用者：Test ID 12「一起改為實體線觸發」）：輔 VIN ↓ 觸發 → AUX OUT → 主 EXT 的 Test ID（11、12）"""
+        try:
+            return bool(self._arb_on()) and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") in self.REV_TIDS
+        except Exception:  # noqa: BLE001
+            return False
+
     def _rev_sync(self):
         """0.130（12-15 使用者：「直接做」「6104 aux out to 8208 ext 明天 cable 加上」）：Test ID 11 輔 6104B 用 VIN ↓ 觸發
         → 背板 AUX OUT（Trigger Out）→ 主 8208HD EXT 觸發 → 兩台都在 OFF 那一刻、時間對齊（RSTn 有沒有掉看主波形）。
+        0.137（12-16「一起改為實體線觸發」）：Test ID 12 brownout 也一樣（以前輔 VIN ↓、主 RSTn ↓ 各自觸發，兩台時間不對齊）。
         線沒接（主收不到）→ 第一次之後 _rev_off，主改回 RSTn ↓。示範模式（SimBus 沒有 EXT）不用"""
-        if getattr(self, "_rev_off", False) or not self._hoston_tid():
+        if getattr(self, "_rev_off", False) or not self._rev_tid():
             return False
         ms = (getattr(self, "links", None) or {}).get("master")
         return ms is not None and not bool(getattr(getattr(ms, "dev", None), "sim", False))
+
+    def _stack_title(self, ms, ss, s_ok):
+        """0.138：上下實圖標題——兩台同一瞬間觸發、T/div／Delay 一樣才寫「時間格對齊」，否則寫哪裡不一樣（以前一律寫對齊）"""
+        base = "上：輔 SLAVE　／　下：主 MASTER"
+        if not s_ok:
+            return base + "（輔沒觸發）"
+        if getattr(self, "_unsync", False):
+            return base + "（⚠ 兩台各自觸發，時間格沒對齊）"
+        try:
+            a = (_tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?")))
+            b = (_tnum(ms.q("TIME_DIV?")), _tnum(ms.q("TRIG_DELAY?")))
+        except Disconnected:
+            raise
+        except Exception:  # noqa: BLE001
+            return base
+        if not a[0] or not b[0]:
+            return base
+        if _tb_same(a, b):
+            return base + f"（時間格對齊：{a[0]:g} s/div、觸發點第 {5 + (a[1] or 0) / a[0]:g} 格）"
+        return base + f"（⚠ 時基不同：輔 {a[0]:g} s/div、主 {b[0]:g} s/div，上下時間格沒對齊）"
 
     def _trip_labels(self, seq, waves, s_ok):
         """0.136（12-15 使用者：「實際波形 BUSPG／RSTn 可以 label vin 轉態觸發電壓嗎」）：
@@ -1622,10 +1661,12 @@ class Capture:
         if ch_r is not None and (ms.model, ch_r) in waves and not getattr(self, "_unsync", False):
             srcs.append(("RSTn", ms.model, ch_r))
         labels, vin_at, txt = {}, {}, []
+        io = self._rstn_io() if any(x[0] == "RSTn" for x in srcs) else None
         for nm, model, ch in srcs:
             t, y = waves[(model, ch)]
             try:
-                r = WC.trips(t, y, tv, vin)
+                r = (WC.trips(t, y, tv, vin, high_v=io["vih"], low_v=io["vil"]) if nm == "RSTn"   # 0.140 RSTn：VIH／VIL
+                     else WC.trips(t, y, tv, vin))
             except Exception:  # noqa: BLE001
                 r = None
             if not r:
@@ -1714,8 +1755,9 @@ class Capture:
         wp = waves.get((ss.model, ch_p)) if ch_p is not None else None
         if wr is None or wp is None:
             return None
+        io = self._rstn_io()
         try:
-            r = WC.pg_rst_dt(wp[0], wp[1], wr[0], wr[1])
+            r = WC.pg_rst_dt(wp[0], wp[1], wr[0], wr[1], rst_vih=io["vih"], rst_vil=io["vil"])
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 第 {seq} 次 BUSPG ↑ → RSTn ↑ 計算失敗：{type(e).__name__}: {e}")
             return None
@@ -1723,12 +1765,17 @@ class Capture:
             return None
         f = lambda v: "—" if v is None else f"{v:.3f} ms"  # noqa: E731
         self.log(f"第 {seq} 次 BUSPG L→H → RSTn L→H：Δt " + ("—（畫面內沒有兩個都拉高）" if r["dt_ms"] is None else f"{r['dt_ms']:+.3f} ms")
-                 + f"（BUSPG ↑ {f(r['buspg_ms'])}、RSTn ↑ {f(r['rstn_ms'])}，相對觸發；> 1 V 算 H）")
+                 + f"（BUSPG ↑ {f(r['buspg_ms'])}、RSTn ↑ {f(r['rstn_ms'])}，相對觸發；BUSPG > 1 V 算 H、"
+                   f"RSTn 過 VIH {io['vih']:.2f} V 算 H）")
         return r
 
     def _rstn_dropped(self, waves):
-        """0.130 主 EXT 觸發（OFF 那一刻）：觸發後 RSTn 有沒有掉到觸發前的 50 % 以下（= DUT reset）；看不出來 → None"""
+        """0.130 主 EXT 觸發（OFF 那一刻）：觸發後 RSTn 有沒有掉下去（= DUT reset）；看不出來 → None。
+        0.140（12-16「測試RSTn 時,VIH/VIL 也要報告說明」）：照 VIH／VIL 判（原本：掉到觸發前的 50 % 以下）——
+        觸發前要 ≥ VIH（本來是 H）；觸發後最低 < VIL = reset（True）、一直 ≥ VIH = 沒掉（False）、
+        掉到 VIL～VIH 之間 = 不確定（None；self._rstn_mid_v 記最低值，log 寫出來）"""
         import numpy as np
+        self._rstn_mid_v = None
         ms = self.links["master"]
         ch = next((c for c, nm in (self.cfg.get("chans") or {}).get(ms.model, []) if nm == "RSTn"), None)
         w = waves.get((ms.model, ch)) if ch is not None else None
@@ -1740,10 +1787,111 @@ class Capture:
         pre, post = y[t < 0], y[t >= 0]
         if pre.size < 3 or post.size < 3:
             return None
-        hi = float(np.median(pre))
-        if hi < 0.3:
+        io = self._rstn_io()
+        if float(np.median(pre)) < io["vih"]:
             return None
-        return bool(np.min(post[2:-2] if post.size > 8 else post) < 0.5 * hi)
+        mn = float(np.min(post[2:-2] if post.size > 8 else post))
+        if mn < io["vil"]:
+            return True
+        if mn >= io["vih"]:
+            return False
+        self._rstn_mid_v = round(mn, 3)
+        return None
+
+    def _rstn_io(self):
+        """0.140：這輪 DUT（ARB 參數 VIN 標稱 → PJ2／EQ1）的 RSTn VIH／VIL 與設計對照（designref.rstn_io）；整輪快取。
+        讀不到 DUT → 上拉 1.8 V、工具預設 JESD8-7"""
+        from . import designref as DR
+        try:
+            x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0] or {}
+            vn = float(str((x.get("p") or {}).get("vin") or 0).split("/")[0])
+        except (TypeError, ValueError, AttributeError):
+            vn = 0.0
+        dut = DR.dc_dut(vn) if vn > 0 else None
+        c = getattr(self, "_rstn_io_c", None)
+        if c and c[0] == dut:
+            return c[1]
+        try:
+            io = DR.rstn_io(dut)
+        except Exception:  # noqa: BLE001
+            io = {"dut": dut, "vdd": 1.8, "vih": round(DR.RSTN_VIH_K * 1.8, 3), "vil": round(DR.RSTN_VIL_K * 1.8, 3),
+                  "vih_src": DR.RSTN_STD}
+        self._rstn_io_c = (dut, io)
+        return io
+
+    def _rstn_check(self, seq, waves, s_ok, trips=None):
+        """0.140（12-16 使用者：「測試RSTn 時,VIH/VIL 也要報告說明」「VBUS-RSTn release/reset delay time 如果有也要量測並記錄」
+        「PJ2/EQ1 各自對比designspec」「有關 RSTn 新數據都要加入 Test ID 5 報告內」）：每一次擷取的主 RSTn ——
+          · H／L 準位對 VIH／VIL（PJ2 L 另比 RT5147 VOL max）；拉 low（低於 VIL）／拉 high（高於 VIH）時間、rise／fall time
+          · PJ2 release：CORE POK（CORE 到 90 %）→ RSTn ↑（設計 RT5147 nRESET Tdelay 8 ms；主一台，不用跟輔對齊）
+          · VBUS → RSTn：release delay = VBUS 過拉 high 門檻 typ → RSTn ↑、reset delay = VBUS 過拉 low 門檻 typ → RSTn ↓
+            （EQ1 R3150 ±VDET、PJ2 RT5147 SYSMON／AVIN UVLO；RSTn 邊 50 % 為終點，同 R3150 tdelay／treset 定義）；
+            VBUS 在輔、RSTn 在主 → 兩台要同步觸發才量（輔沒觸發／各自觸發 → 不量，sync = False）；
+            Test ID 5 直接用 _trip_volts 量好的（同一個 RSTn 邊、同一組數字）
+        → dict（info.json "rstn"）；沒有 RSTn 波形 → None"""
+        import numpy as np
+        from . import wavecheck as WC
+        ms = self.links["master"]
+        ch = next((c for c, nm in (self.cfg.get("chans") or {}).get(ms.model, []) if nm == "RSTn"), None)
+        w = waves.get((ms.model, ch)) if ch is not None else None
+        if w is None:
+            return None
+        io = self._rstn_io()
+        vih, vil = io["vih"], io["vil"]
+        try:
+            lv = WC.rstn_levels(w[0], w[1], vih, vil) or {}
+            tr = WC.rstn_trans(w[0], w[1], vih, vil) or {}
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 第 {seq} 次 RSTn VIH／VIL 分析失敗：{type(e).__name__}: {e}")
+            return None
+        out = {"dut": io.get("dut"), "vdd": io["vdd"], "vih": vih, "vil": vil}
+        out.update({k: v for k, v in lv.items() if v is not None})
+        if io.get("vol_max") is not None and out.get("l_v") is not None:
+            out["vol_max"], out["vol_ok"] = io["vol_max"], bool(out["l_v"] <= io["vol_max"])
+        for k in ("fall", "rise"):
+            for kk in (f"{k}_ms", f"{k}_edge"):
+                if tr.get(kk) is not None:
+                    out[kk] = tr[kk]
+        mid = {k: (tr.get(f"{k}_mid") if tr.get(f"{k}_mid") is not None else
+                   (tr[f"{k}_ms"] / 1e3 if tr.get(f"{k}_ms") is not None else None)) for k in ("fall", "rise")}
+        if io.get("rel_from") == "CORE" and mid["rise"] is not None:          # PJ2：CORE POK → RSTn ↑（同一台）
+            chc = next((c for c, nm in (self.cfg.get("chans") or {}).get(ms.model, []) if nm == "CORE"), None)
+            wc = waves.get((ms.model, chc)) if chc is not None else None
+            if wc is not None:
+                tc_, yc = np.asarray(wc[0], float), np.asarray(wc[1], float)
+                a, b = int(np.searchsorted(tc_, mid["rise"] - 1e-3)), int(np.searchsorted(tc_, mid["rise"]))
+                if b - a >= 3:
+                    lvl = float(np.median(yc[a:b]))                       # RSTn ↑ 前 1 ms 的 CORE（已經穩了）
+                    if lvl > 0.2:
+                        tpok = WC.last_cross_up(tc_, yc, float(io.get("pok_frac") or 0.9) * lvl, mid["rise"])
+                        if tpok is not None and tpok < mid["rise"]:
+                            out["pok_rst_ms"] = round((mid["rise"] - tpok) * 1e3, 4)
+        sync = bool(s_ok) and not getattr(self, "_unsync", False)
+        out["sync"] = sync
+        sp = io.get("sp") or {}
+        rs_t = (trips or {}).get("RSTn") or {}
+        if sync and sp.get("rst_rise") and sp.get("rst_fall"):
+            if any(rs_t.get(k) is not None for k in ("rise_vbus", "fall_vbus", "rise_delay_ms", "fall_delay_ms")):
+                for kk in ("rise_vbus", "fall_vbus", "rise_delay_ms", "fall_delay_ms", "rise_step_ms", "rise_step_v"):
+                    if rs_t.get(kk) is not None:
+                        out[kk] = rs_t[kk]                                # Test ID 5：_trip_volts 量好的
+            else:
+                wb = self._slave_named(waves, ("VBUS",)).get("VBUS")
+                if wb is not None:
+                    tb, vb = wb
+                    for k in ("rise", "fall"):
+                        if mid[k] is None:
+                            continue
+                        x = WC.level_at(tb, vb, mid[k])
+                        if x is not None:
+                            out[f"{k}_vbus"] = x
+                        dly = WC.rst_delay(tb, vb, sp[f"rst_{k}"][1], mid[k], k)
+                        if dly is not None:
+                            out[f"{k}_delay_ms"] = round(dly * 1e3, 4)
+            out["rise_level"], out["fall_level"] = sp["rst_rise"][1], sp["rst_fall"][1]
+        from . import designref as DR
+        self.log(f"第 {seq} 次 " + DR.rstn_log_txt(out, io))
+        return out
 
     def _ramp_t1(self, seq):
         """Test ID 3（12-09 起含 Test ID 4 Power sequence）這次 case 的 t1（秒）；不是 Ramp → None"""
@@ -1778,7 +1926,8 @@ class Capture:
     def _case_timebase(self, seq):
         """12-07 使用者：「Ramp up ＋ 8 CH on waveform；Ramp down ＋ 8 CH off waveform」→ 每個 case arm 前：
           · Test ID 3：輔（VIN）時基包住整段 ramp（t1 最長 5 s；輔 T/div 不小於使用者設的）——Ramp up 觸發點放右邊
-            （第 8.5 格，前面看得到整段上升）、Ramp down 放左邊（第 1.5 格，後面看得到整段下降）；主（8 CH）照使用者時基
+            （第 8.5 格，前面看得到整段上升）、Ramp down 放左邊（第 1.5 格，後面看得到整段下降）；
+            0.138 起主（8 CH）也跟輔一樣（_master_follow_slave：上下實圖時間格對齊），整輪跑完改回使用者時基
           · 所有 Test ID：P Mean 的量測範圍依這次是上電還是下電（上電 = 觸發後、下電 = 觸發前），兩台都改
         跑完整輪後 _restore_timebase 把輔時基改回使用者設的"""
         from . import pmeas as PM
@@ -1798,7 +1947,7 @@ class Capture:
                     ss.w(f"TRIG_DELAY {dl:g}")
                     self._slave_tb_cur = (td, dl)
                     self.log(f"第 {seq} 次 Test ID 5 半掉電：輔 {td:g} s/div、觸發點（RSTn ↓）第 {5 + dl / td:g} 格"
-                             "（整段往下／底部／往上的階梯都在畫面；主照使用者時基，RSTn ↑ 在畫面外就不記）")
+                             "（整段往下／底部／往上的階梯都在畫面；主時基跟著輔，上下實圖時間格對齊）")
             except Disconnected:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -1829,17 +1978,6 @@ class Capture:
                     self._slave_tb_cur = (td, dl)
                     self.log(f"第 {seq} 次 Test ID 11 OFF t {t_off * 1e3:g} ms：輔 {td:g} s/div、觸發點（VIN ↓）第 {5 + dl / td:g} 格"
                              f"（觸發後包住 OFF {t_off * 1e3:g} ms ＋ 回到 VIN 之後）")
-                ms = self.links["master"]
-                if self._rev_sync():                 # 0.130：主也在 OFF 那一刻觸發 → 時基跟輔一樣（畫面對齊、看得到 RSTn）
-                    if getattr(self, "_master_tb0", None) is None:
-                        self._master_tb0 = (_tnum(ms.q("TIME_DIV?")), _tnum(ms.q("TRIG_DELAY?")))
-                        _tb_pending_save(ms.model, self._master_tb0[0], self._master_tb0[1], role="master")
-                    if (td, dl) != getattr(self, "_master_tb_cur", None):
-                        ms.w(f"TIME_DIV {td:g}")
-                        ms.w(f"TRIG_DELAY {dl:g}")
-                        self._master_tb_cur = (td, dl)
-                elif getattr(self, "_master_tb0", None) is not None:
-                    self._restore_master_tb()        # 線沒接、改回 RSTn ↓ → 主時基也改回
             except Disconnected:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -1866,9 +2004,11 @@ class Capture:
                 raise
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 第 {seq} 次輔時基設定失敗：{type(e).__name__}: {e}")
+        self._master_follow_slave(seq)       # 0.138：主時基跟輔一樣 → 上下實圖時間格對齊（要在 Mean Gate 之前）
         slope = "NEG" if down or t_off is not None else "POS"   # 0.128 Test ID 11：Mean 取 OFF 前（DUT 供電電壓）
         tb = getattr(self, "_slave_tb_cur", None)
-        key = (slope, tb, round(getattr(self, "_plp_hold", 0.0), 3) if down and t1 is not None else None)
+        key = (slope, tb, round(getattr(self, "_plp_hold", 0.0), 3) if down and t1 is not None else None,
+               getattr(self, "_master_tb_cur", None))
         if key == getattr(self, "_gate_key", ("POS", None, None)):          # 跟上一次（或開跑時設的上電 Gate）一樣 → 不重送
             return
         self._gate_key = key
@@ -1937,11 +2077,13 @@ class Capture:
                         raise
                     except Exception:  # noqa: BLE001
                         ok = False
-                    self.log("Test ID 11：輔 6104B AUX OUT 設成 Trigger Out" + ("" if ok else "（⚠ 讀回不是 Trigger Out）")
-                             + " → 主 8208HD 改 EXT 觸發：要接 6104B 背板 AUX OUT ──BNC── 8208HD EXT，兩台都在 OFF 那一刻觸發、時間對齊"
-                             "（沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓）")
+                    tid_ = str(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") or "")[2:]
+                    self.log(f"Test ID {tid_}：輔 6104B AUX OUT 設成 Trigger Out" + ("" if ok else "（⚠ 讀回不是 Trigger Out）")
+                             + " → 主 8208HD 改 EXT 觸發：要接 6104B 背板 AUX OUT ──BNC── 8208HD EXT，兩台都在 VIN 掉下去那一刻觸發、"
+                             "時間對齊（沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓）")
             if getattr(self, "_slave_own", None) != st and self._rev_sync() and not sim:
-                self.log(f"Test ID 11：輔 {ss.model} 用 C{ch} VIN 下降 {lv:g} V 觸發（OFF 那一刻）→ AUX OUT → 主 EXT 一起觸發")
+                tid_ = str(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") or "")[2:]
+                self.log(f"Test ID {tid_}：輔 {ss.model} 用 C{ch} VIN 下降 {lv:g} V 觸發（VIN 掉下去那一刻）→ AUX OUT → 主 EXT 一起觸發")
             elif getattr(self, "_slave_own", None) != st:
                 tid = str(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") or "")[2:]
                 self.log(f"Test ID {tid}：輔 {ss.model} 改用 C{ch} VIN 下降 {lv:g} V 自己觸發（DUT 沒 reset 也抓得到 VIN 掉下去）；"
@@ -1982,8 +2124,47 @@ class Capture:
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 輔觸發改回 EX10 失敗：{type(e).__name__}: {e}（下一個 Test ID 擷取前會再改一次；重新連線也會設回）")
 
+    def _master_follow_slave(self, seq):
+        """0.138（12-16 使用者：「確認上下疊圖時 輔波形要在主波形前 這樣時序才一致，不是只有記錄」）：
+        上下實圖（輔上主下）要時間格對齊——同一條直線 = 同一時間，輔的 VIN／VBUS／BUSPG 才會畫在主的 rail／RSTn 前面。
+        以前程式只改輔時基（Test ID 3 Ramp、5 半掉電、10／12 標準時基、11 OFF t），主照使用者時基 → 兩張圖刻度、觸發點都不一樣，
+        上下對看時序是錯的，只有 log／報告數字對。→ 每個 case arm 前主時基一律設成跟輔一樣（T/div、Delay），兩台本來就同一瞬間觸發
+        （主 RSTn → AUX OUT → 輔 EXT；Test ID 11／12 輔 → AUX OUT → 主 EXT）。主原本的記下來（_master_tb0＋pending 檔），
+        整輪跑完 _restore_master_tb 改回。輔自己觸發、主沒跟著（Test ID 11／12 線沒接）→ 兩台時間本來就對不齊 → 主改回原本的"""
+        try:
+            if not self._arb_on():
+                return
+        except AttributeError:                  # 測試用的半成品 Capture（沒有 psu）
+            return
+        ms, ss = self.links["master"], self.links["slave"]
+        try:
+            if self._slave_self_trig() and not self._rev_sync():
+                if getattr(self, "_master_tb0", None) is not None:
+                    self._restore_master_tb()
+                return
+            td, dl = _tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?"))
+            if not td:
+                return
+            tb = (float(td), float(dl or 0.0))
+            if getattr(self, "_master_tb0", None) is None:
+                self._master_tb0 = (_tnum(ms.q("TIME_DIV?")), _tnum(ms.q("TRIG_DELAY?")))
+                _tb_pending_save(ms.model, self._master_tb0[0], self._master_tb0[1], role="master")
+            cur = getattr(self, "_master_tb_cur", None) or self._master_tb0
+            if cur and cur[0] and _tb_same(cur, tb):
+                self._master_tb_cur = tb
+                return
+            ms.w(f"TIME_DIV {tb[0]:g}")
+            ms.w(f"TRIG_DELAY {tb[1]:g}")
+            self._master_tb_cur = tb
+            self.log(f"第 {seq} 次：主 {ms.model} 時基跟輔一樣 {tb[0]:g} s/div、觸發點第 {5 + tb[1] / tb[0]:g} 格"
+                     "（上下實圖時間格對齊：同一條直線 = 同一時間；跑完改回）")
+        except Disconnected:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 第 {seq} 次主時基跟輔設定失敗（上下實圖時間格可能沒對齊）：{type(e).__name__}: {e}")
+
     def _restore_master_tb(self):
-        """0.130 Test ID 11：主時基（跟輔一起開的）改回開始前的"""
+        """0.130／0.138：主時基（跟輔一樣的）改回開始前的"""
         tb, cur = getattr(self, "_master_tb0", None), getattr(self, "_master_tb_cur", None)
         self._master_tb0 = self._master_tb_cur = None
         if not tb or not tb[0] or cur is None or cur == tb:
@@ -2158,7 +2339,7 @@ class Capture:
         self._restore_pending_master_tb()
 
     def _restore_pending_master_tb(self):
-        """0.130：Test ID 11 主時基跟輔一起開，程式中途停止／關閉沒改回 → 開始擷取時先改回"""
+        """0.130／0.138：主時基跟輔一樣，程式中途停止／關閉沒改回 → 開始擷取時先改回"""
         d = _tb_pending_load("master")
         if not d:
             return
@@ -2172,7 +2353,7 @@ class Capture:
             ms.w(f"TIME_DIV {td:g}")
             ms.w(f"TRIG_DELAY {dl:g}")
             _tb_pending_clear("master")
-            self.log(f"主時基上次 Test ID 11 沒還原（程式中途停止／關閉）→ 改回使用者設定：{td:g} s/div、Delay {dl:g} s")
+            self.log(f"主時基上次沒還原（程式中途停止／關閉）→ 改回使用者設定：{td:g} s/div、Delay {dl:g} s")
         except Disconnected:
             raise
         except Exception as e:  # noqa: BLE001
@@ -3083,7 +3264,7 @@ class Capture:
         reset = bool(rr)
         r["reset"] = None if rr is None else reset
         pg, vb = r.get("buspg") or {}, r.get("vbus") or {}
-        if rr is None:                                           # 0.130 Test ID 11 主沒收到觸發 → reset 看不出來
+        if rr is None:                                           # 0.130／0.137 主 EXT：RSTn 看不出來有沒有掉 → reset 不確定
             r["verdict"] = ("PLP 沒接手（BUSPG 一直 H）" if not pg.get("fell") else
                             "BUSPG 拉低後回 H" if pg.get("back") else "BUSPG 拉低後畫面內沒回來") + "（DUT 有沒有 reset 不確定）"
         elif not pg.get("fell"):
@@ -3145,11 +3326,13 @@ class Capture:
         out = {}
         ms = self.links["master"]
         rst = next(((ms.model, c) for c, nm in (self.cfg.get("chans") or {}).get(ms.model, []) if nm == "RSTn"), None)
+        io = self._rstn_io()                               # 0.140：RSTn 低於 VIL 算拉 low、高於 VIH 算拉 high（BUSPG 照舊 > 1 V）
         for nm, wv in (("BUSPG", w.get("BUSPG")), ("RSTn", waves.get(rst) if rst else None)):
             if wv is None:
                 continue
             try:
-                r = WC.trips(wv[0], wv[1], tv, vin)
+                r = (WC.trips(wv[0], wv[1], tv, vin, high_v=io["vih"], low_v=io["vil"]) if nm == "RSTn"
+                     else WC.trips(wv[0], wv[1], tv, vin))
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 第 {seq} 次 {nm} 觸發電壓分析失敗：{type(e).__name__}: {e}")
                 continue
@@ -3611,7 +3794,7 @@ class Capture:
         else:
             prog("waiting", msg="已 arm（輔 → 主），等觸發")
         forced = False
-        rev = self._rev_sync()                                     # 0.130 Test ID 11：主 EXT 收輔 AUX OUT
+        rev = self._rev_sync()                                     # 0.130 Test ID 11、0.137 Test ID 12：主 EXT 收輔 AUX OUT
         if not (hit if hit is not None else wait_trig(ms, tmo, self.stop_evt)):
             if not (arb_info and c.get("force_on_miss", True)):
                 raise TriggerTimeout(f"等主觸發逾時 {tmo:g} s" + ("（ARB 跑完主都沒觸發）" if arb_info else ""))
@@ -3689,7 +3872,8 @@ class Capture:
         sp, mp = os.path.join(folder, f"{wpre}輔_{ss.model}_實圖.png"), os.path.join(folder, f"{wpre}主_{ms.model}_實圖.png")
         out = os.path.join(folder, f"{wpre}畫面_上下.png")
         CP.save(out, "stack", sp, mp, right=c.get("trig_text", "") + f"　#{seq}  {t_trig:%H:%M:%S}",
-                legend=c.get("legend", ""), slave_model=ss.model, master_model=ms.model)
+                legend=c.get("legend", ""), slave_model=ss.model, master_model=ms.model,
+                title=self._stack_title(ms, ss, s_ok))
         files.insert(0, out)
         fmt = c.get("fmt", {})
         # ---- 波形資料
@@ -3756,11 +3940,16 @@ class Capture:
         slew = self._vin_slew(seq, waves, s_ok)
         edge = self._wave_edges(seq, waves)                         # 12-10「全面檢查波形完整抓取」
         buspg = self._buspg_fall(seq, waves, s_ok)                  # 12-10 Test ID 10：UVLO PG 拉低
-        if getattr(self, "_rev_hit", False):                         # 0.130：主在 OFF 那一刻觸發 → RSTn 有沒有掉 = DUT reset
+        if getattr(self, "_rev_hit", False):                         # 0.130／0.137：主在 VIN 掉下去那一刻觸發 → RSTn 有沒有掉 = DUT reset
             self._m_reset = self._rstn_dropped(waves)
+            if getattr(self, "_rstn_mid_v", None) is not None:
+                io_ = self._rstn_io()
+                self.log(f"⚠ 第 {seq} 次 主 RSTn 掉到 {self._rstn_mid_v:.3f} V（在 VIL {io_['vil']:.2f}～VIH {io_['vih']:.2f} V 之間）"
+                         "→ DUT 有沒有 reset 不確定")
         brown = self._brownout(seq, waves, s_ok)                    # 0.116 Test ID 12：VBUS 最低／反彈／回升、BUSPG、有沒有 reset
         trips = self._trip_volts(seq, waves, s_ok)                  # 0.116 Test ID 5：BUSPG／RSTn 拉 low／拉 high 觸發電壓
         pg_rst = self._pg_rst(seq, waves, s_ok)                     # 0.134 Test ID 3／4／5／10：BUSPG ↑ → RSTn ↑ Δt
+        rstn = self._rstn_check(seq, waves, s_ok, trips)            # 0.140 RSTn H／L 對 VIH／VIL、VBUS → RSTn release／reset delay
         if trips:                                                   # 0.119：Reset 觸發放大圖（RSTn 轉態那一刻的 VBUS）
             de0 = ((arb_info or {}).get("channels") or [{}])[0]
             rp = self._reset_zoom(seq, waves, trips, folder, wpre, title=f"#{seq}　{de0.get('case_label') or ''}")
@@ -3812,7 +4001,9 @@ class Capture:
                     if 1 <= int(ch_) <= len(base):
                         base[int(ch_) - 1] = n_
                 run_names[m_] = base
-            sq_rows = SQ.analyze(wq, SQ.default_rails(self._vnom(seq), run_names or None), ref=c.get("ref", "VIN"),
+            io_ = self._rstn_io()                                 # 0.140：RSTn 上電過 VIH、下電低於 VIL 算轉態
+            sq_rows = SQ.analyze(wq, SQ.default_rails(self._vnom(seq), run_names or None,
+                                                      logic_th={"RSTn": (io_["vih"], io_["vil"])}), ref=c.get("ref", "VIN"),
                                  direction="auto")
             dirn = SQ.direction_of(sq_rows)
         except Exception as e:  # noqa: BLE001
@@ -3866,6 +4057,8 @@ class Capture:
             info["trips"] = trips                                # 0.116 Test ID 5
         if pg_rst:
             info["pg_rst"] = pg_rst                              # 0.134 BUSPG ↑ → RSTn ↑ Δt
+        if rstn:
+            info["rstn"] = rstn                                  # 0.140 RSTn VIH／VIL、release／reset delay（報告 RSTn 表）
         if tlab and tlab.get("vin_at"):
             info["vin_at"] = tlab["vin_at"]                      # 0.136 BUSPG／RSTn 轉態那一刻的 VIN（實圖 Label）
         if plp:
