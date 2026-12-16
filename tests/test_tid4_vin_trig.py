@@ -33,6 +33,7 @@ class _L:
         self.td, self.dl, self.model, self.sent = td, dl, model, []
         self.dev = type("D", (), {"sim": sim})()
         self.vbus = list(vbus or [])
+        self.on = {"C1", "C2", "C3"}
 
     def q(self, c):
         if c.startswith("VBS?"):
@@ -42,10 +43,16 @@ class _L:
             return f"{c.split(':')[0]}:PAVA MEAN,{v:E} V,OK"
         if c == "TRIG_MODE?":
             return "TRMD SINGLE"
+        if c.endswith(":TRACE?"):
+            return f"{c.split(':')[0]}:TRA {'ON' if c.split(':')[0] in self.on else 'OFF'}"
         return {"TIME_DIV?": f"{self.td:E}", "TRIG_DELAY?": f"{self.dl:E}"}.get(c, "")
 
     def w(self, c):
         self.sent.append(c)
+        if c.endswith(":TRACE ON"):
+            self.on.add(c.split(":")[0])
+        if c.endswith(":TRACE OFF"):
+            self.on.discard(c.split(":")[0])
         if c.startswith("TIME_DIV "):
             self.td = float(c.split()[1])
         if c.startswith("TRIG_DELAY "):
@@ -225,6 +232,24 @@ class Vbus(_TbTmp):
             C.VBUS_WAIT_S = old
         self.assertTrue(any("VBUS 還有 0.900 V" in x and "照跑" in x for x in cap.logs), cap.logs)
 
+    def test_plateau_host_backfeed(self):
+        """12-16 實機：主機開著 VBUS 停在 0.103 V（回灌）→ 8 s 內不變就不再等（不用等滿 60 s）"""
+        cap = _cap(vbus=[0.103])
+        clk = [0.0]
+
+        def mono():
+            clk[0] += 1.0
+            return clk[0]
+        old = C.time.monotonic
+        C.time.monotonic = mono
+        try:
+            cap._wait_vbus_low(3)
+        finally:
+            C.time.monotonic = old
+        self.assertTrue(any("VBUS 停在 0.103 V 不再降" in x for x in cap.logs), cap.logs)
+        self.assertLess(clk[0], 20)
+        self.assertFalse(any("等 60 s" in x for x in cap.logs))
+
     def test_no_vbus_channel(self):
         cap = _cap()
         cap.cfg["chans"]["6104B"] = [(1, "VIN"), (3, "BUSPG")]
@@ -253,6 +278,20 @@ class PowerOnFirst(_TbTmp):
         cap.psu = _Psu(0.0)
         cap._power_on_first(1)                                                    # Power On case（ARB 從 0 V 上）→ 不動
         self.assertEqual(cap.psu.sent, [])
+
+
+class Ibus(_TbTmp):
+    def test_c4_ibus_opened_for_tid4_and_closed_after(self):
+        cap = _cap()
+        ss = cap.links["slave"]
+        cap._slave_names_apply()
+        self.assertIn("C4:TRACE ON", ss.sent)
+        self.assertTrue(any("C4（平常 IBUS 關閉）→ 打開給 IBUS（C4 接電流探棒，單位 A），跑完關回去" in x for x in cap.logs), cap.logs)
+        cap._slave_names_restore()
+        self.assertEqual(ss.sent[-1], "C4:TRACE OFF")
+        other = _cap("SV10")                                                      # 其他 Test ID 照舊（IBUS 平常關閉）
+        other._slave_names_apply()
+        self.assertNotIn("C4:TRACE ON", other.links["slave"].sent)
 
 
 class OnceStrict(_TbTmp):

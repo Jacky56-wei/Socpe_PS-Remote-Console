@@ -209,6 +209,8 @@ SV4_OFF_TB = (0.05, -0.175)  # 50 ms/div、觸發點第 1.5 格（15 %）
 STRICT_TIDS = ("SV4", "SV5")  # 沒 armed 不跑 ARB、沒觸發不強制擷取（ARB 重跑 arb_retry 次後判缺資料）、上電前 VBUS < 0.1 V
 VBUS_LOW_V = 0.1
 VBUS_WAIT_S = 60.0
+VBUS_FLAT_S = 8.0            # VBUS < 0.2 V 且這段時間內變化 < VBUS_FLAT_DV → 停住了（主機回灌），不再等
+VBUS_FLAT_DV = 0.005
 ON_HOLD_S = 5.0              # 下電 case 前 DUT 沒電 → 先上電到 VIN 停這麼久（DUT 開機、PLP 充飽、RSTn 放開）再 arm
 TID5_HALF_TB = (0.5, -1.5)  # 0.116 Test ID 5 半掉電 case：輔 0.5 s/div、觸發點（RSTn ↓）第 2 格 → 前 1 s 看往下的階梯、後 4 s 看往上回到 3.3 V
 TID11_TRIG_DIV = 2.0       # 0.128 Test ID 11 輔觸發點（VIN ↓ = OFF 那一刻）放第 2 格：前 2 格看 OFF 前、後 8 格看 OFF t ＋ 回到 VIN
@@ -2037,10 +2039,20 @@ class Capture:
                 self._vbus_warned = True
                 self.log("⚠ ③ 輔通道沒有 VBUS → 上電前不等 VBUS 放電（只照 off_s 停）")
             return
+        hist = []
         try:
             while not self.stop_evt.is_set():
                 v = self._vbus_now()
                 if v is None:
+                    return
+                now = time.monotonic()
+                hist = [(t_, v_) for t_, v_ in hist if now - t_ <= VBUS_FLAT_S] + [(now, v)]
+                vs = [v_ for _t, v_ in hist]
+                if (v < VBUS_ZERO_V and now - hist[0][0] >= VBUS_FLAT_S - 0.6 and len(hist) >= 4
+                        and max(vs) - min(vs) < VBUS_FLAT_DV and v >= VBUS_LOW_V):
+                    # 12-16 實機：主機開著（下電 case 之後）VBUS 停在 0.103 V 不再降（主機 pull-up 回灌），等滿 60 s 也一樣
+                    self.log(f"⚠ 第 {seq} 次：VBUS 停在 {v:.3f} V 不再降（{VBUS_FLAT_S:g} s 內變化 < {VBUS_FLAT_DV * 1e3:g} mV；"
+                             f"主機開著時 pull-up 回灌，PLP 已放完）→ 不再等（共 {now - t0:.1f} s）")
                     return
                 if v < VBUS_LOW_V:
                     self.log(f"⏬ 第 {seq} 次：上電前 VBUS {v:.3f} V < {VBUS_LOW_V:g} V（等 {time.monotonic() - t0:.1f} s）")
@@ -2262,7 +2274,8 @@ class Capture:
                     tid_ = str(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") or "")[2:]
                     self.log(f"Test ID {tid_}：輔 6104B AUX OUT 設成 Trigger Out" + ("" if ok else "（⚠ 讀回不是 Trigger Out）")
                              + " → 主 8208HD 改 EXT 觸發：要接 6104B 背板 AUX OUT ──BNC── 8208HD EXT，兩台都在 VIN 掉下去那一刻觸發、"
-                             "時間對齊（沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓）")
+                             + ("時間對齊（沒接 → ARB 重跑，還是沒有判缺資料，不強制擷取）" if self._strict()
+                                else "時間對齊（沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓）"))
             if getattr(self, "_slave_own", None) != st and self._rev_sync() and not sim:
                 tid_ = str(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") or "")[2:]
                 self.log(f"Test ID {tid_}：輔 {ss.model} 用 C{ch} VIN 下降 {lv:g} V 觸發（VIN 掉下去那一刻）→ AUX OUT → 主 EXT 一起觸發")
@@ -2412,6 +2425,10 @@ class Capture:
                 raise
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 輔通道名稱寫入失敗：{type(e).__name__}: {e}（存檔名稱照這輪設定，只有示波器畫面上的名稱沒改）")
+        # 0.141（12-16 使用者：「IBUS：這是接線，6104B C4 接電流探棒。程式只要把通道名稱和單位加上去」）：
+        # 實機 Test ID 4／5 C4 IBUS 在示波器上關著 → 這輪打開（名稱 IBUS、單位 A 本來就有），跑完關回去（平常留給其他 Test ID）
+        if self._strict():
+            swap = swap + [c for c, n in sorted(want.items()) if n == "IBUS" and c not in swap]
         forced = dict(getattr(ss, "trace_forced", None) or {})
         for c in sorted(c for c in forced if c not in swap):                  # 上一輪為了 PWRDIS 打開、沒關回去 → 關
             try:
@@ -2431,6 +2448,7 @@ class Capture:
                 if ok:
                     forced[c] = True
                 self.log(f"輔 {ss.model} C{c}（平常 {default.get(c, '')} 關閉）→ 打開給 {want[c]}"
+                         + ("（C4 接電流探棒，單位 A）" if want[c] == "IBUS" else "")
                          + ("，跑完關回去" if ok else "：⚠ 讀回還是 OFF，請到示波器上手動打開"))
             except Disconnected:
                 raise
@@ -3772,7 +3790,7 @@ class Capture:
         hold = self._plp_learn(seq, w, r)
         if r is not None:
             out["hold_ms"] = hold
-        out.update(self._vbus_learn(seq, waves) or {})
+        out.update(self._vbus_learn(seq, waves, fixed=self._sv4_vin(seq)) or {})
         out.update(self._falls(seq, waves))
         return out
 
@@ -3822,7 +3840,7 @@ class Capture:
             out["falls"] = falls
         return out
 
-    def _vbus_learn(self, seq, waves):
+    def _vbus_learn(self, seq, waves, fixed=False):
         """12-08 使用者：「VBUS 也要抓到放電 0 V 波形」→ Ramp down 觸發（RSTn ↓，t = 0）之後 VBUS 降到 ≤ 0.2 V（VBUS_ZERO_V） 的時間，
         下一個 Ramp down 的輔時基觸發後照這個量（× 1.3）開：
           · 畫面內有放到 0 V → 記時間
@@ -3865,6 +3883,10 @@ class Capture:
         if va > end > 0 and tb > ta:
             tau = (tb - ta) / np.log(va / end)
             est = max(est if not np.isfinite(tau) else tb + tau * np.log(end / VBUS_ZERO_V), 1.2 * span)
+        if fixed:                                                   # 0.141 Test ID 4 Power Off：時基固定 50 ms/div（使用者指定）
+            self.log(f"第 {seq} 次 Power Off：RSTn ↓ 後 {span:.2g} s 畫面結束 VBUS 還有 {end:.2f} V（還在放電；"
+                     "50 ms/div 包不到放完，上電前另外讀 VBUS 等到 < 0.1 V）")
+            return {"vbus_dis_ms": None, "vbus_end_v": round(end, 3)}
         self._vbus_dis = min(est, VBUS_DIS_MAX_S)
         self.log(f"第 {seq} 次 Ramp down：RSTn ↓ 後 {span:.2g} s 畫面結束 VBUS 還有 {end:.2f} V（還在放電）"
                  f"→ 下一個 Ramp down 觸發後的畫面拉長到約 {1.3 * self._vbus_dis:.2g} s")
