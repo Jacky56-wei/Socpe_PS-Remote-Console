@@ -259,12 +259,12 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
 
 
 def _n7_board(b):
-    """12-16 Ripple 測試板繼電器：實際間隔（開：測試板 → T3AFG；關：T3AFG → 測試板）；沒動 → ""（不列）"""
+    """12-16 AC ripple board 繼電器：實際間隔（開：ripple board → T3AFG；關：T3AFG → ripple board）；沒動 → ""（不列）"""
     if not b:
         return ""
     on, off = b.get("on_gap_s"), b.get("off_gap_s")
-    return (f"relay CH{b.get('ch')}：測試板 ON →" + (f" {on:.2f} s" if on is not None else "") + " → T3AFG ON；"
-            "T3AFG OFF →" + (f" {off:.2f} s" if off is not None else "") + " → 測試板 OFF"
+    return (f"relay CH{b.get('ch')}：ripple board ON →" + (f" {on:.2f} s" if on is not None else "") + " → T3AFG ON；"
+            "T3AFG OFF →" + (f" {off:.2f} s" if off is not None else "") + " → ripple board OFF"
             + (f"（設定 {b['gap_s']:g} s）" if b.get("gap_s") is not None else ""))
 
 
@@ -276,12 +276,13 @@ def _n7_kvs(n7):
     fs = [f for f in idle if f.get("atten_db") is not None]
     w = min(fs, key=lambda f: f["atten_db"]) if fs else None
     p = n7.get("wl_perf") or {}
-    return [("注入", n7.get("inj_text") or ""),
+    return [("VIN 供電", n7.get("vin_src") or ""),
+            ("注入", n7.get("inj_text") or ""),
             ("VIN 實測", (f"{n7['vin_vpp_mv']:.1f} mVpp　" if n7.get("vin_vpp_mv") is not None else "") + str(n7.get("inj_ok") or "")),
             ("噪訊中 PCIe link", n7.get("link_disp") or ""),
             ("相對 VIN 衰減最小（Idle）", f"{w['src']} {w['atten_db']:.1f} dB" if w else "—"),
             ("Workload", f"{n7.get('wl_name', '')}　Write {p['write']:.0f} MB/s" if p.get("write") else (n7.get("wl_note") or "—")),
-            ("Ripple 測試板", _n7_board(n7.get("board"))),
+            ("AC ripple board", _n7_board(n7.get("board"))),
             ("主輔同步", "／".join(dict.fromkeys(f"{ph} {d.get('sync')}" for ph, d in (n7.get("phases") or {}).items()
                                                if isinstance(d, dict) and d.get("sync")))),
             ("判定說明", n7.get("notes") or "")]     # 不用「說明」：共用報告會把「說明」當成 case 目的（u2core.casepurpose）
