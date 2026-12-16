@@ -1679,6 +1679,34 @@ class Capture:
         ms = (getattr(self, "links", None) or {}).get("master")
         return ms is not None and not bool(getattr(getattr(ms, "dev", None), "sim", False))
 
+    def _stack_texts(self, seq, ms, ss):
+        """0.141（12-16 實機看圖：Test ID 4 Power Off 上下實圖右上還寫「觸發：主 C8 EITHER → Aux Out → 輔 EXT」、
+        下面時基寫開跑時 UI 的 0.005／0.05 s/div）→ 這次實際的觸發與兩台時基：
+        輔 VIN ↓ → AUX OUT → 主 EXT（Test ID 4 Power Off／11／12）、各自觸發、第二張主 RSTn ↓；時基讀兩台現在的 T/div、Delay"""
+        c = self.cfg
+        right, legend = c.get("trig_text", ""), c.get("legend", "")
+        t = c.get("trig") or {}
+        src = str(t.get("src") or "C8").split()[0]
+        st = self._slave_self_trig()
+        if st and getattr(self, "_rev_hit", False):
+            right = f"觸發：輔 C{st[0]} VIN ↓ {st[1]:g} V → Aux Out → 主 EXT"
+        elif st and getattr(self, "_slave_own", None):
+            right = f"觸發：輔 C{st[0]} VIN ↓ {st[1]:g} V／主 {src} 各自觸發（時間不對齊）"
+        elif self._sv4_kind(seq) == "rstn2":
+            right = f"觸發：主 {src} ↓ {t.get('level', '')} V → Aux Out → 輔 EXT"
+        try:
+            tbm = (_tnum(ms.q("TIME_DIV?")), _tnum(ms.q("TRIG_DELAY?")))
+            tbs = (_tnum(ss.q("TIME_DIV?")), _tnum(ss.q("TRIG_DELAY?")))
+            sep = "　｜　主 "
+            if tbm[0] and tbs[0] and sep in legend:
+                legend = (legend.rsplit(sep, 1)[0] + f"{sep}{tbm[0]:g} s/div  Delay {tbm[1] or 0:g} s"
+                          f"　輔 {tbs[0]:g} s/div  Delay {tbs[1] or 0:g} s")
+        except Disconnected:
+            raise
+        except Exception:  # noqa: BLE001
+            pass
+        return right, legend
+
     def _stack_title(self, ms, ss, s_ok):
         """0.138：上下實圖標題——兩台同一瞬間觸發、T/div／Delay 一樣才寫「時間格對齊」，否則寫哪裡不一樣（以前一律寫對齊）"""
         base = "上：輔 SLAVE　／　下：主 MASTER"
@@ -4132,8 +4160,9 @@ class Capture:
         # ---- 畫面：上下無縫實圖
         sp, mp = os.path.join(folder, f"{wpre}輔_{ss.model}_實圖.png"), os.path.join(folder, f"{wpre}主_{ms.model}_實圖.png")
         out = os.path.join(folder, f"{wpre}畫面_上下.png")
-        CP.save(out, "stack", sp, mp, right=c.get("trig_text", "") + f"　#{seq}  {t_trig:%H:%M:%S}",
-                legend=c.get("legend", ""), slave_model=ss.model, master_model=ms.model,
+        trig_now, legend_now = self._stack_texts(seq, ms, ss)
+        CP.save(out, "stack", sp, mp, right=trig_now + f"　#{seq}  {t_trig:%H:%M:%S}",
+                legend=legend_now, slave_model=ss.model, master_model=ms.model,
                 title=self._stack_title(ms, ss, s_ok))
         files.insert(0, out)
         fmt = c.get("fmt", {})
@@ -4173,7 +4202,7 @@ class Capture:
             self.log(f"⚠ 第 {seq} 次 P 量測失敗：{type(e).__name__}: {e}")
         try:
             FG.wave_png(waves, c["chans"], c.get("units") or {}, ss.model, ms.model, os.path.join(folder, f"{wpre}波形.png"),
-                        title=f"#{seq}　{t_trig:%H:%M:%S}　{c.get('trig_text', '')}", pm=self._pm_labels(pm_rows))
+                        title=f"#{seq}　{t_trig:%H:%M:%S}　{trig_now}", pm=self._pm_labels(pm_rows))
             files.append(os.path.join(folder, f"{wpre}波形.png"))
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 第 {seq} 次波形圖失敗：{type(e).__name__}: {e}")
@@ -4308,7 +4337,7 @@ class Capture:
                             if self._nv else 0.0)
         nvme_res = self._nvme_collect(seq, prog)
         info = {"seq": seq, "time": t_trig.isoformat(timespec="milliseconds"), "slave_triggered": s_ok,
-                "idn": idn, "trig": c.get("trig_text", ""), "gap_before": self._gap_note,
+                "idn": idn, "trig": trig_now, "gap_before": self._gap_note,
                 "channels": {m: c["chans"][m] for m in c["chans"]}, "direction": dtx, "means": means, "slew": slew,
                 "pmeas": pm_rows}
         if edge:

@@ -208,6 +208,28 @@ class Timebase(_TbTmp):
         self.assertIsNone(T.rstn2_ms({"rstn2": "abc"}))
 
 
+class StackTexts(_TbTmp):
+    def test_actual_trigger_and_timebase(self):
+        """12-16 實機看圖：上下實圖右上／下面要寫這次實際的觸發、時基（以前寫開跑時 UI 的）"""
+        cap = _cap()
+        cap.cfg.update(trig_text="觸發：主 C8 EITHER 0.9 V → Aux Out → 輔 EXT",
+                       legend="輔：C1 VIN　｜　主：C8 RSTn　｜　主 0.005 s/div  Delay -0.0049 s　輔 0.05 s/div  Delay -0.084 s")
+        ms, ss = cap.links["master"], cap.links["slave"]
+        cap._case_seq, cap._rev_hit = 2, True
+        cap._case_timebase(2)
+        right, legend = cap._stack_texts(2, ms, ss)
+        self.assertEqual(right, "觸發：輔 C1 VIN ↓ 3 V → Aux Out → 主 EXT")
+        self.assertTrue(legend.endswith("　｜　主 0.05 s/div  Delay -0.175 s　輔 0.05 s/div  Delay -0.175 s"), legend)
+        self.assertTrue(legend.startswith("輔：C1 VIN　｜　主：C8 RSTn"))
+        cap._case_seq, cap._rev_hit = 3, False
+        cap._case_timebase(3)
+        right, legend = cap._stack_texts(3, ms, ss)
+        self.assertEqual(right, "觸發：主 C8 ↓ 0.9 V → Aux Out → 輔 EXT")
+        self.assertIn("主 0.002 s/div  Delay 0 s", legend)
+        cap._case_seq = 1
+        self.assertEqual(cap._stack_texts(1, ms, ss)[0], "觸發：主 C8 EITHER 0.9 V → Aux Out → 輔 EXT")
+
+
 class Vbus(_TbTmp):
     def test_vbus_now_reads_mean_without_saving(self):
         cap = _cap(vbus=[0.045])

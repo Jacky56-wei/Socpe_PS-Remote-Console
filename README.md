@@ -20,10 +20,10 @@
 - **ARB 從 VIN 往下但 DUT 沒電 → 先上電**（Test ID 4 Power Off／第二張、Test ID 5 Falling／半掉電）：量 N6705 輸出，0 V（上一個 case 停在 0 V、ARB 重跑、只勾下電 case）→ 等 VBUS → 設 VIN、輸出 ON、停 5 s（DUT 開機、PLP 充飽）才 arm、ARB 下電。以前直接跑 ARB：0 V 跳到 VIN 停 2 ms 就往下，DUT 根本沒開機。
 - **Ramp down 分析改以 RSTn ↓ 為 0**：PLP 撐住（VIN 掉到 0 → RSTn ↓）、RSTn ↓ 後 VBUS 放電以前靠主 RSTn ↓ 觸發 = t 0；改 VIN ↓ 觸發後先從主 RSTn 波形找拉低時間（觸發準位、沒設用 50 %），時間軸平移再量；畫面內 RSTn 沒掉（PLP 撐超過觸發後 425 ms）→ 這兩項這次不量、fall time 照量。log 多「VIN ↓ 觸發後 x ms 主 RSTn 拉低」。
 - **IBUS**：6104B C4 名稱 IBUS、單位 A 原本就有（`rails.UNIT_A`）。實機 Test ID 4／5 時 C4 在示波器上關著 → 這輪自動打開（`C4:TRACE ON`），跑完關回去（平常留給其他 Test ID，同 Test ID 13 PWRDIS 的做法）。
-- **實機試跑（中控 UI，Test ID 4 一圈 3 case）**：Power On 上電前 VBUS 0.095 V（主機關著，等 13.8 s）；Power Off 輔 VIN ↓ 觸發、主 EXT 跟著觸發，VIN ↓ 後 109.8 ms RSTn 拉低（PLP 撐住），BUSPG ↓ 時 VBUS 2.814 V；第二張主 RSTn ↓ 2 ms/div；取樣率讀回 1 MS/s。看到兩件事一起改：① 主機開著時 VBUS 停在 0.103 V（pull-up 回灌）等滿 60 s 也到不了 0.1 V → VBUS < 0.2 V 且 8 s 內變化 < 5 mV 就判停住、不再等（log ⚠ 寫值）；② C4 IBUS 關著沒讀 → 如上自動打開。Power Off 的 VBUS 放電 log 不再說「下一個畫面拉長」（時基固定 50 ms/div）。
+- **實機試跑（中控 UI，Test ID 4 一圈 3 case）**：Power On 上電前 VBUS 0.095 V（主機關著，等 13.8 s）；Power Off 輔 VIN ↓ 觸發、主 EXT 跟著觸發，VIN ↓ 後 109.8 ms RSTn 拉低（PLP 撐住），BUSPG ↓ 時 VBUS 2.814 V；第二張主 RSTn ↓ 2 ms/div；取樣率讀回 1 MS/s。看到兩件事一起改：① 主機開著時 VBUS 停在 0.103 V（pull-up 回灌）等滿 60 s 也到不了 0.1 V → VBUS < 0.2 V 且 8 s 內變化 < 5 mV 就判停住、不再等（log ⚠ 寫值）；② C4 IBUS 關著沒讀 → 如上自動打開。Power Off 的 VBUS 放電 log 不再說「下一個畫面拉長」（時基固定 50 ms/div）。③ 上下實圖右上的觸發、下面的時基原本寫開跑時 UI 的（「主 C8 EITHER → 輔 EXT」、0.005／0.05 s/div）→ 改寫這次實際的（Power Off「輔 C1 VIN ↓ 3 V → Aux Out → 主 EXT」、第二張「主 C8 ↓」；時基讀兩台現在的 T/div、Delay；Test ID 11／12 也一樣），波形圖標題、info.json 的 trig 同步。
 - **接線圖／說明**：反向那條 BNC 改寫「反向觸發 Test ID 4／11／12」，Test ID 4 也畫出來；報告 Test ID 4 測量目的寫觸發／時基／armed／VBUS 做法。
 - 示範模式（SimBus 沒有 EXT）照舊：Power Off 主 RSTn 觸發、Ramp 時基、沒觸發強制擷取。
-- 測試：`tests/test_tid4_vin_trig.py`（19 項：case 種類、反向觸發指令與準位、時基與主跟隨、第二張觸發、VBUS 讀法／等待／停住／放棄／沒通道、先上電、IBUS 打開／關回、once 沒 armed 不跑 ARB、沒觸發重跑 3 次不強制、RSTn 平移量 PLP／VBUS、接線說明）、`tests/gui_smoke_tid4_rstn2.py`（欄位與 case 列真的顯示、清空回 2 列）；`gui_audit_text_clip` 加 Test ID 4。
+- 測試：`tests/test_tid4_vin_trig.py`（20 項：case 種類、反向觸發指令與準位、時基與主跟隨、第二張觸發、VBUS 讀法／等待／停住／放棄／沒通道、先上電、IBUS 打開／關回、上下實圖觸發／時基文字、once 沒 armed 不跑 ARB、沒觸發重跑 3 次不強制、RSTn 平移量 PLP／VBUS、接線說明）、`tests/gui_smoke_tid4_rstn2.py`（欄位與 case 列真的顯示、清空回 2 列）；`gui_audit_text_clip` 加 Test ID 4。
 
 ## 0.140 RSTn VIH／VIL、VBUS → RSTn release／reset delay：PJ2／EQ1 各自對設計，Test ID 5 報告全部列出（2026-12-16）
 
