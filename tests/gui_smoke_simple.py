@@ -138,8 +138,10 @@ class SimpleGuiTest(unittest.TestCase):
         self.assertTrue(self._shown(a.lb_banner))            # 0.117：認碟結果改放頂列大字橫幅
         self.assertIn("DEMO SSD 3840GB", a.v_banner.get())
         self.assertEqual(a.lb_banner_tag.cget("text"), "✓ 認碟 OK")
-        # 12-02：認碟後碟機資訊放在 ④ 右邊空白處（型號／序號／韌體／Link…真的有顯示）
-        self.assertTrue(self._shown(a.nvme_info))
+        # 0.142（12-16 使用者：「碟機資訊上面有顯示了 底下是不用了」）：④ 右邊碟機資訊框不顯示（最上面橫幅已經有型號），
+        # 元件照建、內容照填（_nvme_last 給 CDM 選碟用）
+        self.assertFalse(a.nvme_info.winfo_ismapped())
+        self.assertFalse(hasattr(a, "nvme_split"))           # 不再分左右，分隔條一起拿掉
         txt, stack = [], [a.nvme_info]
         while stack:
             w = stack.pop()
@@ -149,9 +151,8 @@ class SimpleGuiTest(unittest.TestCase):
         self.assertIn("型號", txt)
         self.assertIn("DEMO SSD 3840GB", txt)
         self.assertTrue(any("Gen5 x4" in t for t in txt), txt)
-        a.update_idletasks()
-        self.assertGreater(a.nvme_info.winfo_rootx(), a.cb_nvme_auto.winfo_rootx() + 300)   # 在設定列右邊
-        # 12-02：作業系統資訊也要 show
+        self.assertTrue(a._nvme_last and a._nvme_last[0])    # CDM 選碟照樣拿得到認到的碟
+        # 12-02：作業系統資訊照讀（報告「測試主機」段用），只是 ④ 不顯示
         import time
         t = time.time()
         while not getattr(a, "_host_os", None) and time.time() - t < 10:
@@ -162,7 +163,7 @@ class SimpleGuiTest(unittest.TestCase):
         while stack:
             w = stack.pop()
             stack += w.winfo_children()
-            if isinstance(w, __import__("tkinter").Label) and w.winfo_ismapped():
+            if isinstance(w, __import__("tkinter").Label):
                 allt.append(w.cget("text"))
         self.assertIn("作業系統", allt)
         self.assertIn("Windows 11 Pro 24H2", allt)
@@ -430,6 +431,11 @@ class SimpleGuiTest(unittest.TestCase):
         self.assertFalse(a.nvme_box.winfo_ismapped())          # 自動認碟沒啟用
         row = a.os_row
         self.assertIsNotNone(row)
+        # 0.142（12-16「電腦控制選單簡化」）：OS 列收在 ④ 最下面「▸ 更多」（預設收起、不佔空間）；自動認碟沒啟用也打得開
+        self.assertTrue(self._shown(a.btn_host_more))
+        self.assertFalse(row.winfo_ismapped())
+        a.btn_host_more.invoke()
+        self._spin(0.3)
         for w in (row, row.pill, row.onoff, row.switch_btn, row.reload_btn, row.win_btn, a.btn_winupd, row.cur_label):
             self.assertTrue(self._shown(w), w)
         self._spin(2.0)
@@ -494,6 +500,8 @@ class SimpleGuiTest(unittest.TestCase):
         """12-06「多一個 CDM 選單測試（Linux/Windows）」：④ CDM 測試… 鈕有顯示；視窗設定列、All、4 個測項鈕、
         8 個結果格、記錄框都有高度；示範模式跑 All 填滿 8 格；擷取鈕在 CDM 跑時擋下"""
         a = self.app
+        a._host_more_show(True)                                    # 0.142：CDM 收在 ④「▸ 更多」
+        self._spin(0.3)
         self.assertTrue(self._shown(a.btn_cdm))
         a._nvme_last = ([{"dev": "/dev/nvme1n1", "model": "SSSTC CL5", "serial": "SN-123", "fw": "FW9", "capacity": "3.84 TB",
                           "link": "32GT/s x4", "bdf": "0000:01:00.0"}], None, None)

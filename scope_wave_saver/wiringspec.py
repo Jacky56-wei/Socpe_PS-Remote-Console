@@ -69,7 +69,8 @@ def page_name(cfg):
 
 def build_spec(cfg, addr=None, relay=None, sim=False):
     """Capture cfg（chans／arb）＋ 儀器位址 ＋ PWR_SW 繼電器 → u2core.wiring 的 spec dict。
-    addr = {"8208HD": …, "6104B": …, "N6705": …}；relay = {"ch": "2", "wr": "NO", "backend": "…"}（ch 空白／「無」= 沒接）"""
+    addr = {"8208HD": …, "6104B": …, "N6705": …}；relay = {"ch": "4", "wr": "NO", "backend": "…", "pson": "1"}
+    （ch 空白／「無」= 沒接；pson = 同一塊板 PS_ON# 那一路，只標出來、本工具不切）"""
     from u2core import wiring as W
     from . import arbtpl as T
     from .rails import NAMES, PWRDIS_SIG
@@ -118,11 +119,16 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
     rch = str(relay.get("ch") or "").strip()
     if rch and rch not in ("無", "0"):
         wr = str(relay.get("wr") or "NO").upper()
+        lines = [(f"CH{rch} COM", "測試主機 PWR_SW（前面板電源鍵針腳）", "並接在電源鍵上"),
+                 (f"CH{rch} {wr}", "PWR_SW 另一腳（GND）", "吸合 = 按下電源鍵" if wr == "NO" else "放開 = 按下電源鍵")]
+        pson = str(relay.get("pson") or "").strip()
+        if pson and pson != rch:                          # 0.142：4 路板 CH1 = PS_ON#（All in Test 用，本工具不切）
+            lines.append((f"CH{pson} COM／NC", "ATX PS_ON#（All in Test SPOR／PWRDIS／主機當機救回）", "本工具不切"))
+        lines.append(("USB", "中控 PC", "DLL / HID"))
         groups.append({"name": "USB 繼電器", "sub": f"{relay.get('backend') or 'USB 繼電器'} · CH{rch}", "color": W.COLORS["other"],
-                       "lines": [(f"CH{rch} COM", "測試主機 PWR_SW（前面板電源鍵針腳）", "並接在電源鍵上"),
-                                 (f"CH{rch} {wr}", "PWR_SW 另一腳（GND）", "吸合 = 按下電源鍵" if wr == "NO" else "放開 = 按下電源鍵"),
-                                 ("USB", "中控 PC", "DLL / HID")]})
-        notes.append("每個 case：OS 關機 → USB 繼電器短接 PWR_SW 開機（PS_ON 不控制）；繼電器只接乾接點，不接電壓源")
+                       "lines": lines})
+        notes.append("每個 case：OS 關機 → USB 繼電器短接 PWR_SW 開機（PS_ON 不控制）；繼電器只接乾接點，不接電壓源"
+                     + (f"；CH{pson} 接 ATX PS_ON#（All in Test 用）" if pson and pson != rch else ""))
     # ---- 中控 PC ⇄ 測試主機（pclink ETH）、測試主機 PCIe → DUT
     eth = W.eth_caption(addr.get("host", ""))
     groups.append({"kind": "pc", "name": "中控 PC（自動化程式）", "uart": None, "linux": eth, "eth": eth,
@@ -315,9 +321,12 @@ def guide_sections(cfg, relay=None):
     rch = str(relay.get("ch") or "").strip()
     if rch and rch not in ("無", "0"):
         wr = str(relay.get("wr") or "NO").upper()
+        pson = str(relay.get("pson") or "").strip()
         out.append(("5. USB 繼電器 → 測試主機 PWR_SW（USB 接中控 PC）",
                     [f"CH{rch} COM、CH{rch} {wr} 並接在測試主機前面板電源鍵針腳（PWR_SW）上；只接乾接點，不接電壓源",
-                     "每個 case：OS 關機 → 繼電器短接 PWR_SW 開機（PS_ON 不控制）"]))
+                     "每個 case：OS 關機 → 繼電器短接 PWR_SW 開機（PS_ON 不控制）"]
+                    + ([f"同一塊板 CH{pson} 接 ATX PS_ON#（All in Test SPOR／PWRDIS／主機當機救回用）；本工具不切 CH{pson}"]
+                       if pson and pson != rch else [])))
     else:
         out.append(("5. USB 繼電器 → 測試主機 PWR_SW",
                     ["④ PWR_SW 通道選「無」：沒有接繼電器，每個 case 重開主機要人工按電源鍵"]))

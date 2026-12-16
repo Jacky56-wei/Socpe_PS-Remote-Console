@@ -86,6 +86,11 @@ def HP_BOOT_S():
 # 0.115（12-10 使用者：「明天直接改回 pwrsw 控制好了，pson 就不控制」「直接先改 code」）：每個 case 一律「OS 關機 → PWR_SW 開機」，
 # PS_ON 繼電器完全不動（拿掉 ④ PS_ON 通道／接法、💡 PS_ON、「重開主機」選單；舊設定檔的 rl_ps_*／nvme_reboot_how 不讀）
 REBOOT_TXT = "OS 關機 → PWR_SW 開機"
+# 0.142（12-16 使用者：「PSON 會用 ch1；PWRSW 會用 ch4」「要變更控制 channel 連同 all in test／SPOR UI」
+#   「PSON:COM-NC; PWRSW:COM-NO」）：4 路 USB 繼電器板
+#   CH1 = ATX PS_ON#（COM–NC；All in Test SPOR／PWRDIS／主機當機救回用，本工具不切）、CH4 = PWR_SW（COM–NO；本工具開／關機）
+PWRSW_CH_DEF, PWRSW_WR_DEF, PSON_CH_DEF = "4", "NO", 1
+RELAY_MAP_V = "1216"            # 設定檔標記：舊存檔的 PWR_SW 通道／接法（以前預設 CH2）一次改成 CH4、COM–NO
 # 0.116（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」→ Pattern 預設改 1–10）：設定檔存的是舊預設 → 換新預設
 ARB_OLD_DEFAULTS = {"arb_SV12_pat": "1/2/3/4"}
 # 12-09 使用者：「採用 1 方式」→ 預設改「主機開機瞬間上電」；設定鍵改 nvme_dut_on_v2（舊鍵存的是之前的預設，不沿用）
@@ -369,6 +374,10 @@ class WaveSaverUI(tk.Tk):
                     self.v[k].set(val)
                 except (tk.TclError, ValueError):
                     pass
+        if d.get("relay_map") != RELAY_MAP_V and "rl_sw_ch" in self.v:   # 0.142：繼電器板改 CH1 PS_ON#／CH4 PWR_SW（COM–NO）
+            self.v["rl_sw_ch"].set(PWRSW_CH_DEF)
+            if "rl_sw_wr" in self.v:
+                self.v["rl_sw_wr"].set(PWRSW_WR_DEF)
         if "arb_end" in self.v:                          # 0.117：舊設定「輸出 OFF」「維持最後電壓」→ 新選項文字
             self.v["arb_end"].set(END_OPTS[{"off": 0, "nominal": 1, "keep": 2}[end_key(self.v["arb_end"].get())]])
         mt = re.match(r"\s*C(\d+)\s*(\S*)", str(d.get("trig_src", "")))
@@ -429,6 +438,7 @@ class WaveSaverUI(tk.Tk):
             d["scope_hv_time"] = getattr(self, "_vhold_time", "") or time.strftime("%Y-%m-%d %H:%M:%S")
         else:                                            # 這次開程式還沒讀回 → 保留上次存的（不要被蓋掉）
             d.update(getattr(self, "_hv_saved", {}) or {})
+        d["relay_map"] = RELAY_MAP_V                    # 0.142：PWR_SW 通道已照新接法（之後使用者改的照存）
         d["case_ovr"] = {k: v for k, v in getattr(self, "_case_ovr", {}).items() if v}
         d["case_n"] = {k: self._case_n.get(k) for k in d["case_ovr"]}
         try:
@@ -530,7 +540,7 @@ class WaveSaverUI(tk.Tk):
         self.left_stack = stack
         self._arb_card(self._left_card("arb", "N6705 ARB 設定（Test ID 或自訂）", 2))
         self._trigger(self._left_card("trig", "觸發＋擷取（主觸發、時基、次數、存檔）", 3))
-        self._nvme_card(self._left_card("nvme_cfg", "測試主機：Linux／Win11 切換＋自動認碟（NVMe rescan）", 4))
+        self._nvme_card(self._left_card("nvme_cfg", "測試主機：自動認碟＋重開／關機（PWR_SW）", 4))   # 0.142：OS 切換等收進「更多」
         self._monitor(body)
         self._right_off = not RIGHT_PANE                  # 0.117：右半部拿掉，左邊設定佔滿整個寬度
         if self._right_off:
@@ -2390,45 +2400,38 @@ class WaveSaverUI(tk.Tk):
     # ------------------------------------------------------------------ ④ 自動認碟（測試主機 agent NVMe rescan）
     def _nvme_card(self, f):
         """2026-12-02 使用者：「這裡用 w2agent」「OS 自動連線」→ 不再填 SSH 主機／帳密：測試主機由 u2core.pclink
-        開程式背景自動連（ETH 優先 → USB 序列，Token 配對；跟 All in Test 同一份設定），Windows 走 w2agent、Linux 走 u2agent。"""
+        開程式背景自動連（ETH 優先 → USB 序列，Token 配對；跟 All in Test 同一份設定），Windows 走 w2agent、Linux 走 u2agent。
+        0.142（12-16 使用者：「可以把底下電腦控制選單簡化 重開機/關機/PWRSW 都可以留，留這幾次常用的即可」）：
+        ④ 只放常用的：啟用自動認碟、測試主機（↻ 立刻 rescan、⏻ 重開主機、⏻ 關機）、繼電器 PWR_SW（💡、卡住 → 自動救）、
+        認到才跑、每個 case 完重開主機＋DUT 上電、預期 link；其他收進最下面「▸ 更多」（_host_more_build；預設收起、不佔空間，
+        設定照存照用）"""
         row = ttk.Frame(f)
         row.pack(fill="x")
         ttk.Checkbutton(row, text="啟用自動認碟（測試主機 NVMe rescan）", variable=self._bv("nvme_on", False),
                         command=self._nvme_toggle).pack(side="left")
-        self._os_row_build(f)
         self.nvme_box = ttk.Frame(f)
-        # 2026-12-02 使用者：「認碟後，碟機資訊 show 在空白地方」→ 設定列靠左，右邊空白放碟機資訊
-        # 12-09 使用者：「所有子視窗都可以手動縮放」→ 設定／碟機資訊中間是可拖曳分隔條（u2core.panesplit）
-        from u2core import panesplit as PS
-        pw = PS.split(self.nvme_box, orient="horizontal")
-        self.nvme_split = pw
-        pl, pr = PS.pane(pw, weight=0), PS.pane(pw, weight=1)
-        nl = ttk.Frame(pl)
-        nl.pack(fill="both", expand=True, anchor="n")
-        self._nvme_info_build(pr)
-
-        def _init_sash(_e=None):                       # 第一次真的排版（④ 打開、有寬度）才量左欄寬 → 分隔條放在左欄右邊
-            if pw.winfo_width() <= 1 or getattr(pw, "_sash_done", False):
-                return
-            pw._sash_done = True
-            PS.initial(pw, top=nl.winfo_reqwidth() + 6)
-        pw.bind("<Configure>", _init_sash, add="+")
+        # 0.142（12-16 使用者：「碟機資訊上面有顯示了 底下是不用了」）：④ 右邊的碟機資訊框不顯示（最上面 NVMe 認碟橫幅已經有）
+        # → 不再分左右（分隔條一起拿掉），設定列佔整個寬度；碟機資訊元件照建、照填（_nvme_last 給 CDM 選碟用），只是不 pack
+        nl = ttk.Frame(self.nvme_box)
+        nl.pack(fill="x", anchor="w")
+        self._nvme_info_build(ttk.Frame(self.nvme_box))   # 不 pack 的容器
         r = ttk.Frame(nl)
         r.pack(fill="x", pady=(4, 0))
+        self.host_btn_row = r
         ttk.Label(r, text="測試主機").pack(side="left")
-        self.v_host_line = tk.StringVar(self, value="連線中…")
-        ttk.Label(r, textvariable=self.v_host_line, font=(self.fam, 10, "bold"), foreground="#0958d9").pack(side="left", padx=(6, 12))
+        self.v_host_line = tk.StringVar(self, value="等開機／自動連線中…")
+        lbl = ttk.Label(r, textvariable=self.v_host_line, font=(self.fam, 10, "bold"), foreground="#0958d9")
+        lbl.pack(side="left", padx=(6, 12))
+        self.lb_host_line = lbl
+        self.Tip(lbl, self._host_line_tip)                # 0.142：主機列只寫作業系統；agent 版本、連線方式、CPU…放提示
         b = ttk.Button(r, text="↻ 立刻 rescan", style="U.Small.TButton", command=self._nvme_now)
         self.btn_nvme_now = b
         b.pack(side="left")
         self.Tip(b, "Windows（w2agent）：@rescan（pnputil /scan-devices）→ nvme list ＋ @nvme_link；"
-                    "Linux（u2agent）：echo 1 > /sys/bus/pci/rescan → nvme list ＋ lspci link。結果在右欄 NVMe 認碟")
-        b2 = ttk.Button(r, text="配對／帳密…", style="U.Small.TButton", command=self._host_pair)
-        b2.pack(side="left", padx=(6, 0))
-        self.Tip(b2, "測試主機還沒有 Token 時配對一次（Win11：免密碼配對或系統管理員帳密；Linux：SSH 帳密讀 Token）。"
-                     "配對結果存在 All in Test 共用設定，兩邊程式共用")
+                    "Linux（u2agent）：echo 1 > /sys/bus/pci/rescan → nvme list ＋ lspci link。結果在最上面「NVMe 認碟」橫幅")
         b3 = ttk.Button(r, text="⏻ 重開主機…", style="U.Small.TButton", command=self._host_reboot_now)
         b3.pack(side="left", padx=(6, 0))
+        self.btn_host_reboot = b3
         self.Tip(b3, "OS 關機 → PWR_SW 短按開機（主機沒連著 → PWR_SW 長按強制關機）；PS_ON 不動。"
                      "DUT 的 VIN 不動。主機回來後會自動 rescan")
         b4 = ttk.Button(r, text="⏻ 關機…", style="U.Small.TButton", command=self._host_shutdown_now)
@@ -2437,16 +2440,35 @@ class WaveSaverUI(tk.Tk):
         self.Tip(b4, "只關機不開機（0.123，12-11 使用者「再加一個關機」）：主機連著 → OS 正常關機；"
                      "沒連著 → PWR_SW 長按強制關機（程式知道主機已經關著就不按）。DUT 的 VIN 不動。"
                      "要開機 → 💡 PWR_SW（主機關著時是短按）或「⏻ 重開主機…」")
-        r1 = ttk.Frame(nl)
-        r1.pack(fill="x", pady=(6, 0))
-        self.cb_nvme_auto = ttk.Checkbutton(r1, text="ARB／上電擷取後自動 rescan 判定", variable=self._bv("nvme_auto", True),
-                                            command=self._nvme_auto_changed)
-        self.cb_nvme_auto.pack(side="left")
-        for lab, key, d, w, unit in (("　等", "nvme_settle", "3", 4, "s"), ("　逾時", "nvme_timeout", "15", 4, "s"),
-                                     ("　重試", "nvme_retries", "2", 3, "次"), ("　列舉等", "nvme_wait", "2", 4, "s")):
-            ttk.Label(r1, text=lab).pack(side="left")
-            ttk.Entry(r1, textvariable=self._sv(key, d), width=w).pack(side="left", padx=2)
-            ttk.Label(r1, text=unit).pack(side="left")
+        # 12-09 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」「黑 PS_ON、白 PWR_SW」→ 預設 PWR_SW CH2 NO；可改＋點一下測試
+        # 0.115（12-10 使用者：「pson 就不控制」）：只留 PWR_SW；PS_ON 那顆程式完全不動（建議 PS_ON# 接回直通）
+        # 0.142（12-16 使用者：「PSON 會用 ch1；PWRSW 會用 ch4」）：4 路板 → 預設 PWR_SW CH4；PS_ON# 那一路（All in Test 設定，
+        #   預設 CH1）不放進選單、旁邊標出來（選到會讓主機整台斷電）
+        rw = ttk.Frame(nl)
+        rw.pack(fill="x", pady=(4, 0))
+        self.relay_row = rw
+        pson = self._pson_ch()
+        chs = tuple(c for c in ("1", "2", "3", "4") if c != str(pson))
+        ttk.Label(rw, text="繼電器 PWR_SW").pack(side="left")
+        cbsw = ttk.Combobox(rw, textvariable=self._sv("rl_sw_ch", PWRSW_CH_DEF), values=("無",) + chs, state="readonly", width=4)
+        cbsw.pack(side="left", padx=2)
+        self.cb_pwrsw_ch = cbsw
+        self.Tip(cbsw, f"4 路 USB 繼電器板（12-16）：CH{PWRSW_CH_DEF} = PWR_SW（COM–NO，這裡）、CH{pson} = ATX PS_ON#（COM–NC；"
+                       f"All in Test SPOR／PWRDIS／主機當機救回用，本工具不切，不能選）")
+        ttk.Combobox(rw, textvariable=self._sv("rl_sw_wr", PWRSW_WR_DEF), values=("NO", "NC"), state="readonly", width=4).pack(side="left")
+        bsw = ttk.Button(rw, text="💡 PWR_SW", style="U.Small.TButton", command=lambda: self._relay_blink("sw"))
+        bsw.pack(side="left", padx=(8, 0))
+        self.btn_pwrsw = bsw
+        self.Tip(bsw, "點一下：確認 PWR_SW 接哪顆繼電器：選好的 CH 按住 5 s 再放開，看繼電器板的燈／聽喀一聲、看主機反應"
+                      "（主機開著 → 5 秒多後關機；關著 → 開機）。擷取中不能點（主機沒連回時會叫出「測試主機沒連回」視窗）")
+        csw = ttk.Checkbutton(rw, text="卡住 → 自動救", variable=self._bv("rl_sw_auto", True))
+        csw.pack(side="left", padx=(10, 0))
+        lps = ttk.Label(rw, text=f"（CH{pson} = PS_ON# COM–NC，All in Test 用）", style="U.Muted.TLabel")
+        lps.pack(side="left", padx=(10, 0))
+        self.lb_pson_ch = lps
+        self.Tip(csw, f"開主機沒連回（主機卡在 BIOS）→ DUT 先斷電、PWR_SW 長按 {HP_LONG_S():g} s 強制關機、"
+                      f"等 5 s、短按開機、等連回（最多 {HP_BOOT_S():g} s：強制關機後 BIOS 會重做記憶體 training），最多 2 次；"
+                      "救回自動繼續，救不回才跳提示等人。PWR_SW CH = 無 → 不自動救")
         rg = ttk.Frame(nl)
         rg.pack(fill="x", pady=(4, 0))
         cg = ttk.Checkbutton(rg, text="開始前、每個 case 後都要認到 NVMe 才跑", variable=self._bv("nvme_gate", True))
@@ -2461,13 +2483,6 @@ class WaveSaverUI(tk.Tk):
         cf.pack(side="left", padx=2)
         self.Tip(cf, "ramp 太慢 DUT 可能就認不到 NVMe：選「記 FAIL、繼續」可以一次跑完所有 case 找出界線；"
                      "「停止（留現場）」= 第一個認不到的 case 就停，N6705 輸出不關")
-        rr = ttk.Frame(nl)
-        rr.pack(fill="x", pady=(4, 0))
-        crb = ttk.Checkbutton(rr, text="認不到 → 重開主機再認", variable=self._bv("nvme_reboot", True))
-        crb.pack(side="left")
-        self.Tip(crb, "2026-12-04 實機：主機重開後第一次斷電再上電認得回來，第二次 rescan 就救不回來。"
-                      "勾選：開始前認不到 → 重開主機再認；case 後超過「最多等」還認不到（且選「記 FAIL、繼續」）"
-                      "→ 這個 case 記 FAIL，重開主機讓下一個 case 從乾淨狀態開始")
         re_ = ttk.Frame(nl)
         re_.pack(fill="x", pady=(4, 0))
         cre = ttk.Checkbutton(re_, text="每個 case 完 → 重開主機再跑下一個 ARB", variable=self._bv("nvme_reboot_each", True))
@@ -2484,24 +2499,68 @@ class WaveSaverUI(tk.Tk):
                       "・主機開機瞬間上電：主機關著時 DUT 只放電、示波器 arm 好；PWR_SW 一按開機馬上 ARB 上電＋擷取。"
                       "主機斷電時不會遇到有電的 DUT（避免 DUT 經 PERST#／CLKREQ#／SMBus pull-up 倒灌已斷電的主機）；"
                       "主機到 BIOS PCIe link training 還要好幾秒，DUT 趕得上被認到。波形裡會有主機開機的動作")
-        # 12-09 使用者：「現在接了 2 port relay，一個 PS_ON，一個 power SW」「黑 PS_ON、白 PWR_SW」→ 預設 PWR_SW CH2 NO；可改＋點一下測試
-        # 0.115（12-10 使用者：「pson 就不控制」）：只留 PWR_SW；PS_ON 那顆程式完全不動（建議 PS_ON# 接回直通）
-        rw = ttk.Frame(nl)
-        rw.pack(fill="x", pady=(4, 0))
-        self.relay_row = rw
-        chs = ("1", "2", "3", "4")
-        ttk.Label(rw, text="繼電器 PWR_SW").pack(side="left")
-        ttk.Combobox(rw, textvariable=self._sv("rl_sw_ch", "2"), values=("無",) + chs, state="readonly", width=4).pack(side="left", padx=2)
-        ttk.Combobox(rw, textvariable=self._sv("rl_sw_wr", "NO"), values=("NO", "NC"), state="readonly", width=4).pack(side="left")
-        bsw = ttk.Button(rw, text="💡 PWR_SW", style="U.Small.TButton", command=lambda: self._relay_blink("sw"))
-        bsw.pack(side="left", padx=(8, 0))
-        self.Tip(bsw, "點一下：確認 PWR_SW 接哪顆繼電器：選好的 CH 按住 5 s 再放開，看繼電器板的燈／聽喀一聲、看主機反應"
-                      "（主機開著 → 5 秒多後關機；關著 → 開機）。擷取中不能點（主機沒連回時會叫出「測試主機沒連回」視窗）")
-        csw = ttk.Checkbutton(rw, text="卡住 → 自動救", variable=self._bv("rl_sw_auto", True))
-        csw.pack(side="left", padx=(10, 0))
-        self.Tip(csw, f"開主機沒連回（主機卡在 BIOS）→ DUT 先斷電、PWR_SW 長按 {HP_LONG_S():g} s 強制關機、"
-                      f"等 5 s、短按開機、等連回（最多 {HP_BOOT_S():g} s：強制關機後 BIOS 會重做記憶體 training），最多 2 次；"
-                      "救回自動繼續，救不回才跳提示等人。PWR_SW CH = 無 → 不自動救")
+        r2 = ttk.Frame(nl)
+        r2.pack(fill="x", pady=(4, 0))
+        ttk.Label(r2, text="預期 link").pack(side="left")
+        cb = ttk.Combobox(r2, textvariable=self._sv("nvme_expect", "Gen5 x4"), width=10,
+                          values=["", "Gen5 x4", "Gen4 x4", "Gen3 x4", "Gen4 x2", "Gen3 x2"])
+        cb.pack(side="left", padx=4)
+        self.Tip(cb, "預設 Gen5 x4（12-04 使用者：正常要 Gen5 4 lane），低於就判降速 / 降寬 FAIL；"
+                      "空白 = 以第一次認盤 OK 的 link 當基準")
+        self.v_nvme_hint = tk.StringVar(self, value="")
+        lb_h = ttk.Label(nl, textvariable=self.v_nvme_hint, style="U.Muted.TLabel", justify="left")
+        lb_h.pack(anchor="w", fill="x", pady=(4, 0))
+        TF.autowrap(lb_h, pad=8)                          # 0.117：說明文字會換（連線中／自動判定），放不下就換行，不切字
+        # 預設關閉：不 pack nvme_box（收合不留空白）
+        self._host_more_build(f)
+
+    HOST_MORE_WHAT = "測試主機 OS 切換、Windows 更新、CDM、配對／帳密、認碟參數"
+
+    def _host_more_build(self, f):
+        """0.142 ④ 最下面「▸ 更多」：不常用的收在這裡，預設收起（整塊 pack_forget，不留空白）；設定照存照用。
+          測試主機 OS（u2core.osswitch：下次開機 Linux／Win11、切換並重開、Win11 狀態…）＋ Windows 更新…、CDM 測試…、
+          配對／帳密…、ARB／上電後自動 rescan 判定＋等／逾時／重試／列舉等、認不到 → 重開主機再認、重開方式說明、
+          掉盤時停止、rescan 前先 remove"""
+        bar = ttk.Frame(f)
+        bar.pack(fill="x", pady=(6, 0))
+        self.host_more_bar = bar
+        bm = ttk.Button(bar, style="U.Small.TButton", command=self._host_more_toggle)
+        bm.pack(side="left")
+        self.btn_host_more = bm
+        self.Tip(bm, "不常用的測試主機設定收在這裡（設定照存、照用，只是不顯示）：\n"
+                     "・測試主機 OS：下次開機 Linux／Win11、設為預設 OS、切換並重開、Win11 狀態…、Windows 更新…\n"
+                     "・CDM 測試…（CrystalDiskMark 同條件）\n"
+                     "・配對／帳密…（第一次連測試主機才要）\n"
+                     "・認碟參數（自動 rescan 判定、等／逾時／重試／列舉等）、認不到 → 重開主機再認、掉盤時停止、rescan 前先 remove")
+        box = ttk.Frame(f)
+        self.host_more_box = box
+        self._os_row_build(box)                           # 2026-12-05：測試主機 OS 切換（All in Test 同一個元件）＋ CDM
+        rp = ttk.Frame(box)
+        rp.pack(fill="x", pady=(6, 0))
+        ttk.Label(rp, text="測試主機連線", style="U.Muted.TLabel").pack(side="left")
+        b2 = ttk.Button(rp, text="配對／帳密…", style="U.Small.TButton", command=self._host_pair)
+        b2.pack(side="left", padx=(6, 0))
+        self.btn_host_pair = b2
+        self.Tip(b2, "測試主機還沒有 Token 時配對一次（Win11：免密碼配對或系統管理員帳密；Linux：SSH 帳密讀 Token）。"
+                     "配對結果存在 All in Test 共用設定，兩邊程式共用")
+        nl = box                                          # 下面幾列原本在 ④ 主區，0.142 搬來「更多」（內容不變）
+        r1 = ttk.Frame(nl)
+        r1.pack(fill="x", pady=(6, 0))
+        self.cb_nvme_auto = ttk.Checkbutton(r1, text="ARB／上電擷取後自動 rescan 判定", variable=self._bv("nvme_auto", True),
+                                            command=self._nvme_auto_changed)
+        self.cb_nvme_auto.pack(side="left")
+        for lab, key, d, w, unit in (("　等", "nvme_settle", "3", 4, "s"), ("　逾時", "nvme_timeout", "15", 4, "s"),
+                                     ("　重試", "nvme_retries", "2", 3, "次"), ("　列舉等", "nvme_wait", "2", 4, "s")):
+            ttk.Label(r1, text=lab).pack(side="left")
+            ttk.Entry(r1, textvariable=self._sv(key, d), width=w).pack(side="left", padx=2)
+            ttk.Label(r1, text=unit).pack(side="left")
+        rr = ttk.Frame(nl)
+        rr.pack(fill="x", pady=(4, 0))
+        crb = ttk.Checkbutton(rr, text="認不到 → 重開主機再認", variable=self._bv("nvme_reboot", True))
+        crb.pack(side="left")
+        self.Tip(crb, "2026-12-04 實機：主機重開後第一次斷電再上電認得回來，第二次 rescan 就救不回來。"
+                      "勾選：開始前認不到 → 重開主機再認；case 後超過「最多等」還認不到（且選「記 FAIL、繼續」）"
+                      "→ 這個 case 記 FAIL，重開主機讓下一個 case 從乾淨狀態開始")
         rw2 = ttk.Frame(nl)
         rw2.pack(fill="x", pady=(2, 0))
         self.reboot_how_row = rw2
@@ -2511,29 +2570,35 @@ class WaveSaverUI(tk.Tk):
                       "OS 關不掉 → PWR_SW 長按強制關機。\n"
                       "0.115 起 PS_ON 繼電器完全不動（12-10：繼電器板會自己亂切，PS_ON 串在 PSU 線上會讓主機整台斷電）；"
                       "PWR_SW CH =「無」→ 不能自動重開主機")
-        r2 = ttk.Frame(nl)
-        r2.pack(fill="x", pady=(4, 0))
-        ttk.Label(r2, text="預期 link").pack(side="left")
-        cb = ttk.Combobox(r2, textvariable=self._sv("nvme_expect", "Gen5 x4"), width=10,
-                          values=["", "Gen5 x4", "Gen4 x4", "Gen3 x4", "Gen4 x2", "Gen3 x2"])
-        cb.pack(side="left", padx=4)
-        self.Tip(cb, "預設 Gen5 x4（12-04 使用者：正常要 Gen5 4 lane），低於就判降速 / 降寬 FAIL；"
-                      "空白 = 以第一次認盤 OK 的 link 當基準")
-        ttk.Checkbutton(r2, text="掉盤時停止", variable=self._bv("nvme_stop_drop", False)).pack(side="left", padx=(14, 0))
-        c2 = ttk.Checkbutton(r2, text="rescan 前先 remove", variable=self._bv("nvme_remove", False))
+        rd = ttk.Frame(nl)
+        rd.pack(fill="x", pady=(4, 0))
+        ttk.Checkbutton(rd, text="掉盤時停止", variable=self._bv("nvme_stop_drop", False)).pack(side="left")
+        c2 = ttk.Checkbutton(rd, text="rescan 前先 remove", variable=self._bv("nvme_remove", False))
         c2.pack(side="left", padx=(14, 0))
         self.Tip(c2, "rescan 前先 remove 舊裝置（較抓得到掉盤）；系統碟／使用中的 NVMe 不會移除（w2agent 會擋）")
-        self.v_nvme_hint = tk.StringVar(self, value="")
-        lb_h = ttk.Label(nl, textvariable=self.v_nvme_hint, style="U.Muted.TLabel", justify="left")
-        lb_h.pack(anchor="w", fill="x", pady=(4, 0))
-        TF.autowrap(lb_h, pad=8)                          # 0.117：說明文字會換（連線中／自動判定），放不下就換行，不切字
-        # 預設關閉：不 pack nvme_box（收合不留空白）
+        self._host_more_show(False)
+
+    def _host_more_toggle(self):
+        self._host_more_show(not getattr(self, "_host_more_open", False))
+
+    def _host_more_show(self, on):
+        """「▸ 更多」展開／收起：收起時整塊 pack_forget（收合不留空白）"""
+        self._host_more_open = bool(on)
+        box, bar = getattr(self, "host_more_box", None), getattr(self, "host_more_bar", None)
+        if box is None or bar is None:
+            return
+        if on:
+            box.pack(fill="x", after=bar)
+        else:
+            box.pack_forget()
+        self.btn_host_more.configure(text=("▾ 收起" if on else "▸ 更多") + f"（{self.HOST_MORE_WHAT}）")
 
     def _os_row_build(self, f):
         """2026-12-05 使用者：「Scope PS 這個 UI 把雙 OS 設定加進去」「Linux Windows 切換設定」
         → 測試主機雙系統（同一顆開機碟 Linux＋Win11）切換：直接用 All in Test 的 u2core.osswitch.row
         （目前 OS、下次開機 Linux／Win11、設為預設 OS、切換並重開、Win11 狀態…），跟 All in Test 同一份元件、同一個 pclink。
-        擷取中不能切；切換中不能開始擷取。不管有沒有啟用自動認碟都顯示。"""
+        擷取中不能切；切換中不能開始擷取。不管有沒有啟用自動認碟都看得到。
+        0.142：放在 ④ 最下面「▸ 更多」裡（預設收起）。"""
         self.os_row = None
         try:
             from u2core import osswitch, pclink
@@ -2959,7 +3024,8 @@ class WaveSaverUI(tk.Tk):
             return False
 
     def _nvme_info_build(self, parent):
-        """④ 右邊：碟機資訊（型號／序號／韌體／容量／Link／BDF／裝置；判定上色）。認碟前顯示提示。"""
+        """④ 右邊：碟機資訊（型號／序號／韌體／容量／Link／BDF／裝置；判定上色）。認碟前顯示提示。
+        0.142：不顯示（最上面 NVMe 認碟橫幅已經有），parent 是不 pack 的容器；內容照填"""
         box = tk.Frame(parent, bg="#FFFFFF", highlightthickness=1, highlightbackground="#D0D7DE")
         box.pack(side="left", fill="both", expand=True, padx=(10, 0), pady=(4, 0))
         hd = tk.Frame(box, bg="#FFFFFF")
@@ -3045,6 +3111,10 @@ class WaveSaverUI(tk.Tk):
         self._host_os = d
         self.log("測試主機 OS：" + "，".join(f"{k} {v}" for k, v in __import__(
             "scope_wave_saver.nvmehost", fromlist=["x"]).os_rows(d)))
+        try:
+            self.v_host_line.set(self._host_line_text())
+        except Exception:  # noqa: BLE001
+            pass
         last = getattr(self, "_nvme_last", None)
         self._nvme_info_show(*(last or ([], None, None)))
 
@@ -3061,7 +3131,7 @@ class WaveSaverUI(tk.Tk):
         if not hasattr(self, "v_nvme_hint"):
             return
         if not self._host_up():
-            self.v_nvme_hint.set("測試主機還沒連上：開機完成後會自動連線（w2agent／u2agent）；第一次請按「配對／帳密…」")
+            self.v_nvme_hint.set("測試主機還沒連上：開機完成後會自動連線（w2agent／u2agent）；第一次請按最下面「▸ 更多」→「配對／帳密…」")
         elif self.v["nvme_auto"].get():
             self.v_nvme_hint.set("ARB 每個 case 跑完／上電擷取後，背景 rescan → 判定（OK／掉盤／降速／降寬）寫進 summary.csv、TestID_結果.csv")
         else:
@@ -3070,7 +3140,8 @@ class WaveSaverUI(tk.Tk):
     def _nvme_toggle(self, start=True):
         on = bool(self.v["nvme_on"].get())
         if on:
-            self.nvme_box.pack(fill="x")
+            bar = getattr(self, "host_more_bar", None)       # 0.142：排在「▸ 更多」上面
+            self.nvme_box.pack(fill="x", **({"before": bar} if bar is not None else {}))
             self._nvme_ensure_tab()
             self._nvme_auto_changed()
             if start and self.demo:
@@ -3788,7 +3859,7 @@ class WaveSaverUI(tk.Tk):
             self.v_host_name.set("Linux · 模擬")
             self.st_var["Host"].set("")
             self.rows["Host"].dot.set(PASS_C[0])
-            self.v_host_line.set("模擬測試主機（示範）")
+            self.v_host_line.set(self._host_line_text("ok"))
             self.after(200, self._host_os_fetch)
             return
         try:
@@ -3830,7 +3901,7 @@ class WaveSaverUI(tk.Tk):
                 where = L.where()
             except Exception:  # noqa: BLE001
                 where = ""
-            self.v_host_line.set(txt + (f"　{where}" if st == "ok" and where else ""))
+            self.v_host_line.set(self._host_line_text(st, txt))   # 0.142：連上只寫作業系統；沒連上寫狀態
             if st != getattr(self, "_host_last", None):
                 self._host_last = st
                 if st == "ok":
@@ -3850,6 +3921,44 @@ class WaveSaverUI(tk.Tk):
             self.after(1000, self._host_tick)
         except tk.TclError:
             pass
+
+    def _host_line_text(self, st=None, txt=None):
+        """0.142（12-16 使用者：「電腦主機資訊只要顯示作業系統是那個即可（連線成功顯示）」）：④ 測試主機列只寫作業系統。
+        連上 →「✓ Ubuntu 24.04.1 LTS」／「✓ Windows 11 Pro 24H2」（/etc/os-release、@sysinfo 讀到前先寫 Linux／Win11）；
+        沒連上 → 連線狀態（不寫作業系統）"""
+        if self.demo:
+            osn = (getattr(self, "_host_os", None) or {}).get("os")
+            return f"✓ {osn}（示範）" if osn else "模擬測試主機（示範）"
+        if st is None:
+            try:
+                st = self.pclink.linux_state() if self.pclink is not None else "off"
+            except Exception:  # noqa: BLE001
+                st = "off"
+        if st != "ok":
+            return "⚠ 斷線，重新連線中…" if st == "lost" else "等開機／自動連線中…"
+        osn = (getattr(self, "_host_os", None) or {}).get("os")
+        if not osn:
+            try:
+                from u2core import agenticon as AI
+                osn = AI.chip_text(self.pclink, short=True)
+            except Exception:  # noqa: BLE001
+                osn = str(txt or "").split(" · ")[0]
+        return f"✓ {osn or '已連線'}"
+
+    def _host_line_tip(self):
+        """主機列提示：agent 版本、連線方式、核心、主機名稱、CPU、主機板（主機列本身只寫作業系統）"""
+        from . import nvmehost as NH
+        out = []
+        try:
+            out.append(self._host_text() if not self.demo else "模擬測試主機（示範）")
+            if self.pclink is not None and not self.demo:
+                w = self.pclink.where()
+                if w:
+                    out.append(f"連線：{w}")
+        except Exception:  # noqa: BLE001
+            pass
+        out += [f"{k}：{v}" for k, v in NH.os_rows(getattr(self, "_host_os", None))]
+        return "\n".join(out) or "測試主機未連線"
 
     def _host_tip_text(self):
         if self.demo:
@@ -3874,11 +3983,26 @@ class WaveSaverUI(tk.Tk):
         except Exception as e:  # noqa: BLE001
             self.v_status.set(f"✗ 配對視窗開不起來：{e}")
 
+    def _pson_ch(self):
+        """ATX PS_ON# 在繼電器板哪一路（All in Test 共用設定 spor.relay_ch，SPOR／PWRDIS／主機當機救回用；本工具不切）→ int"""
+        try:
+            from u2core import usbrelay as UR
+            dflt = UR.PSON_CH
+        except Exception:  # noqa: BLE001
+            dflt = PSON_CH_DEF
+        try:
+            return int(float(self._chamS().tab_var("spor", "relay_ch", str(dflt)).get()))
+        except Exception:  # noqa: BLE001
+            return dflt
+
     def _relay_ch_check(self):
         """0.120（12-11 使用者：「PWR SW 沒反應」→ 單 port 繼電器、UI 還選 CH2）：開始擷取前看繼電器板有幾路。
         只有 1 路、選的不是 CH1 → 自動改 CH1（log 寫一行）；2 路以上但選太大 → log 寫要改哪一路。連不上 → 不管（照舊流程處理）"""
         from . import hostpower as HP
         ch = HP.ch_override(self.v["rl_sw_ch"].get())
+        if ch is not None and ch == self._pson_ch():     # 0.142：PWR_SW 跟 PS_ON# 同一路 → 按電源鍵會讓主機整台斷電
+            self.log(f"⚠ ④ PWR_SW 選 CH{ch}，這一路是 All in Test 的 PS_ON#（4 路板：CH{self._pson_ch()} PS_ON#、"
+                     f"CH{PWRSW_CH_DEF} PWR_SW）→ 請改回 CH{PWRSW_CH_DEF}")
         if self.demo or self.pclink is None or ch is None:
             return None
         try:
@@ -4505,7 +4629,8 @@ class WaveSaverUI(tk.Tk):
         addr = {k: (self.v[f"addr_{k}"].get() if f"addr_{k}" in self.v else "") for k in ("8208HD", "6104B", "N6705")}
         addr["host"] = str((cfg.get("nvme") or {}).get("host") or "")
         relay = {"ch": self.v["rl_sw_ch"].get() if "rl_sw_ch" in self.v else "",
-                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "backend": "USB 繼電器"}
+                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "backend": "USB 繼電器",
+                 "pson": str(self._pson_ch())}
         return WS.build_spec(cfg, addr=addr, relay=relay, sim=bool(self.demo))
 
     def _wiring_attach(self, cfg):
@@ -4533,7 +4658,7 @@ class WaveSaverUI(tk.Tk):
             self.log(f"接線圖：② ARB 設定有錯（{e}）→ 畫「只擷取」的接線")
         spec = self._wiring_spec(cfg)
         relay = {"ch": self.v["rl_sw_ch"].get() if "rl_sw_ch" in self.v else "",
-                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO"}
+                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "pson": str(self._pson_ch())}
         old = getattr(self, "wiring_win", None)
         if old is not None:
             try:
