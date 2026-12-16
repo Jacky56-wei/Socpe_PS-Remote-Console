@@ -1644,7 +1644,7 @@ class Capture:
     def _no_hotplug(self):
         """12-07 使用者：「Voltage margin case 間太久了」→ 每個 case 都是：主機開著 rescan 4 次（約 55 s）一定認不到
         （M.2 槽不支援熱插拔）→ 重開主機才認到。M.2（ARB 標稱 VIN < 6 V），或已經有 case 要重開才認到 → 之後主機開著不 rescan，
-        直接 PS_ON 重開（主機斷電期間 DUT 放電、回到這個 case 的 VIN）再認碟。要有「認到才跑」＋重開主機才走這條。"""
+        直接重開主機（OS 關機 → PWR_SW 開機；主機斷電期間 DUT 放電、回到這個 case 的 VIN）再認碟。要有「認到才跑」＋重開主機才走這條。"""
         cfg = self.cfg.get("nvme") or {}
         if not (cfg.get("gate") and callable(cfg.get("reboot")) and self._arb_on()) or self._is_pwrdis():
             return False
@@ -3270,8 +3270,8 @@ class Capture:
         return {"ok": ok, "msg": msg, "res": r2}
 
     def _reboot_rescan(self, seq, prog=None):
-        """12-04 使用者：「你可以透過 PS_ON relay 去讓主機重開」→ rescan 認不到時用 PS_ON 繼電器重開測試主機，
-        回來後再 rescan 一次。DUT VIN 不動。→ {"ok", "msg", "res"}"""
+        """rescan 認不到時重開測試主機（0.115 起：OS 關機 → PWR_SW 開機；PS_ON# 只用在 SPOR，本工具不切），
+        回來後再 rescan 一次。→ {"ok", "msg", "res"}"""
         fn = (self.cfg.get("nvme") or {}).get("reboot")
         if prog:
             prog("nvme", msg="rescan 認不到 → 重開測試主機（OS 關機 → PWR_SW 開機）")
@@ -3466,10 +3466,11 @@ class Capture:
             self.emit("nvme_pre", {"nvme": res})
         return res
 
-    def _nvme_collect(self, seq, prog=None):
-        """等這一次的背景認盤結果 → 判定 dict（含 drives）；沒有做 → None。掉盤 + 勾「停止」→ 停止擷取、留住波形。"""
+    def _nvme_collect(self, seq, prog=None, gate=True):
+        """等這一次的背景認盤結果 → 判定 dict（含 drives）；沒有做 → None。掉盤 + 勾「停止」→ 停止擷取、留住波形。
+        gate=False（0.149 Test ID 7 噪訊中）：只看結果，不 link reset／不重開／不停止（注入關掉後再認一次才救）"""
         self._nvme_last = None
-        gated = False
+        gated = not gate
         ho = self._host_on_release() if (self._hostoff or {}).get("seq") == seq else None
         if (self._pw or {}).get("seq") == seq and self._is_pwrdis():
             res = self._pw_collect(seq, prog)
@@ -3546,7 +3547,7 @@ class Capture:
                  + (f"　{res['detail']}" if res.get("detail") else "") + (f"　rescan {res['attempts']} 次" if res.get("attempts", 1) > 1 else ""))
         for d in res.get("drives") or []:
             self.log("  " + "　".join(f"{NH.COL_ZH[k]} {d.get(k) or '—'}" for k in NH.COLS))
-        if res["result"] == NV.DROP and self._nv.n.get("stop_on_drop") and not self.stop_evt.is_set():
+        if gate and res["result"] == NV.DROP and self._nv.n.get("stop_on_drop") and not self.stop_evt.is_set():
             self._hold_output = True
             self.log(f"■ 掉盤 → 停止連續擷取（第 {seq} 次的波形與檔案已保留；N6705 輸出維持不關）")
             self.emit("nvme_drop", {"seq": seq, "nvme": res})

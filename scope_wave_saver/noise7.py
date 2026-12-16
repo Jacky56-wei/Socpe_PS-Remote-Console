@@ -119,34 +119,20 @@ def vpp_over(p):
 
 
 def vin_supply(p, ch_default=1):
-    """VIN 誰供電 → ("mb", None) 主機板（M.2 槽／背板，N6705 不輸出）／("n6705", 通道)。
-    「自動」（預設）：M.2（VIN < 6 V）主機板、U.2 N6705（② 輸出通道）；也可填 主機板／0、CH1／1、CH3／3"""
-    t = str((p or {}).get("vsrc", "自動") or "").strip().upper().replace(" ", "")
-    if t in ("", "自動", "AUTO"):
-        return ("mb", None) if vin_of(p) < 6.0 else ("n6705", int(ch_default or 1))
-    if t in ("0", "主機板", "MB", "HOST", "MOTHERBOARD") or "主機板" in t:
-        return ("mb", None)
-    m = re.search(r"([13])$", t)
-    if m:
-        return ("n6705", int(m.group(1)))
-    raise ValueError(f"Test ID 7「VIN 供電」看不懂：{(p or {}).get('vsrc')}（填 自動／主機板／CH1／CH3）")
+    """VIN 誰供電 → ("mb", None) 主機板（M.2 槽，N6705 不輸出）／("n6705", ② 輸出通道)。
+    0.149（12-17 使用者：「M2 一律主版供電，其他流程統一」）：不給選——M.2（VIN < 6 V）一律主機板、U.2 一律 N6705
+    （同 All in Test Test ID 7）"""
+    return ("mb", None) if vin_of(p) < 6.0 else ("n6705", int(ch_default or 1))
 
 
 def mb_vin(p):
-    """VIN 由主機板供電（N6705 不輸出）？看不懂 → 照自動"""
-    try:
-        return vin_supply(p)[0] == "mb"
-    except ValueError:
-        return vin_of(p) < 6.0
+    """VIN 由主機板供電（M.2；N6705 不輸出）？"""
+    return vin_of(p) < 6.0
 
 
 def source(freq_hz, p):
-    """→ (來源 "n6705"／"fgen"／None, 注入目標 Vpp V)（vinsv.id7_source：M.2 全頻 T3AFG）。
-    VIN 由主機板供電時 N6705 沒接 DUT → 原本 N6705 打的（U.2 ≤ 150 kHz）改 T3AFG 打同樣的振幅"""
-    src, vpp = _SV().id7_source(freq_hz, vin_of(p), *vpp_over(p))
-    if src == "n6705" and mb_vin(p):
-        src = "fgen"
-    return src, vpp
+    """→ (來源 "n6705"／"fgen"／None, 注入目標 Vpp V)（vinsv.id7_source：M.2 全頻 T3AFG、U.2 ≤ 150 kHz N6705）"""
+    return _SV().id7_source(freq_hz, vin_of(p), *vpp_over(p))
 
 
 def gain(p):
@@ -179,22 +165,19 @@ def point_text(freq_hz, label, src, vpp_v):
 
 
 def freq_line(p):
-    """② Test ID 7 參數下面那一行（頻段、振幅同 All in Test vinsv.id7_freq_line；
-    0.146：注入路徑寫 AC ripple board、VIN 主機板供電時 N6705 不輸出、U.2 低頻改 T3AFG）"""
+    """② Test ID 7 參數下面那一行（頻段、振幅、文字同 All in Test 0.334 vinsv.id7_freq_line：
+    注入路徑寫 AC ripple board；M.2 VIN 由主機板供電、N6705 不輸出）"""
     try:
         S = _SV()
         vin = vin_of(p)
         n_mv, f_mv = S.id7_vpp(vin, *vpp_over(p))
         fmax, nmax = S.ID7_FG_MAX_HZ / 1e6, S.ID7_N6705_MAX_HZ / 1e3
-        mb = mb_vin(p)
         fg = f"由 T3AFG 正弦 {f_mv:g} mVpp 經 AC ripple board 疊到 VIN"
         tail = f"> {fmax:g} MHz 不注入（N/A）"
         if vin < 6.0:
-            return (f"M.2（VIN {vin:g} V）：1 kHz – {fmax:g} MHz 全頻{fg}；"
-                    + ("VIN 由主機板供電、N6705 不輸出；" if mb else "N6705 只供電不注入；") + tail)
-        low = (f"由 T3AFG 正弦 {n_mv:g} mVpp 經 AC ripple board 疊到 VIN（VIN 由主機板供電、N6705 不輸出）" if mb else
-               f"由 N6705 ARB 正弦 {n_mv:g} mVpp（VIN 標稱為偏移）")
-        return f"U.2（VIN {vin:g} V）：1 kHz – {nmax:g} kHz {low}；{nmax:g} kHz – {fmax:g} MHz {fg}；{tail}"
+            return f"M.2（VIN {vin:g} V）：1 kHz – {fmax:g} MHz 全頻{fg}；VIN 由主機板供電、N6705 不輸出；{tail}"
+        return (f"U.2（VIN {vin:g} V）：1 kHz – {nmax:g} kHz 由 N6705 ARB 正弦 {n_mv:g} mVpp（VIN 標稱為偏移）；"
+                f"{nmax:g} kHz – {fmax:g} MHz {fg}；{tail}")
     except Exception as e:  # noqa: BLE001
         return f"（頻率說明讀不到：{e}）"
 
@@ -512,6 +495,30 @@ def link_verdict(nv):
     if r and r != NV.OK:
         return "FAIL", f"FAIL — {r}", f"噪訊中認碟 {r}（{nv.get('detail') or nv.get('link') or '—'}）"
     return rec, disp, note
+
+
+def cycle_verdict(after, noise=None):
+    """0.149 注入關掉後認碟（同 All in Test _id7_recognize）→ (cycle_rec, 說明)：
+    rescan 認到 = PASS；要 link reset 才認到、要重開主機、或認不到 = FAIL（碟在噪訊中掉了；重開只為了下一個頻點）"""
+    from . import nvmecheck as NV
+    if not after:
+        return (NA, "注入關掉後沒有認碟（沒啟用 ④ 自動認碟）") if noise is None else (NA, "注入關掉後沒認碟（使用者停止）")
+    r = after.get("result")
+    lr, rb = after.get("link_reset"), after.get("reboot")
+    if r == NV.ERR:
+        return NA, f"注入關掉後認碟指令失敗：{after.get('detail') or ''}"
+    if lr and r == NV.OK:
+        after["_recover"] = "link reset"
+        return "FAIL", "注入關掉後 rescan 認不到；link reset 後認到（碟在噪訊中掉了，不用重開主機）"
+    if rb is not None:
+        after["_recover"] = "PWR_SW 重開主機"
+        back = rb.get("ok") and rb.get("after") == NV.OK
+        return "FAIL", ("注入關掉後 rescan／link reset 都認不到；PWR_SW 重開主機（OS 關機 → PWR_SW 開機）後"
+                        + ("認到（碟在噪訊中掉了；重開只為了下一個頻點）" if back else
+                           f"也認不到（{rb.get('msg') or rb.get('after') or '—'}）"))
+    if r == NV.OK:
+        return "PASS", "注入關掉後重掃認到碟"
+    return "FAIL", f"注入關掉後認不到碟（{r}；{after.get('detail') or after.get('link') or '—'}）"
 
 
 # ------------------------------------------------------------------ Workload（fio，Linux 測試主機）
@@ -1279,12 +1286,12 @@ def run_case(cap, seq, n_tot):
                     files.append(wp)
                 except Exception as e:  # noqa: BLE001
                     cap.log(f"⚠ 第 {seq} 次波形圖失敗：{type(e).__name__}: {e}")
-        # 噪訊中（關注入前）主機開著 rescan 認碟：PCIe link、SMART
+        # 噪訊中（關注入前）主機開著 rescan 認碟：PCIe link、SMART——只看、不救（0.149：同 All in Test 噪訊中查 link）
         cap._env_snap(seq)
         if cap._nv is not None and cap._nv.enabled:
             cap._nvme_kick(seq, "雜訊注入中（主機開著）" if injected else "不注入（基準）", 0.0)
-        nvme_res = cap._nvme_collect(seq, prog)
-        if nvme_res is not None:
+        nvme_res = cap._nvme_collect(seq, prog, gate=False)
+        if nvme_res is not None and nvme_res.get("result") == "OK":
             cap._n7_nv = nvme_res
     finally:
         if res.get("wl_started"):
@@ -1294,18 +1301,31 @@ def run_case(cap, seq, n_tot):
             res.pop("wl_started", None)
             cap.log(f"〰 第 {seq} 次 {tag} · Workload 結束 → {perf if perf else note}")
         _inject_off(cap, st, why=f"第 {seq} 次", res=res)
-    # ---- 判定（同 All in Test：噪訊中 link 為主；注入不到位 = 環境問題 ERROR，不是 DUT FAIL；FFT 衰減不足 → FAIL）
+    # ---- 0.149（12-17 使用者：「其他流程統一」，同 All in Test 0.334）：注入關掉後主機開著 rescan 認碟；
+    # 認不到 → link reset → 還是認不到 → 照「認不到時」：PWR_SW 重開主機（OS 關機 → PWR_SW 開機）跑下一個頻點／停止
+    after = None
+    if cap._nv is not None and cap._nv.enabled and not cap.stop_evt.is_set():
+        cap._nvme_kick(seq, "注入關掉後（主機開著）", 0.0)
+        after = cap._nvme_collect(seq, prog)
+        if after is not None and after.get("result") == "OK":
+            cap._n7_nv = after
+        cap._nvme_last = nvme_res                          # summary.csv／SMART 溫度／case 表照「噪訊中」那次（同 0.148）
+    cyc, cyc_note = cycle_verdict(after, nvme_res)
+    # ---- 判定（同 All in Test：噪訊中 link、注入關掉後認碟；要 link reset／重開才認到 = FAIL；
+    # 注入不到位 = 環境問題 ERROR，不是 DUT FAIL；FFT 衰減不足 → FAIL）
     link_rec, link_disp, link_note = link_verdict(nvme_res)
     res.update(link=link_of(nvme_res), link_rec=link_rec, link_disp=link_disp, link_note=link_note,
-               cycle_rec=(NA if nvme_res is None else ("PASS" if nvme_res.get("result") == "OK" else
-                                                       NA if link_rec == NA else "FAIL")))
-    rec = _SV().id7_merge_verdict(link_rec, res["cycle_rec"])
-    notes, fails = [link_note], []
+               cycle_rec=cyc, cycle_note=cyc_note, recover=(after or {}).get("_recover", ""))
+    rec = _SV().id7_merge_verdict(link_rec, cyc)
+    notes, fails = [link_note, cyc_note], []
     if res.get("na"):
         rec = NA
         notes.insert(0, res["na"])
     elif rec == "FAIL":
-        fails.append(f"噪訊中 {link_disp.replace('FAIL — ', '')}")
+        if link_rec == "FAIL":
+            fails.append(f"噪訊中 {link_disp.replace('FAIL — ', '')}")
+        if cyc == "FAIL":
+            fails.append(cyc_note)
     vmv = res.get("vin_vpp_mv")
     if tgt is not None and not res.get("na"):
         if vmv is None:
@@ -1341,6 +1361,8 @@ def run_case(cap, seq, n_tot):
     if nvme_res is not None:
         info["nvme"] = {k: v for k, v in nvme_res.items() if k != "drives"}
         info["nvme"]["drives"] = nvme_res.get("drives", [])
+    if after is not None:                                  # 0.149：注入關掉後認碟（含 link reset／重開主機）
+        info["nvme_after"] = {k: v for k, v in after.items() if k != "drives"}
     env_i = cap._env_info(seq)
     if env_i:
         info["env"] = env_i
@@ -1354,7 +1376,7 @@ def run_case(cap, seq, n_tot):
     cap.log(f"✓ 第 {seq}{'' if n_tot <= 0 else f'/{n_tot}'} 次 Test ID 7 {tag}：{res['verdict']}（{res['notes'][:160]}）→ {folder}")
     return {"forced": True, "seq": seq, "N": n_tot, "time": (t0.strftime("%H:%M:%S") if t0 else ""), "folder": folder,
             "files": files, "stack": out_main, "pngs": pngs_main or {}, "waves": waves_main, "slave_ok": s_ok0, "direction": "",
-            "rail_rows": None, "design_png": None, "pmeas": [], "nvme": getattr(cap, "_nvme_last", None), "verdict": res["verdict"]}
+            "rail_rows": None, "design_png": None, "pmeas": [], "nvme": nvme_res, "verdict": res["verdict"]}
 
 
 def _tid_row(cap, seq, folder, res):
