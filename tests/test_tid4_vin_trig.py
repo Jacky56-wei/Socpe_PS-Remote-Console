@@ -379,8 +379,13 @@ class OnceStrict(_TbTmp):
             return True
         cap._arb_go, cap._force = go, force
         self._arm, self._wt = C.arm_single, C.wait_trig
+        cap.tmos = []
         C.arm_single = lambda link, stop_evt=None: armed
-        C.wait_trig = lambda link, t, stop_evt=None: hit
+
+        def wt(link, t, stop_evt=None):
+            cap.tmos.append((link.model, t))
+            return hit
+        C.wait_trig = wt
         return cap
 
     def tearDown(self):
@@ -404,6 +409,17 @@ class OnceStrict(_TbTmp):
         self.assertIn("ARB 跑 3 次主都沒觸發", str(cm.exception))
         self.assertIn("AUX OUT", str(cm.exception))                               # Power Off 走反向線 → 提示線
         self.assertIn("缺資料（不強制擷取）", str(cm.exception))
+
+    def test_wait_includes_post_trigger(self):
+        """12-16 實機 Test ID 5 半掉電：0.5 s/div、觸發點第 2 格 → 觸發後還要收 4 s；以前只等 ARB ＋ 1 s 就判沒觸發"""
+        cap = self._cap_once(armed=True, hit=False)
+        ms = cap.links["master"]
+        cap._case_timebase = lambda seq: None
+        ms.td, ms.dl = 0.5, -1.5
+        with self.assertRaises(C.TriggerTimeout):
+            cap.once(2, 3)
+        t = [x for m, x in cap.tmos if m == "8208HD"]
+        self.assertAlmostEqual(t[0], 0.01 + 1.0 + 4.0, places=6)
 
 
 class DownLearn(_TbTmp):

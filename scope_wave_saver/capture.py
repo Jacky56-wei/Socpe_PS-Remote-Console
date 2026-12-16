@@ -4109,7 +4109,9 @@ class Capture:
                 n_run = k + 1
                 t_go = time.time()
                 arb_info, dur = self._arb_go(seq)
-                tmo = dur + 1.0
+                # 0.141（12-16 實機 Test ID 5 半掉電：0.5 s/div、觸發點第 2 格 → 觸發後還要收 4 s，ARB 2.4 s ＋ 1 s 就判沒觸發）：
+                # wait_trig 看的是「收完一筆」（INR new signal／TRIG_MODE STOP），觸發後的畫面也要算進等待時間
+                tmo = dur + 1.0 + max(posttrig_s(ms), 0.0)
                 prog("waiting", msg="已 arm（輔 → 主），等觸發" + (f"（ARB {self._arb_txt}）" if arb_info else ""))
                 if pwd:
                     self._pw["t_end"] = t_go + dur
