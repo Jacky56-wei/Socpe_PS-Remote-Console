@@ -19,9 +19,9 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 HAVE_DISPLAY = bool(os.environ.get("DISPLAY")) or os.name == "nt"
 
-OUT = f"反向觸發 Test ID 11／12（BNC） → MASTER 8208HD EXT"
-IN_ = f"反向觸發 Test ID 11／12（BNC） ← SLAVE 6104B Aux Out"
-WRONG = ("反向觸發 Test ID 11／12（BNC） → SLAVE", "反向觸發 Test ID 11／12（BNC） ← MASTER")
+OUT = f"反向觸發 Test ID 4／5／11／12（BNC） → MASTER 8208HD EXT"
+IN_ = f"反向觸發 Test ID 4／5／11／12（BNC） ← SLAVE 6104B Aux Out"
+WRONG = ("反向觸發 Test ID 4／5／11／12（BNC） → SLAVE", "反向觸發 Test ID 4／5／11／12（BNC） ← MASTER")
 
 
 def _cfg(tpl, nsweep=1):
@@ -36,7 +36,7 @@ class SpecRev(unittest.TestCase):
     def test_rev_cable_only_tid11_12(self):
         from u2core import scopebnc as B
         from scope_wave_saver import wiringspec as WS
-        for tpl in ("SV11", "SV12"):
+        for tpl in ("SV4", "SV5", "SV11", "SV12"):                                     # 0.141：Test ID 4／5 也用
             sp = WS.augment(WS.build_spec(_cfg(tpl, 3)))
             keys = [c["key"] for c in sp["bnc"]]
             self.assertEqual(keys, ["trig", "rev"], tpl)
@@ -50,7 +50,7 @@ class SpecRev(unittest.TestCase):
             self.assertEqual(g[rev["from"]]["bnc_out"], [(WS.REV_OUT_PORT, "rev")])        # 輔方塊最下面多 AUX OUT
             self.assertEqual(g[rev["to"]]["bnc_out"], [(B.CABLES["trig"][0], "trig")])     # 主 → 輔那條照舊
             notes = "\n".join(sp["notes"])
-            self.assertIn("BNC 反向觸發（Test ID 11／12）：SLAVE 6104B 背板 AUX OUT（Trigger Out）→ MASTER 8208HD EXT", notes)
+            self.assertIn("BNC 反向觸發（Test ID 4／5／11／12）：SLAVE 6104B 背板 AUX OUT（Trigger Out）→ MASTER 8208HD EXT", notes)
             self.assertNotIn(WS.REV_NOTE, sp["notes"])                                     # 不重複
             self.assertIs(WS.add_rev_cable(sp), sp)                                        # 加過不再加
             # 路線：反向那條比較長 → 外側線道，兩條不交叉
@@ -59,13 +59,13 @@ class SpecRev(unittest.TestCase):
             r = B.bnc_routes(sp["bnc"], ys, 360)
             self.assertEqual([c["key"] for c, _p, _x in r], ["trig", "rev"])
             self.assertGreater(r[1][2], r[0][2])
-        for tpl in ("SV3", "SV4", "SV5", "SV10", "SV13"):
+        for tpl in ("SV3", "SV10", "SV13"):
             sp = WS.augment(WS.build_spec(_cfg(tpl)))
             self.assertEqual([c["key"] for c in sp["bnc"]], ["trig"], tpl)
 
     def test_fix_text(self):
         from scope_wave_saver import wiringspec as WS
-        s = "<text><tspan>反向觸發 Test ID 11／12（BNC） → SLAVE EXT</tspan></text><tspan>反向觸發 Test ID 11／12（BNC） ← MASTER Aux Out</tspan>"
+        s = "<text><tspan>反向觸發 Test ID 4／5／11／12（BNC） → SLAVE EXT</tspan></text><tspan>反向觸發 Test ID 4／5／11／12（BNC） ← MASTER Aux Out</tspan>"
         f = WS.fix_rev_svg(s)
         self.assertIn(OUT, f)
         self.assertIn(IN_, f)
