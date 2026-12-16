@@ -70,7 +70,8 @@ class Tid13GuiTest(unittest.TestCase):
         self.assertEqual(a._sched_parse("13×2, 4, 10"), [("SV13", 2), ("SV4", 1), ("SV10", 1)])
 
     def test_tid4_button(self):
-        """12-09「Power sequence 也加入」：② 多一顆 Test ID 4，選了 case 表 2 列（Power On／Off）"""
+        """12-09「Power sequence 也加入」：② 多一顆 Test ID 4，選了 case 表 Power On／Off；
+        0.141 預設多第三列「Power Off 第二張（RSTn ↓ 觸發）」→ 3 列（第二張時基空白 → 2 列）"""
         import time
         a = self.app
         b = a.arb_tpl_btns["SV4"]
@@ -78,10 +79,10 @@ class Tid13GuiTest(unittest.TestCase):
         self.assertIn("Power sequence", b.cget("text"))
         a._pick_tpl("SV4")
         t0 = time.time()
-        while time.time() - t0 < 3 and len(a.tv_case.get_children()) != 2:
+        while time.time() - t0 < 3 and len(a.tv_case.get_children()) != 3:
             a.update()
             time.sleep(0.05)
-        self.assertEqual(len(a.tv_case.get_children()), 2)
+        self.assertEqual(len(a.tv_case.get_children()), 3)
 
 
 if __name__ == "__main__":
@@ -217,6 +218,7 @@ class RebootHowGuiTest(Tid13GuiTest):
         a.v["nvme_on"].set(True)
         a._nvme_toggle(start=False)
         a._apply_fold(unfold="nvme_cfg")
+        a._host_more_show(True)                                  # 0.142：重開方式說明收在 ④「▸ 更多」
         a.update()
         rw = a.reboot_how_row
         self.assertTrue(self._shown(rw), "重開方式列沒顯示")
@@ -263,21 +265,17 @@ class RightPaneSimpleTest(Tid13GuiTest):
 @unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
 class SplitPaneGuiTest(Tid13GuiTest):
     """0.097（12-09「有文字太長造成錯位」「所有子視窗都可以手動縮放」）：
-    ④ 設定／碟機資訊、② case 表／ARB 預覽中間是可拖曳分隔條；碟機資訊不再被擠小"""
+    ④ 設定／碟機資訊、② case 表／ARB 預覽中間是可拖曳分隔條；碟機資訊不再被擠小。
+    0.110 ② 預覽拿掉、0.142 ④ 碟機資訊拿掉 → 兩邊都不再分割"""
     def test_button_cases_hint(self):
         pass
 
     def test_tid4_button(self):
         pass
 
-    def _drag(self, pw, d):
-        a = self.app
-        p0 = pw.sashpos(0)
-        pw.sashpos(0, p0 + d)
-        a.update()
-        return p0, pw.sashpos(0)
-
     def test_nvme_split(self):
+        """0.142（12-16 使用者：「碟機資訊上面有顯示了 底下是不用了」）：④ 不再分設定／碟機資訊（分隔條一起拿掉），
+        設定列佔整個 ④ 寬度、每列都放得下（不超出框）；碟機資訊元件照建不顯示"""
         a = self.app
         a.geometry("1920x1080+0+0")
         a.v["nvme_on"].set(True)
@@ -285,19 +283,12 @@ class SplitPaneGuiTest(Tid13GuiTest):
         a._apply_fold(unfold="nvme_cfg")
         for _ in range(5):
             a.update()
-        pw = a.nvme_split
-        self.assertTrue(self._shown(pw))
-        info = a.nvme_info
-        self.assertTrue(self._shown(info))
-        self.assertGreater(info.winfo_width(), pw.winfo_width() * 0.4, "碟機資訊被擠小")
-        rw = a.relay_row
-        self.assertLessEqual(rw.winfo_reqwidth(), pw.sashpos(0) + 2, "繼電器列比左欄寬（錯位）")
-        w0 = info.winfo_width()
-        p0, p1 = self._drag(pw, 120)
-        self.assertGreater(p1, p0)                                  # 拖得動
-        self.assertLess(info.winfo_width(), w0)
-        self._drag(pw, -240)
-        self.assertGreater(info.winfo_width(), w0)
+        self.assertFalse(hasattr(a, "nvme_split"))
+        self.assertFalse(a.nvme_info.winfo_ismapped())
+        self.assertTrue(self._shown(a.nvme_box))
+        for rw in (a.host_btn_row, a.relay_row):
+            self.assertTrue(self._shown(rw))
+            self.assertLessEqual(rw.winfo_reqwidth(), a.nvme_box.winfo_width() + 2, "列比 ④ 寬（錯位）")
 
     def test_arb_case_table_no_preview(self):
         """0.110（12-10 使用者：「UI 這裡都可刪了」）：② case 表下面的 ARB 預覽圖拿掉（分隔條也拿掉），case 表 12 列、真的顯示"""
