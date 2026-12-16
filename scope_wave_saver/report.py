@@ -184,7 +184,10 @@ def m2_purpose(ch):
     txt = {
         3: f"測量目的：Voltage ramp（M.2，VIN 標稱 {vin:g} V）。VIN 依 ARB 設定的 t1 斜率 Ramp up／Ramp down，確認各 rail 上／下電時序與認碟。",
         4: f"測量目的：Power sequence with Each rail（M.2，VIN 標稱 {vin:g} V）。正常上電（Power On）／下電（Power Off），"
-           "看各 rail 上／下電順序、Rise／Fall time、Δt 與設計值，上電後認碟。",
+           "看各 rail 上／下電順序、Rise／Fall time、Δt 與設計值，上電後認碟。"
+           "Power Off 由輔 6104B VIN ↓ 3.0 V 觸發（AUX OUT → 主 EXT，兩台同一瞬間）、50 ms/div、觸發點 15 %；"
+           "勾第二張時再加一張主 RSTn ↓ 觸發、1～2 ms/div 看 RSTn 前後細節。示波器確認 armed 才跑 ARB，沒觸發判缺資料（不強制擷取），"
+           "上電前等 VBUS 放電到 0.1 V 以下。",
         5: f"測量目的：Reset Circuit（M.2，VIN 標稱 {vin:g} V）。M.2 沒有 Reset IC，V_RST_N 由 RT5147 nRESET 送出；"
            "VIN 階梯看 RSTn 觸發時的 VIN 電壓與 VIN→RSTn 時間；Case 3 半掉電（標稱一階一階降到底部、停住讓 PLP 放完、再往上回標稱）"
            "記 MP5519 BUSPG 與 RSTn 拉 low／拉 high 的觸發電壓。",

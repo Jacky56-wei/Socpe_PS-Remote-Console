@@ -63,7 +63,10 @@ FIELDS = {
             ("dir", "方向", "上+下", "", False)],
     # 12-09：Power sequence = 正常上電／下電（VIN 用 t1 斜率；N6705 OUTP ON 的實際斜率約 1 ms 級）
     "SV4": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("t1", "VIN 上升／下降 t1（ms）", "1", "", False),
-            ("dir", "方向", "上+下", "", False)],
+            ("dir", "方向", "上+下", "", False),
+            # 0.141（12-16 使用者：「第二張圖：另加一次用 RSTn 下降沿觸發、時基 1～2 ms/div 的擷取。這項可以做成選項」）
+            # → 有下電時多一個 case「Power Off 第二張」：先上電，主 RSTn ↓ 觸發、這個時基（ms/div，觸發點畫面中間）；空白／0 = 不加
+            ("rstn2", "第二張 RSTn ↓ 時基（ms/div，空白＝不加）", "2", "", False)],
     # 12-04 起預設 = u2core.resetprofile.PARAMS["M2"]（Falling 3.3 → 2.3 V、Rising 0 → 3.3 V、粗步階 0.1 V）；U.2 改 12／4／9／0.5
     "SV5": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("v1", "Falling 結束", "2.3", "V", False),
             ("rv1", "Rising 結束", "3.3", "V", False), ("step", "步階", "0.1", "V", False), ("dwell", "每階停留", "20ms", "s", False),
@@ -243,6 +246,18 @@ def dip_volts(tok, vn):
     return num(t, "V")
 
 
+def rstn2_ms(p):
+    """0.141 Test ID 4「第二張 RSTn ↓ 時基」ms/div；空白／0／看不懂 → None（不加第二張）"""
+    t = str((p or {}).get("rstn2", "") or "").replace("ms/div", "").replace("ms", "").strip()
+    if not t:
+        return None
+    try:
+        v = float(t)
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
 def _SV():
     from u2core import vinsv as SV
     return SV
@@ -284,6 +299,11 @@ def tid_cases(tpl, p):
             out.append({"case": k, "label": f"{'Power On' if on else 'Power Off'}（t1 {t1 * 1e3:g} ms Ramp {d}）",
                         "point": f"VIN {'0 V → ' if on else ''}{vin:g} V{'' if on else ' → 0 V'}（各 rail 上／下電順序）",
                         "make": lambda ch, d=d: _keep_last(SV.ramp_config(d, t1, vin=vin, channel=ch))})
+        r2 = rstn2_ms(p)
+        if r2 and "down" in dirs:                                  # 0.141 第二張：label 不帶「t1 … ms」（不走 Ramp 的時基／分析）
+            out.append({"case": len(out) + 1, "label": f"Power Off 第二張（RSTn ↓ 觸發、{r2:g} ms/div）",
+                        "point": f"VIN {vin:g} V → 0 V（RSTn 拉低前後各 rail 細節）",
+                        "make": lambda ch: _keep_last(SV.ramp_config("down", t1, vin=vin, channel=ch))})
         return out
     if tpl == "SV5":
         import math

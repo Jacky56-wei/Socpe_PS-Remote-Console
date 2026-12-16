@@ -21,11 +21,19 @@ P = {k: d for k, _l, d, _u, _s in T.FIELDS["SV4"]}
 class Template(unittest.TestCase):
     def test_two_cases_ramp_labels(self):
         cs = T.tid_cases("SV4", P)
-        self.assertEqual([c["case"] for c in cs], [1, 2])
+        # 0.141：預設多一個「Power Off 第二張」（主 RSTn ↓、2 ms/div）；空白 = 不加，回到上／下兩個
+        self.assertEqual([c["case"] for c in cs], [1, 2, 3])
         self.assertTrue(cs[0]["label"].startswith("Power On"))
         self.assertTrue(cs[1]["label"].startswith("Power Off"))
-        m = [R.RAMP_RE.search(c["label"]) for c in cs]
+        self.assertEqual(cs[2]["label"], "Power Off 第二張（RSTn ↓ 觸發、2 ms/div）")
+        self.assertIsNone(R.RAMP_RE.search(cs[2]["label"]))                       # 第二張不走 Ramp 的時基／報告並排
+        m = [R.RAMP_RE.search(c["label"]) for c in cs[:2]]
         self.assertEqual([(x.group(1), x.group(2)) for x in m], [("1", "up"), ("1", "down")])   # 報告走 Ramp 那套
+        two = T.tid_cases("SV4", dict(P, rstn2=""))
+        self.assertEqual([c["case"] for c in two], [1, 2])
+        self.assertEqual(len(T.tid_cases("SV4", dict(P, rstn2="0"))), 2)
+        self.assertEqual(len(T.tid_cases("SV4", dict(P, dir="上"))), 1)            # 沒有下電 → 不加第二張
+        self.assertEqual(T.tid_cases("SV4", dict(P, rstn2="1"))[2]["label"], "Power Off 第二張（RSTn ↓ 觸發、1 ms/div）")
         self.assertEqual(T.TPL_NAME["SV4"], "Test ID 4 · Power sequence")
         self.assertEqual(T.TID_SLOPE["SV4"], "EITHER")
 
@@ -49,6 +57,8 @@ class Template(unittest.TestCase):
         self.assertEqual(cap._ramp_t1(2), 0.001)
         self.assertFalse(cap._case_powers_off(1))
         self.assertTrue(cap._case_powers_off(2))
+        self.assertIsNone(cap._ramp_t1(3))                                         # 0.141 第二張
+        self.assertTrue(cap._case_powers_off(3))
 
     def test_purpose_text(self):
         self.assertIn("Power sequence", R.m2_purpose({"test_id": 4, "vin": "3.3"}))

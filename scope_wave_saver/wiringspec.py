@@ -22,14 +22,15 @@ CAP_SUFFIX = "（依本輪設定自動產生）"
 
 
 # 0.130（12-15 使用者：「6104 aux out to 8208 ext 明天 cable 加上」）：Test ID 11 輔 VIN ↓ 觸發 → 輔 AUX OUT → 主 EXT
-REV_NOTE = ("Test ID 11／12 另接一條 BNC：6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（外部觸發輸入）。"
-            "輔在 VIN 掉下去那一刻觸發、同時觸發主，兩台時間對齊；沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓")
+REV_NOTE = ("Test ID 4／11／12 另接一條 BNC：6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（外部觸發輸入）。"
+            "輔在 VIN 掉下去那一刻觸發、同時觸發主，兩台時間對齊；沒接 → Test ID 11／12 第一個 case 主強制擷取、之後主改回 RSTn ↓；"
+            "Test ID 4 Power Off 不強制擷取，判這次缺資料")
 
 
 # 0.138（12-16 使用者：「接線圖要更新」）：Test ID 11／12 接線圖畫出反向那條 BNC（輔 6104B AUX OUT → 主 8208HD EXT）
-REV_TIDS = ("SV11", "SV12")
+REV_TIDS = ("SV4", "SV11", "SV12")     # 0.141：Test ID 4 Power Off 也是輔 VIN ↓ 觸發
 REV_KEY, REV_COLOR = "rev", "#1971C2"
-REV_LABEL = "反向觸發 Test ID 11／12（BNC）"
+REV_LABEL = "反向觸發 Test ID 4／11／12（BNC）"
 REV_OUT_PORT = "AUX OUT（背板，Trigger Out）"       # 6104B（HDO6000 手冊：背板 Aux Out 可設 Trigger Out）
 REV_IN_PORT = "EXT（外部觸發輸入）"                 # 8208HD
 # u2core.wiring._bnc_cables 線兩端寫死「→ SLAVE {to}」「← MASTER {from}」（主 → 輔那條）；反向那條畫完把字改對
@@ -132,7 +133,7 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
                         + ("；M.2 > 6 V 一律拒絕" if ff == "M2" else ""))
     if tpl == T.PWRDIS:
         notes.append("輔 6104B C4 平常是 IBUS（關閉）→ Test ID 13 探棒改勾 PWRDIS IO；程式自動打開 C4、名稱＋Label 改 PWRDIS，跑完改回 IBUS（關閉）")
-    if tpl in ("SV11", "SV12"):                          # 0.137：Test ID 12 也用這條線
+    if tpl in REV_TIDS:                                  # 0.137：Test ID 12、0.141 Test ID 4 也用這條線
         notes.append(REV_NOTE)
     rows_all = [(int(c), str(n), "") for m in chans for c, n in chans[m]]
     notes += [W.label_note(rows_all), W.GND_NOTE]
@@ -160,8 +161,9 @@ def add_rev_cable(sp):
                                                  "to": m["name"], "from_port": "Aux Out", "to_port": "EXT"}]
     out["notes"] = [n for n in (sp.get("notes") or []) if n != REV_NOTE]
     out["notes"].insert(next((i + 1 for i, n in enumerate(out["notes"]) if str(n).startswith("BNC Trigger sync")), 0),
-                        "BNC 反向觸發（Test ID 11／12）：SLAVE 6104B 背板 AUX OUT（Trigger Out）→ MASTER 8208HD EXT"
-                        "（輔 VIN ↓ 觸發、同時觸發主；沒接 → 第一個 case 主強制擷取，之後主改回 RSTn ↓）")
+                        "BNC 反向觸發（Test ID 4／11／12）：SLAVE 6104B 背板 AUX OUT（Trigger Out）→ MASTER 8208HD EXT"
+                        "（輔 VIN ↓ 觸發、同時觸發主；沒接 → Test ID 11／12 第一個 case 主強制擷取、之後主改回 RSTn ↓，"
+                        "Test ID 4 Power Off 判缺資料）")
     return out
 
 
@@ -309,7 +311,7 @@ def guide_sections(cfg, relay=None):
     out.append(("4. 主 → 輔觸發同步（BNC）",
                 ["8208HD 背板 AUX OUT（Trigger Out）──BNC── 6104B EXT（外部觸發輸入）",
                  "程式連線後自動設定：主 TriggerOut、輔 EX10 0.5 V ↑；兩台時間軸才對得上"]
-                + ([REV_NOTE] if tpl in ("SV11", "SV12") else [])))
+                + ([REV_NOTE] if tpl in REV_TIDS else [])))
     rch = str(relay.get("ch") or "").strip()
     if rch and rch not in ("無", "0"):
         wr = str(relay.get("wr") or "NO").upper()
