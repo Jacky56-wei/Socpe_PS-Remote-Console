@@ -223,6 +223,30 @@ class RestoreTrig(_TbTmp):
         self.assertTrue(any("主觸發改回這輪設定：C8 EITHER 0.9 V" in x for x in cap.logs), cap.logs)
 
 
+class Tid5Half(_TbTmp):
+    """12-16 實機 PJ2：Test ID 5 半掉電底部 2.6 V 不 reset、RSTn 不掉 → 主 RSTn 觸發等不到（以前靠強制擷取）
+    → 實機改輔 VIN ↓ 3.0 V → AUX OUT → 主 EXT；Falling／Rising 照舊主 RSTn"""
+
+    def test_half_case_vin_trigger(self):
+        cap = _cap("SV5")
+        self.assertEqual([cap._half_case(s) for s in (1, 2, 3)], [False, False, True])
+        for seq, rev in ((1, False), (2, False), (3, True)):
+            cap._case_seq = seq
+            self.assertEqual(cap._rev_tid(), rev, seq)
+            self.assertEqual(cap._slave_self_trig(), (1, 3.0) if rev else None, seq)
+        ms, ss = cap.links["master"], cap.links["slave"]
+        cap._case_seq = 3
+        cap._case_timebase(3)
+        self.assertEqual((ss.td, ss.dl), C.TID5_HALF_TB)
+        self.assertEqual((ms.td, ms.dl), C.TID5_HALF_TB)                         # 主跟輔
+        self.assertTrue(any("觸發點（輔 VIN ↓ 3.0 V）第 2 格" in x for x in cap.logs), cap.logs)
+        cap._apply_trig(ms)
+        self.assertEqual(ms.sent[-3:], ["TRIG_SELECT EDGE,SR,EX10,HT,OFF", "EX10:TRIG_LEVEL 0.5", "EX10:TRIG_SLOPE POS"])
+        sim = _cap("SV5", sim=True)
+        sim._case_seq = 3
+        self.assertFalse(sim._rev_tid())                                          # 示範模式照舊
+
+
 class StackTexts(_TbTmp):
     def test_actual_trigger_and_timebase(self):
         """12-16 實機看圖：上下實圖右上／下面要寫這次實際的觸發、時基（以前寫開跑時 UI 的）"""
@@ -433,6 +457,24 @@ class MissWaitsBoot(unittest.TestCase):
         self.assertFalse(any("M.2 不支援熱插拔" in x for x in logs), logs)
         self.assertIsNone(cap._host_on_release())                                # 認碟已經放開過
 
+    def test_redo_boot_edge_case(self):
+        """主機開機瞬間上電的 case（ARB 跟著開機跑、迴圈裡不能重跑）缺資料 → 整個 case 重做，最多 arb_retry 次"""
+        cap = _cap("SV5")
+        cap.cfg["arb_retry"] = 2
+        cap._hostoff, cap._boot_edge_seq = None, 3
+        e = C.TriggerTimeout("ARB 跑 1 次主都沒觸發 → 這次缺資料（不強制擷取）")
+        self.assertTrue(cap._redo_miss(3, e))
+        self.assertTrue(cap._redo_miss(3, e))
+        self.assertFalse(cap._redo_miss(3, e))                                   # 用完 → 照舊記缺資料
+        self.assertEqual(sum("整個重做" in x for x in cap.logs), 2)
+        cap._boot_edge_seq = None
+        self.assertFalse(cap._redo_miss(4, e))                                   # 不是開機瞬間上電（迴圈裡已經重跑過 ARB）
+        cap._boot_edge_seq = 5
+        self.assertFalse(cap._redo_miss(5, C.TriggerTimeout("等主觸發逾時 3 s")))   # 不是缺資料
+        sim = _cap("SV5", sim=True)
+        sim._hostoff, sim._boot_edge_seq = None, 3
+        self.assertFalse(sim._redo_miss(3, e))                                   # 示範模式照舊
+
     def test_handler_order_in_source(self):
         import inspect
         src = inspect.getsource(C.Capture)
@@ -447,8 +489,8 @@ class Wiring(unittest.TestCase):
         self.assertIn("SV4", WS.REV_TIDS)
         sec = WS.guide_sections({"arb": {"chans": [{"tpl": "SV4", "p": {"vin": "3.3"}}]}, "chans": {}})
         txt = "\n".join(x for _h, ls in sec for x in ls)
-        self.assertIn("Test ID 4／11／12 另接一條 BNC", txt)
-        self.assertIn("Test ID 4 Power Off 不強制擷取", txt)
+        self.assertIn("Test ID 4／5／11／12 另接一條 BNC", txt)
+        self.assertIn("Test ID 4 Power Off／5 半掉電不強制擷取", txt)
 
 
 if __name__ == "__main__":

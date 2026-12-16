@@ -524,6 +524,8 @@ class Capture:
                     self.emit("progress", {"n": self.done, "N": n_tot, "state": "paused", "msg": str(e)})
                     continue
                 except TriggerTimeout as e:
+                    if self._arb_on() and self._redo_miss(seq, e):
+                        continue                             # 0.141：主機開機瞬間上電的 case 缺資料 → 整個 case 重做
                     if self._arb_on():                       # ARB：沒觸發也是結果（例 Brownout 沒造成 reset）
                         self.log(f"⚠ 第 {seq} 次：{e}（ARB {self._arb_txt}）→ 記為{'缺資料' if '缺資料' in str(e) else '未觸發'}，換下一個")
                         # 0.141（12-16 實機 Test ID 5：主機關著上電的 case 沒觸發 → 先放開主機再認碟，認碟找不到這次的開機流程，
@@ -1106,7 +1108,7 @@ class Capture:
         （主機開著時 PERST# 等訊號經 DUT pull-up 反灌約 0.9–1 V，50 % 的 0.89 V 可能一開始就已經在上面、等不到上升沿）"""
         if self._rev_sync():                         # 0.130 Test ID 11：主收輔 6104B AUX OUT（Trigger Out）
             from . import settings as ST
-            if self._sv4_vin():
+            if self._sv4_vin() or self._sv5_half_vin():
                 self._sv4_trig_used = True
             for cmd in (f"TRIG_SELECT EDGE,SR,{ST.EXT_SRC},HT,OFF", f"{ST.EXT_SRC}:TRIG_LEVEL {ST.EXT_LEVEL:.6g}",
                         f"{ST.EXT_SRC}:TRIG_SLOPE {ST.EXT_SLOPE}"):
@@ -1635,7 +1637,7 @@ class Capture:
                 return False
             if ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") in self.REV_TIDS:
                 return True
-            return self._sv4_vin()
+            return self._sv4_vin() or self._sv5_half_vin()
         except Exception:  # noqa: BLE001
             return False
 
@@ -1643,6 +1645,12 @@ class Capture:
         """實機（不是示範模式 SimBus）"""
         ms = (getattr(self, "links", None) or {}).get("master")
         return ms is not None and not bool(getattr(getattr(ms, "dev", None), "sim", False))
+
+    def _sv5_half_vin(self, seq=None):
+        """0.141 Test ID 5 半掉電 case（實機）→ 輔 VIN ↓ 3.0 V 觸發 → AUX OUT → 主 EXT。12-16 實機 PJ2：底部 2.6 V DUT 不 reset、
+        RSTn 不會掉，主 RSTn 觸發永遠等不到；以前靠強制擷取，0.141 不強制擷取 → 每次都缺資料。改 VIN ↓ 觸發，有沒有 reset 都抓得到"""
+        seq = getattr(self, "_case_seq", None) if seq is None else seq
+        return seq is not None and self._strict() and self._half_case(seq)
 
     def _sv4_vin(self, seq=None):
         """0.141 這次是 Test ID 4 Power Off 且實機 → 輔 VIN ↓ 觸發（示範模式 SimBus 沒有 EXT → 照舊主 RSTn、Ramp 時基）"""
@@ -1685,6 +1693,24 @@ class Capture:
             return False
         ms = (getattr(self, "links", None) or {}).get("master")
         return ms is not None and not bool(getattr(getattr(ms, "dev", None), "sim", False))
+
+    def _redo_miss(self, seq, e):
+        """0.141（12-16「逾時沒觸發就判這輪缺資料並重跑」）：Test ID 4／5 實機、這次是「主機開機瞬間 DUT 上電」（ARB 跟著主機開機跑，
+        迴圈裡不能直接重跑 ARB）→ 放開主機（開機）、同一次整個 case 重做（下一次關主機前會先等這次開機做完），最多 arb_retry 次；
+        → True = 重做（呼叫端 continue、不加序號）；不是這種情況／重做次數用完 → False（照舊記缺資料、換下一個）"""
+        if "缺資料" not in str(e) or not self._strict() or getattr(self, "_boot_edge_seq", None) != seq:
+            return False
+        red = getattr(self, "_miss_redo", None)
+        if red is None:
+            red = self._miss_redo = {}
+        k = red.get(seq, 0)
+        n = int(self.cfg.get("arb_retry", 2))
+        if k >= n:
+            return False
+        red[seq] = k + 1
+        self._host_on_release()
+        self.log(f"↻ 第 {seq} 次：{e} → 主機開機瞬間上電的 case 整個重做（第 {k + 1}／{n} 次重做；先等主機開機做完再關機）")
+        return True
 
     def _restore_master_trig(self):
         """0.141（12-16 實機：第二張把主觸發改成 RSTn ↓、Power Off 改成 EXT，跑完留在示波器上 → 下次開程式讀回 UI 變成 Falling）
@@ -2192,7 +2218,7 @@ class Capture:
                     ss.w(f"TIME_DIV {td:g}")
                     ss.w(f"TRIG_DELAY {dl:g}")
                     self._slave_tb_cur = (td, dl)
-                    self.log(f"第 {seq} 次 Test ID 5 半掉電：輔 {td:g} s/div、觸發點（RSTn ↓）第 {5 + dl / td:g} 格"
+                    self.log(f"第 {seq} 次 Test ID 5 半掉電：輔 {td:g} s/div、觸發點（{'輔 VIN ↓ 3.0 V' if self._sv5_half_vin(seq) else 'RSTn ↓'}）第 {5 + dl / td:g} 格"
                              "（整段往下／底部／往上的階梯都在畫面；主時基跟著輔，上下實圖時間格對齊）")
             except Disconnected:
                 raise
@@ -2288,7 +2314,7 @@ class Capture:
             x = ((self.cfg.get("arb") or {}).get("chans") or [{}])[0]
         except Exception:  # noqa: BLE001
             return None
-        sv4 = self._sv4_vin()
+        sv4 = self._sv4_vin() or self._sv5_half_vin()
         if x.get("tpl") not in ("SV11", "SV12") and not sv4:
             return None
         ss = self.links["slave"]
@@ -4065,6 +4091,7 @@ class Capture:
             # 12-07 實機（Test ID 10 七個 case 只有 1 個真的觸發，其他都是強制擷取 → 波形是上電後的平線，每次不一樣）
             # 使用者：「pass 也要有波形」→ ARB 跑完沒觸發：DUT 放電到 0 V、停住，兩台重新 arm、ARB 再跑一次；還是沒觸發才強制擷取
             boot_edge = self._wait_boot_edge(seq, prog)
+            self._boot_edge_seq = seq if boot_edge else None          # 0.141：沒觸發時 _redo_miss 看這次能不能在迴圈裡重跑 ARB
             for k in range(1 if pwd or boot_edge else 1 + int(c.get("arb_retry", 2))):
                 # PWRDIS pattern 長（最長約 1 h）、開機瞬間上電（主機已在開機）→ 不重跑 ARB
                 if k:

@@ -23,9 +23,12 @@
 - **實機試跑（中控 UI，Test ID 4 一圈 3 case）**：Power On 上電前 VBUS 0.095 V（主機關著，等 13.8 s）；Power Off 輔 VIN ↓ 觸發、主 EXT 跟著觸發，VIN ↓ 後 109.8 ms RSTn 拉低（PLP 撐住），BUSPG ↓ 時 VBUS 2.814 V；第二張主 RSTn ↓ 2 ms/div；取樣率讀回 1 MS/s。看到兩件事一起改：① 主機開著時 VBUS 停在 0.103 V（pull-up 回灌）等滿 60 s 也到不了 0.1 V → VBUS < 0.2 V 且 8 s 內變化 < 5 mV 就判停住、不再等（log ⚠ 寫值）；② C4 IBUS 關著沒讀 → 如上自動打開。Power Off 的 VBUS 放電 log 不再說「下一個畫面拉長」（時基固定 50 ms/div）。③ 上下實圖右上的觸發、下面的時基原本寫開跑時 UI 的（「主 C8 EITHER → 輔 EXT」、0.005／0.05 s/div）→ 改寫這次實際的（Power Off「輔 C1 VIN ↓ 3 V → Aux Out → 主 EXT」、第二張「主 C8 ↓」；時基讀兩台現在的 T/div、Delay；Test ID 11／12 也一樣），波形圖標題、info.json 的 trig 同步。第二張把主觸發改成 RSTn ↓、Power Off 改成 EXT，整輪結束把主觸發改回 ③ 的設定（以前留在示波器上，下次開程式讀回 UI 變 Falling）。
 - **實機第二輪（中控 UI，Test ID 4 一圈）**：C4 IBUS 打開、跑完關回去 ✓；VBUS 停在 0.106 V（主機開著）32.8 s 判停住、不用等滿 60 s ✓；上下實圖右上「觸發：輔 C1 VIN ↓ 3 V → Aux Out → 主 EXT」、下面「主 0.05 s/div Delay −0.175 s」✓；Power Off VIN ↓ 後 108.5 ms RSTn 拉低。**IBUS 讀值約 −1 mA**（6104B C4 認得電流探棒：200 mA/div、單位 mA，但 DUT 開著時也沒有電流，示波器左下「Problem detected and logged」）→ 探棒硬體要確認（夾的線、鉗口、degauss），程式這邊名稱／單位／打開都好了。
 - **實機 Test ID 5 第一輪**：Case 1 主沒觸發（主觸發停在舊版第二張留下的 RSTn ↓，開程式讀回 UI 變 Falling；上面已改成跑完改回）→ 判缺資料 ✓，但接著認碟找不到這次的開機流程（handler 先放開主機），主機還在開機就判「掉盤」停止擷取 → 沒觸發那條路改成先認碟（等這次開機連回、rescan）再放開主機（`tests` 加 `MissWaitsBoot`）。
+- **實機 Test ID 5 第二輪**：Case 1 Falling 主 RSTn ↓ 觸發（VIN 2.291 V，VBUS 2.580 V）✓；Case 2 Rising 上電前 VBUS 0.000 V、RSTn ↑ VIN 2.801 V、認碟 OK ✓；**Case 3 半掉電**：PJ2 底部 2.6 V 不 reset、RSTn 不掉 → 主 RSTn 觸發等不到（今早靠強制擷取）→ 不強制擷取後每次缺資料。改：
+  - 實機 Test ID 5 半掉電也用輔 VIN ↓ 3.0 V → AUX OUT → 主 EXT（`_sv5_half_vin`），時基照舊 0.5 s/div、觸發點第 2 格（觸發後 4 s 包住往下／底部／往上），有沒有 reset 都抓得到；Falling／Rising 照舊主 RSTn。接線圖反向 BNC 改寫「Test ID 4／5／11／12」。
+  - 「主機開機瞬間 DUT 上電」的 case（ARB 跟著主機開機跑，迴圈裡不能重跑 ARB）缺資料 → 整個 case 重做（放開主機、下一次關機前先等開機做完），最多 `arb_retry`（2）次，還是沒有才記缺資料（`_redo_miss`）。
 - **接線圖／說明**：反向那條 BNC 改寫「反向觸發 Test ID 4／11／12」，Test ID 4 也畫出來；報告 Test ID 4 測量目的寫觸發／時基／armed／VBUS 做法。
 - 示範模式（SimBus 沒有 EXT）照舊：Power Off 主 RSTn 觸發、Ramp 時基、沒觸發強制擷取。
-- 測試：`tests/test_tid4_vin_trig.py`（23 項：case 種類、反向觸發指令與準位、時基與主跟隨、第二張觸發、VBUS 讀法／等待／停住／放棄／沒通道、先上電、IBUS 打開／關回、上下實圖觸發／時基文字、主觸發改回、沒觸發時先等開機認碟、once 沒 armed 不跑 ARB、沒觸發重跑 3 次不強制、RSTn 平移量 PLP／VBUS、接線說明）、`tests/gui_smoke_tid4_rstn2.py`（欄位與 case 列真的顯示、清空回 2 列）；`gui_audit_text_clip` 加 Test ID 4。
+- 測試：`tests/test_tid4_vin_trig.py`（25 項：case 種類、反向觸發指令與準位、時基與主跟隨、第二張觸發、VBUS 讀法／等待／停住／放棄／沒通道、先上電、IBUS 打開／關回、上下實圖觸發／時基文字、主觸發改回、沒觸發時先等開機認碟、Test ID 5 半掉電 VIN ↓ 觸發、開機瞬間上電 case 重做、once 沒 armed 不跑 ARB、沒觸發重跑 3 次不強制、RSTn 平移量 PLP／VBUS、接線說明）、`tests/gui_smoke_tid4_rstn2.py`（欄位與 case 列真的顯示、清空回 2 列）；`gui_audit_text_clip` 加 Test ID 4。
 
 ## 0.140 RSTn VIH／VIL、VBUS → RSTn release／reset delay：PJ2／EQ1 各自對設計，Test ID 5 報告全部列出（2026-12-16）
 

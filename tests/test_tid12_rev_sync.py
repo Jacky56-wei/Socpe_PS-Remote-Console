@@ -133,7 +133,7 @@ class Tid12RevSync(unittest.TestCase):
         from scope_wave_saver import wiringspec as WS
         sec = WS.guide_sections({"arb": {"chans": [{"tpl": "SV12", "p": {"vin": "3.3"}}]}, "chans": {}})
         txt = "\n".join(x for _h, ls in sec for x in ls)
-        self.assertIn("Test ID 4／11／12 另接一條 BNC：6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT", txt)
+        self.assertIn("Test ID 4／5／11／12 另接一條 BNC：6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT", txt)
         self.assertIn("8208HD EXT 一起觸發，兩台時間對齊", R._CRIT[12])
 
 
