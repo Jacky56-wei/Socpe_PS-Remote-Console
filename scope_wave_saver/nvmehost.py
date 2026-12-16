@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import json
 import re
+import shlex
 import time
 
 RESCAN_CMD = "echo 1 | sudo -n tee /sys/bus/pci/rescan >/dev/null"
@@ -413,11 +414,171 @@ SMART_KEYS = (("crit_warn", "critical_warning"), ("media_err", "media_errors"), 
               ("warn_temp", "warning_temp_time"), ("crit_temp", "critical_comp_time"))
 
 
+# 0.143（12-16 使用者：「Smart 溫度可以參 all in test 可開多組 smart」）：同 All in Test「NVMe 溫度」表
+#   （u2core.health.SMART_LABELS／SMART_DEF_CH；u2tools/rail/linux_host.parse_smart／vendor_shell／parse_vendor）：
+#   0 綜合、1～8 SMART Temperature Sensor 1～8、9 SoC、10～17 NAND CH0～7（後兩者 SSSTC FW 廠商指令 Admin 0xF2，勾了才讀）
+SMART_T_KEYS = ["temp"] + [f"s{i}" for i in range(1, 9)] + ["soc"] + [f"nand{i}" for i in range(8)]
+VENDOR_KEYS = SMART_T_KEYS[9:]
+VT_MARK = "@VT"
+
+
+def _kelvin(v):
+    """nvme smart-log -o json 的溫度是 Kelvin（> 200 → −273，同 nvme-cli 顯示）；0／讀不到 = 沒實作 → None"""
+    try:
+        x = int(float(str(v).split()[0]))
+    except (TypeError, ValueError, IndexError):
+        return None
+    if x == 0:
+        return None
+    return x - 273 if x > 200 else x
+
+
+def _json_in(t):
+    try:
+        return json.loads(t[t.find("{"):t.rfind("}") + 1]) if "{" in t else None
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def parse_smart_temps(text):
+    """nvme smart-log（-o json 或文字）→ {"temp": 綜合 °C, "s1".."s8": Temperature Sensor 1～8 °C}；
+    碟機沒實作的感測器（回 0）／讀不到 → None"""
+    t = str(text or "")
+    out = {k: None for k in SMART_T_KEYS[:9]}
+    j = _json_in(t)
+    if isinstance(j, dict):
+        out["temp"] = _kelvin(j.get("temperature"))
+        for i in range(1, 9):
+            out[f"s{i}"] = _kelvin(j.get(f"temperature_sensor_{i}"))
+        return out
+    m = re.search(r"^\s*temperature\s*:\s*(-?\d+)", t, re.M | re.I)          # 文字輸出已經是 °C
+    if m:
+        out["temp"] = int(m.group(1))
+    for i in range(1, 9):
+        m = re.search(rf"^\s*Temperature Sensor {i}\s*:\s*(-?\d+)", t, re.M | re.I)
+        if m:
+            out[f"s{i}"] = int(m.group(1))
+    return out
+
+
+def parse_smart_temp(text):
+    """綜合溫度 °C（parse_smart_temps 的 temp）"""
+    return parse_smart_temps(text)["temp"]
+
+
+def vendor_cmds(ctrl):
+    """SSSTC 廠商溫度（同 All in Test linux_host.vendor_cmds，11-24 使用者提供的 nvme_fio_test_ED2.py）：
+    SoC：cdw10=0x2 cdw12=0x26 讀 8 bytes；NAND CHn：cdw10=0x1 cdw12=0x24 cdw13=(CE<<4)|CH 讀 4 bytes；開頭 2 bytes = 有號 °C"""
+    dev = shlex.quote(ctrl if str(ctrl).startswith("/dev/") else "/dev/" + str(ctrl))
+    cmds = [f"nvme admin-passthru {dev} --opcode=0xF2 --cdw10=0x2 --cdw12=0x26 --read --data-len=8 -b"]
+    cmds += [f"nvme admin-passthru {dev} --opcode=0xF2 --cdw10=0x1 --cdw12=0x24 --cdw13={hex((0 << 4) | ch)} "
+             f"--read --data-len=4 -b" for ch in range(8)]
+    return cmds
+
+
+def vendor_shell(ctrl):
+    """一次讀完 SoC＋NAND CH0～7：每個指令一行十六進位（讀不到 → 空行）；沒權限再試 sudo -n（同 SMART_CMD）"""
+    return "; ".join(f"{{ ({c} 2>/dev/null || sudo -n {c} 2>/dev/null) | od -An -v -tx1 | tr -d ' \\n'; echo; }}"
+                     for c in vendor_cmds(ctrl))
+
+
+def parse_vendor(text):
+    """vendor_shell 的輸出 → {"soc": °C, "nand0".."nand7": °C}；讀不到／不合理（< -40 或 > 150）→ None"""
+    lines = [ln.strip() for ln in str(text or "").splitlines()]
+    out = {}
+    for k, ln in zip(VENDOR_KEYS, lines + [""] * len(VENDOR_KEYS)):
+        v = None
+        if len(ln) >= 4:
+            try:
+                t = int.from_bytes(bytes.fromhex(ln[:4]), "little", signed=True)
+                v = t if -40 <= t <= 150 else None
+            except ValueError:
+                v = None
+        out[k] = v
+    return out
+
+
+def _link_key(host):
+    """同一條測試主機連線（AgentNvme 每次認碟都新建，連線本身共用）→ 快取／已列過的 AEN 用它當鍵"""
+    return id(getattr(host, "link", None) or host)
+
+
+IDCTRL_CMD = "nvme id-ctrl {dev} -o json 2>/dev/null || sudo -n nvme id-ctrl {dev} -o json 2>/dev/null"
+_TH_CACHE = {}                    # (主機, 控制器) → (WCTEMP, CCTEMP) °C；id-ctrl 不會變，一輪讀一次
+
+
+def parse_idctrl_temps(text):
+    """nvme id-ctrl -o json → (WCTEMP, CCTEMP) °C（Kelvin 換算；0 = 沒定義 → None）"""
+    t = str(text or "")
+    try:
+        j = json.loads(t[t.find("{"):t.rfind("}") + 1]) if "{" in t else {}
+    except Exception:  # noqa: BLE001
+        j = {}
+    out = []
+    for k in ("wctemp", "cctemp"):
+        v = j.get(k) if isinstance(j, dict) else None
+        out.append(_kelvin(v) if v not in (None, 0, "0") else None)
+    return tuple(out)
+
+
+# 0.143 AEN（同 All in Test spor17.AEN_CMD／aen_decode：Linux kernel log 的 NVMe 非同步事件「nvmeX: async event result 0x…」）
+AEN_CMD = "(sudo -n dmesg 2>/dev/null || dmesg) | grep -iE 'nvme[0-9]+: async event result' || true"
+AEN_TYPE = {0: "Error status", 1: "SMART／Health status", 2: "Notice", 6: "I/O command specific", 7: "Vendor specific"}
+AEN_ERROR_INFO = {0: "Write to invalid doorbell register", 1: "Invalid doorbell write value", 2: "Diagnostic failure",
+                  3: "Persistent internal error", 4: "Transient internal error", 5: "Firmware image load error"}
+_AEN_SEEN = {}                    # 測試主機連線 → 已列過的 dmesg 行（每個 case 只列新出現的）
+
+
+def aen_decode(result):
+    """async event result（32 bit）→ 文字：類型（bit 2:0）／資訊（bit 15:8）／Log page（bit 23:16）（同 All in Test spor17）"""
+    try:
+        v = int(str(result), 16)
+    except (TypeError, ValueError):
+        return str(result)
+    typ, info, lid = v & 0x7, (v >> 8) & 0xFF, (v >> 16) & 0xFF
+    name = AEN_TYPE.get(typ, f"type {typ}")
+    det = AEN_ERROR_INFO.get(info, f"info 0x{info:02X}") if typ == 0 else f"info 0x{info:02X}"
+    return f"{name}：{det}（log page 0x{lid:02X}，0x{v:08X}）"
+
+
+def aen_new(lines, ctrl, seen):
+    """dmesg 行 → 這顆控制器新出現的 AEN 文字（seen：已列過的行，會更新）"""
+    out = []
+    for ln in str(lines or "").splitlines():
+        m = re.search(r"\b(nvme\d+): async event result (?:0x)?([0-9a-fA-F]+)", ln)
+        if not m or m.group(1) != ctrl or ln in seen:
+            continue
+        seen.add(ln)
+        out.append(aen_decode(m.group(2)))
+    return out
+
+
+def attach_aen(host, drives):
+    """0.143：每顆 d["aen"] = 這次新出現的 AEN 文字 list（沒有 = []）；Windows／讀不到 → None；示範 → []"""
+    if isinstance(host, SimHost):
+        for d in drives:
+            d["aen"] = []
+        return drives
+    if _win(host):
+        for d in drives:
+            d["aen"] = None
+        return drives
+    try:
+        _rc, out, _e = host.run(AEN_CMD, timeout=15)
+    except Exception:  # noqa: BLE001
+        out = None
+    seen = _AEN_SEEN.setdefault(_link_key(host), set())
+    for d in drives:
+        m = re.match(r"/dev/(nvme\d+)", str(d.get("dev") or ""))
+        d["aen"] = None if out is None or not m else aen_new(out, m.group(1), seen)
+    return drives
+
+
 def parse_smart_health(text):
     """12-09 使用者：「PCIe 還要多 case 前後 AER／warn 值比較」→ nvme smart-log（json 或文字）→
     {crit_warn, media_err, err_log, warn_temp, crit_temp}（int；讀不到的鍵 = None）；全部讀不到 → None"""
     t = str(text or "")
-    out = {}
+    out = {k: v for k, v in parse_smart_temps(t).items() if v is not None}   # 0.143：綜合＋Sensor 1～8 °C（有回報的才放）
     try:
         j = json.loads(t)
     except Exception:  # noqa: BLE001
@@ -455,13 +616,18 @@ def attach_aer(host, drives):
     return drives
 
 
-def attach_smart(host, drives):
+def attach_smart(host, drives, vendor=False):
     """選用：有 nvme-cli 才讀 SMART critical_warning，放進每顆的 smart_cw（讀不到 = None，不影響判定）；
-    12-09 起同一份輸出也解析 media_errors／num_err_log_entries／warning_temp_time／critical_comp_time → smart_h（只記錄）"""
+    12-09 起同一份輸出也解析 media_errors／num_err_log_entries／warning_temp_time／critical_comp_time → smart_h（只記錄）。
+    0.143：smart_h 另有溫度 temp（綜合）、s1～s8（Temperature Sensor 1～8）、wctemp／cctemp（id-ctrl）；
+    vendor=True（④ SMART 溫度表勾了 SoC／NAND）→ 同一次往返再讀 SSSTC 廠商溫度 soc、nand0～7（Admin 0xF2；Win11 不送）"""
     if isinstance(host, SimHost):
         for d in drives:
-            d.setdefault("smart_h", {"crit_warn": d.get("smart_cw") or 0, "media_err": 0, "err_log": 0, "warn_temp": 0,
-                                     "crit_temp": 0})
+            h = {"crit_warn": d.get("smart_cw") or 0, "media_err": 0, "err_log": 0, "warn_temp": 0, "crit_temp": 0,
+                 "temp": 38, "s1": 36, "s2": 43, **{f"s{i}": None for i in range(3, 9)}, "wctemp": 75, "cctemp": 80}
+            if vendor:
+                h.update({"soc": 52, **{f"nand{i}": 40 + i for i in range(8)}})
+            d.setdefault("smart_h", h)
         return drives
     seen = {}
     for d in drives:
@@ -472,11 +638,32 @@ def attach_smart(host, drives):
         ctrl = "/dev/" + m.group(1)
         if ctrl not in seen:
             try:
-                cmd = f"nvme smart-log {ctrl} -o json" if _win(host) else SMART_CMD.format(dev=ctrl)
-                _rc, out, _e = host.run(cmd, timeout=15)
-                seen[ctrl] = (parse_smart_cw(out), parse_smart_health(out))
+                win = _win(host)
+                cmd = f"nvme smart-log {ctrl} -o json" if win else SMART_CMD.format(dev=ctrl)
+                vend = bool(vendor) and not win                  # Win11（w2agent）還不能轉送廠商 admin 指令
+                if vend:                                         # 一次往返：smart-log JSON ＋ @VT ＋ 9 行廠商溫度
+                    cmd = f"{{ {cmd}; }}; echo; echo {VT_MARK}; {vendor_shell(ctrl)}"
+                _rc, out, _e = host.run(cmd, timeout=25 if vend else 15)
+                js, _sep, vt = str(out or "").partition(VT_MARK)
+                h = parse_smart_health(js)
+                if h is not None and vend:
+                    h.update(parse_vendor(vt.lstrip("\n")))
+                seen[ctrl] = (parse_smart_cw(js), h)
             except Exception:  # noqa: BLE001
                 seen[ctrl] = (None, None)
+            if seen[ctrl][1] is not None:                # 0.143：WCTEMP／CCTEMP（id-ctrl；同一台主機同一顆讀一次）
+                key = (_link_key(host), ctrl)
+                if key not in _TH_CACHE:
+                    try:
+                        cmd = f"nvme id-ctrl {ctrl} -o json" if _win(host) else IDCTRL_CMD.format(dev=ctrl)
+                        _rc, out2, _e = host.run(cmd, timeout=15)
+                        th = parse_idctrl_temps(out2)
+                    except Exception:  # noqa: BLE001
+                        th = (None, None)
+                    if any(x is not None for x in th):
+                        _TH_CACHE[key] = th
+                th = _TH_CACHE.get(key, (None, None))
+                seen[ctrl][1]["wctemp"], seen[ctrl][1]["cctemp"] = th
         d["smart_cw"], d["smart_h"] = seen[ctrl]
     return drives
 

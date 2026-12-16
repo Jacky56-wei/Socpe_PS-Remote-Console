@@ -32,7 +32,8 @@ RESULTS = (OK, DROP, DOWN_SPEED, DOWN_WIDTH, DOWN_BOTH, SMART_WARN, ERR)
 GEN_GT = {1: 2.5, 2: 5.0, 3: 8.0, 4: 16.0, 5: 32.0}
 
 DEFAULTS = {"auto": False, "settle_s": 3.0, "timeout_s": 15.0, "retries": 2, "poll_s": 1.0,
-            "expect": "", "stop_on_drop": False, "remove_first": False}
+            "expect": "", "stop_on_drop": False, "remove_first": False,
+            "vendor_temps": False}   # 0.143：⑤ SMART 溫度表勾了 SoC／NAND（SSSTC 廠商溫度 Admin 0xF2）
 
 
 # ----------------------------------------------------------------- link 解析
@@ -109,7 +110,8 @@ def judge(drives, baseline=None, expected="", update_baseline=True):
         res["link"] = " | ".join(link_text(*parse_link(d.get("link"))) or "—" for d in drives)
         cws = [_smart_cw(d) for d in drives]
         res["smart"] = " | ".join("" if c is None else f"0x{c:02X}" for c in cws).strip(" |")
-        res["health"] = {"aer": drives[0].get("aer"), "smart": drives[0].get("smart_h")}   # 12-09：AER／SMART（只記錄）
+        res["health"] = {"aer": drives[0].get("aer"), "smart": drives[0].get("smart_h"),   # 12-09：AER／SMART（只記錄）
+                         "aen": drives[0].get("aen")}                                    # 0.143：AEN
     if baseline.ready:
         b_gt, b_w = baseline.link_for(baseline.keys[0])
         res["baseline"] = link_text(b_gt, b_w)
@@ -227,8 +229,9 @@ def run_check(host, cfg, baseline=None, delay_s=0.0, sleep=time.sleep, clock=tim
                     break
                 sleep(cfg["poll_s"])
             if drives:
-                NH.attach_smart(host, drives)
+                NH.attach_smart(host, drives, vendor=bool(cfg.get("vendor_temps")))   # 0.143：多組 SMART 溫度
                 NH.attach_aer(host, drives)                      # 12-09：PCIe AER 計數（只記錄）
+                NH.attach_aen(host, drives)                      # 0.143：AEN（kernel log 非同步事件，只記錄 → WARN）
         except Exception as e:  # noqa: BLE001
             res = error_result(e)
             res["attempts"] = attempts
@@ -403,6 +406,7 @@ class AutoRescan:
                     extra.append(f"{lab}={sm[k]}" + (f"(+{d})" if d and d > 0 else ""))
             if extra:
                 res["health_txt"] += "｜" + " ".join(extra)
+            res["health_txt"] += warn_extra(h)                  # 0.143：SMART 溫度（WCTEMP）、AEN
         except Exception:  # noqa: BLE001
             res["health_txt"] = ""
         res["health_prev"] = prev or None
@@ -426,6 +430,22 @@ class AutoRescan:
             pass
 
 
+def warn_extra(h):
+    """0.143（12-16 使用者：「smart 溫度，AEN/Warn 值全共用到所有測試內」）→ health_txt 後面加：
+    「｜SMART 41 °C（WCTEMP 75／CCTEMP 80）」，≥ WCTEMP 加 ⚠；有 AEN →「｜⚠ AEN ×n：…」（只記錄 → 報告 WARN）"""
+    sm = (h or {}).get("smart") or {}
+    out = ""
+    t = sm.get("temp")
+    if t is not None:
+        th = "／".join(f"{k} {sm[k.lower()]}" for k in ("WCTEMP", "CCTEMP") if sm.get(k.lower()) is not None)
+        hot = sm.get("wctemp") is not None and t >= sm["wctemp"]
+        out += f"｜{'⚠ ' if hot else ''}SMART {t} °C" + (f"（{th}）" if th else "")
+    aen = (h or {}).get("aen")
+    if aen:
+        out += f"｜⚠ AEN ×{len(aen)}：" + "；".join(aen[:3]) + ("…" if len(aen) > 3 else "")
+    return out
+
+
 def csv_cols(res):
     """summary.csv 欄位（res = run_check 結果；None → 空）。"""
     if not res:
@@ -442,10 +462,30 @@ def csv_cols(res):
             "AER corr": v(aer, "corr"), "AER nonfatal": v(aer, "nonfatal"), "AER fatal": v(aer, "fatal"),
             "SMART CW": v(sm, "crit_warn"), "SMART ME": v(sm, "media_err"), "SMART EL": v(sm, "err_log"),
             "SMART 警告溫度時間": v(sm, "warn_temp"), "SMART 臨界溫度時間": v(sm, "crit_temp"),
-            "AER／SMART": res.get("health_txt", "")}
+            "AER／SMART": res.get("health_txt", ""),
+            "WCTEMP °C": v(sm, "wctemp"), "CCTEMP °C": v(sm, "cctemp"),
+            "AEN": "" if h.get("aen") is None else ("；".join(h["aen"]) or "無")}
 
+
+
+def smart_temp_name(name):
+    """⑤ SMART 溫度表的名稱 → summary.csv 欄名（名稱沒寫 SMART 的加「SMART 」，跟 GL840 欄分得開）"""
+    n = str(name or "").strip()
+    return (n if "SMART" in n.upper() else f"SMART {n}") + " °C"
+
+
+def smart_temp_cols(res, sel):
+    """0.143（12-16 使用者：「Smart 溫度可以參 all in test 可開多組 smart」）：sel = [(鍵, 名稱)]（⑤ SMART 溫度表勾的列；
+    鍵 temp／s1～s8／soc／nand0～7，同 All in Test）→ {欄名: °C 或 ""}"""
+    sm = (((res or {}).get("health") or {}).get("smart") or {}) if isinstance(res, dict) else {}
+    out = {}
+    for k, name in sel or []:
+        v = sm.get(k)
+        out[smart_temp_name(name)] = "" if v is None else v
+    return out
 
 CSV_COLS = ("NVMe 判定", "NVMe 速度", "NVMe 寬度", "NVMe SMART", "NVMe 嘗試", "NVMe 說明", "NVMe 觸發",
             "AER corr", "AER nonfatal", "AER fatal", "SMART CW", "SMART ME", "SMART EL", "SMART 警告溫度時間",
-            "SMART 臨界溫度時間", "AER／SMART")
+            "SMART 臨界溫度時間", "AER／SMART",
+            "WCTEMP °C", "CCTEMP °C", "AEN")      # 0.143：放最後（HEALTH_COLS 位置不動）；SMART 各組溫度欄見 smart_temp_cols
 HEALTH_COLS = CSV_COLS[7:15]

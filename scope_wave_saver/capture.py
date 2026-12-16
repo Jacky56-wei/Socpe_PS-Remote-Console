@@ -440,6 +440,8 @@ class Capture:
         self._pending = []
         self._nv = None                        # nvmecheck.AutoRescan（上電後自動 rescan 認盤，選用）
         self._nvme_last = None
+        self.env_fn = None                     # 0.143：GUI ⑤ 溫度環境 snapshot()（溫箱 PV／SV、GL840）；每個 case 讀一次
+        self._env_last = None
         self._nohot = None                                   # 12-07：M.2 不支援熱插拔 → 主機開著不 rescan、直接重開（None = 還沒判斷）
         self._nohot_seq = None
         self._pw = None                                      # 12-09 Test ID 13 PWRDIS：{"seq", "t_end", "end"}（ARB 跑完要等、再重開認碟）
@@ -4389,6 +4391,7 @@ class Capture:
         if not self._arb_on() and dirn == "up":
             self._nvme_kick(seq, "上電擷取後", max(self._nv.n["settle_s"] - (_dt.datetime.now() - t_trig).total_seconds(), 0.0)
                             if self._nv else 0.0)
+        self._env_snap(seq)                                      # 0.143：溫箱 PV／SV、GL840（擷取完、認碟前）
         nvme_res = self._nvme_collect(seq, prog)
         info = {"seq": seq, "time": t_trig.isoformat(timespec="milliseconds"), "slave_triggered": s_ok,
                 "idn": idn, "trig": trig_now, "gap_before": self._gap_note,
@@ -4423,6 +4426,9 @@ class Capture:
         if nvme_res is not None:
             info["nvme"] = {k: v for k, v in nvme_res.items() if k != "drives"}
             info["nvme"]["drives"] = nvme_res.get("drives", [])
+        env_i = self._env_info(seq)
+        if env_i:
+            info["env"] = env_i                                  # 0.143：溫箱／GL840／SMART 多組溫度、AEN
         p = os.path.join(folder, f"{pre}info.json")
         with open(p, "w", encoding="utf-8") as f:
             json.dump(info, f, ensure_ascii=False, indent=1)
@@ -4442,7 +4448,7 @@ class Capture:
     ARB_COLS = ["ARB 通道", "ARB 範本", "ARB 掃描值", "ARB 參數"]
 
     def _head(self):
-        return self.BASE_COLS + (self.ARB_COLS if self._arb_on() else []) + self._nvme_col_names()
+        return self.BASE_COLS + (self.ARB_COLS if self._arb_on() else []) + self._nvme_col_names() + self._env_col_names()
 
     def _summary(self, seq, t_trig, s_ok, folder, dtx, nfiles):
         path = os.path.join(self.run_dir, "summary.csv")
@@ -4455,6 +4461,7 @@ class Capture:
              "方向": dtx, "觸發方式": self._trig_how, "檔案數": nfiles, "資料夾": os.path.basename(folder), "備註": self._gap_note}
         d.update(self._arb_cols())
         d.update(self._nvme_cols())
+        d.update(self._env_cols(seq))
         with open(path, "a", newline="", encoding="utf-8") as f:
             csv.writer(f).writerow([d.get(k, "") for k in self._sum_cols])
 
@@ -4485,14 +4492,84 @@ class Capture:
         d.update(NV.csv_cols(res))
         return d
 
+    # ---- 0.143 溫度環境（⑤：溫箱 SU-221、GL840、NVMe SMART 多組溫度、AEN）
+    def _env_snap(self, seq):
+        """每個 case 讀一次溫箱 PV／SV、GL840 勾選通道（GUI env_fn）→ self._env_last；log 一行"""
+        fn = getattr(self, "env_fn", None)
+        if fn is None:
+            return None
+        try:
+            e = dict(fn() or {})
+        except Exception as ex:  # noqa: BLE001
+            self.log(f"⚠ 第 {seq} 次環境溫度讀取失敗：{type(ex).__name__}: {ex}")
+            e = {}
+        e["seq"] = seq
+        self._env_last = e
+        try:
+            from .envcard import env_text
+            txt = env_text(e)
+        except Exception:  # noqa: BLE001
+            txt = ""
+        if txt:
+            self.log(f"🌡 第 {seq} 次：{txt}")
+        return e
+
+    def _env_sel(self):
+        return self.cfg.get("env") or {}
+
+    def _env_col_names(self):
+        """summary.csv 環境欄：溫箱 PV／SV（開始時溫箱連著）、GL840 勾選通道、SMART 勾選的各組溫度（自動認碟有開）"""
+        e = self._env_sel()
+        cols = ["溫箱 PV °C", "溫箱 SV °C"] if e.get("cham") else []
+        cols += [f"GL840 {n} °C" for n in e.get("gl840") or []]
+        if self._nv is not None and self._nv.enabled:
+            cols += [NV.smart_temp_name(n) for _k, n in e.get("smart") or []]
+        return cols
+
+    def _env_cols(self, seq):
+        e = self._env_sel()
+        last = self._env_last if (self._env_last or {}).get("seq") == seq else {}
+        d = {}
+        if e.get("cham"):
+            for k, c in (("cham_pv", "溫箱 PV °C"), ("cham_sv", "溫箱 SV °C")):
+                v = last.get(k)
+                d[c] = "" if v is None else v
+        g = last.get("gl840") or {}
+        for n in e.get("gl840") or []:
+            v = g.get(n)
+            d[f"GL840 {n} °C"] = "" if v is None else v
+        res = getattr(self, "_nvme_last", None)
+        if self._nv is not None and self._nv.enabled and isinstance(res, dict):
+            d.update(NV.smart_temp_cols(res, e.get("smart")))
+        return d
+
+    def _env_info(self, seq):
+        """info.json「env」：溫箱、GL840、SMART 勾選的各組溫度、WCTEMP／CCTEMP、AEN（沒有任何東西 → None）"""
+        e = self._env_sel()
+        last = self._env_last if (self._env_last or {}).get("seq") == seq else {}
+        out = {k: last[k] for k in ("cham_pv", "cham_sv", "gl840", "t") if last.get(k) not in (None, {}, "")}
+        res = getattr(self, "_nvme_last", None)
+        h = (res or {}).get("health") or {} if isinstance(res, dict) else {}
+        sm = h.get("smart") or {}
+        if e.get("smart") and sm:
+            out["smart"] = {n: sm.get(k) for k, n in e["smart"]}
+        for k in ("wctemp", "cctemp"):
+            if sm.get(k) is not None:
+                out[k] = sm[k]
+        if h.get("aen") is not None:
+            out["aen"] = list(h["aen"])
+        return out or None
+
     def _summary_miss(self, seq, msg):
         """ARB 跑完主沒觸發：summary 一列（沒有檔案）。欄位還沒定（第一次就沒觸發）→ 先暫存，等第一個有資料的一列一起寫"""
         d = {"序號": seq, "觸發時間": _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S.%f")[:-3], "方向": "未觸發",
              "觸發方式": "未觸發（沒存波形）", "輔觸發": "N", "檔案數": 0, "備註": (msg + "；" + self._gap_note).strip("；")}
         d.update(self._arb_cols())
+        self._env_snap(seq)                                      # 0.143：沒觸發也記這時的環境溫度
         if self._arb_on():
             self._nvme_collect(seq)
             d.update(self._nvme_cols())
+        d.update(self._env_cols(seq))
         self._gap_note = ""
         self._pending.append(d)
         if self._sum_cols is not None:

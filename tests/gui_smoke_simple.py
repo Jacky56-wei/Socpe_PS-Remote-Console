@@ -60,7 +60,7 @@ class SimpleGuiTest(unittest.TestCase):
         self._spin(0.3)
         self.assertFalse(a.shot_area.winfo_ismapped())
         a._pick_view("波形")
-        self.assertEqual(sorted(k for k in a.folds if k != "conn"), ["arb", "nvme_cfg", "railt", "shots", "trig"])
+        self.assertEqual(sorted(k for k in a.folds if k != "conn"), ["arb", "env", "nvme_cfg", "railt", "shots", "trig"])   # 0.143：⑤ 溫度環境
         self.assertFalse(a.saved_txt.winfo_ismapped())       # 12-02：擷取結果不在 UI 顯示
         for k in ("SV3", "SV5", "SV10", "SV11", "SV12", "CUSTOM"):
             self.assertTrue(self._shown(a.arb_tpl_btns[k]), k)

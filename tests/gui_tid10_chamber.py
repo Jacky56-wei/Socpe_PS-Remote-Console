@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """12-07 使用者：「在 DC margin 加入 SU-221 0/25/50 degree 控制，會量三種溫度下的 DC margin」
-Test ID 10 參數下有溫度點＋共用溫箱元件（真的有顯示）；勾「用溫箱自動設溫」＋溫箱（模擬）連著 →
+0.143 起溫箱在 ⑤ 溫度環境卡（所有 Test ID 共用，預設 0/25/38/50）；勾「用溫箱自動設溫」＋溫箱（模擬）連著 →
 每個溫度點設溫、到溫才跑全部 case，每個溫度一個資料夾、一份報告（標題帶溫度），跑完溫箱轉待機。
 
     U2_TOOL_DIR=<Autotest_tool> xvfb-run -a python -m pytest tests/gui_tid10_chamber.py
@@ -55,17 +55,19 @@ class Tid10ChamberTest(unittest.TestCase):
         self.app.update_idletasks()
         return bool(w.winfo_ismapped()) and w.winfo_height() > 4 and w.winfo_width() > 20
 
-    def test_rows_only_for_tid10(self):
+    def test_rows_all_tids(self):
+        """0.143（12-16「su221 … 全共用到所有測試內，計畫 4 corner 測試（溫度 0/25/38/50）」）：溫箱列搬到 ⑤ 溫度環境卡，
+        每個 Test ID 都看得到；預設 0/25/38/50 °C"""
         a = self.app
-        a._pick_tpl("SV10")
-        self._spin(0.5)
-        self.assertTrue(self._shown(a.cham_auto), "用溫箱自動設溫列沒顯示")
-        self.assertTrue(self._shown(a.cham_ctl), "溫箱 SU-221 控制列沒顯示")
-        self.assertTrue(self._shown(a.cham_ctl.b_conn))
-        self.assertEqual(a._tid10_temps(), [0.0, 25.0, 50.0])     # 預設 0/25/50 °C
-        a._pick_tpl("SV11")
-        self._spin(0.3)
-        self.assertFalse(a.cham_auto.winfo_exists() and a.cham_auto.winfo_ismapped())
+        a._apply_fold(fold="conn,arb,trig,nvme_cfg", unfold="env")
+        for tpl in ("SV10", "SV11", "SV4"):
+            a._pick_tpl(tpl)
+            self._spin(0.4)
+            self.assertTrue(self._shown(a.cham_auto), f"{tpl}：用溫箱自動設溫列沒顯示")
+            self.assertTrue(self._shown(a.cham_ctl), f"{tpl}：溫箱 SU-221 控制列沒顯示")
+            self.assertTrue(self._shown(a.cham_ctl.b_conn))
+        self.assertEqual(a._tid10_temps(), [0.0, 25.0, 38.0, 50.0])     # 舊名照用
+        self.assertEqual(a._cham_temps(), [0.0, 25.0, 38.0, 50.0])
 
     def test_three_temps_run(self):
         from u2core import chamberpanel as CP
@@ -76,7 +78,7 @@ class Tid10ChamberTest(unittest.TestCase):
         a.v["arb_SV10_pct"].set("90/100")
         a.v["arb_SV10_dwell"].set("0.02s")
         a._case_fill()
-        a.v["tid10_temps"].set("0/25/50")
+        a.v["cham_temps"].set("0/25/50")
         S = a._chamS()
         CP.com_var(S).set("")                                     # 空白 = 模擬溫箱
         ok, msg = CP.connect(S)
