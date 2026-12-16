@@ -634,7 +634,7 @@ class WaveSaverUI(tk.Tk):
         # 0.144：T3AFG 只有 Test ID 7（Noise on VIN）用 → 選 Test ID 7 才連線（平常不在背景一直重試）
         self.st_var["T3AFG"].set("Test ID 7 才連")
         self.Tip(self.rows["T3AFG"].dot.master, lambda: (self.idn_var["T3AFG"].get() or
-                                                         "Teledyne T3AFG120 訊號產生器：Test ID 7 Noise on VIN 用，經 AC 耦合把正弦疊到 VIN；"
+                                                         "Teledyne T3AFG120 訊號產生器：Test ID 7 Noise on VIN 用，經 AC ripple board 把正弦疊到 VIN；"
                                                          "選 Test ID 7 才自動連線（USB 自動找；位址在 ⚙ 位址）"))
         # 測試主機（Windows w2agent／Linux u2agent）：開程式就背景自動連線（u2core.pclink，同 All in Test）
         self.host_chip = ttk.Frame(strip)
@@ -1578,13 +1578,25 @@ class WaveSaverUI(tk.Tk):
                 "PWRDIS IO（N6705 CH3 輸出，用電壓探棒）；程式自動打開 C4、通道名稱＋Label 改 PWRDIS、單位 V。"
                 "跑完自動改回 IBUS（關閉）；之後要量 IBUS 再把電流探棒接回 C4。"))
             lb.grid(row=(len(T.FIELDS.get(tpl, [])) + 3) // 4 * 2, column=0, columnspan=4, sticky="w", pady=(2, 4))
-        lb = getattr(self, "lb_n7", None)              # 0.144 Test ID 7：注入來源（依 VIN 自動分 M.2／U.2）＋ 測試板 ＋ 接線提醒
+        lb = getattr(self, "lb_n7", None)              # 0.144 Test ID 7：注入來源（依 VIN 自動分 M.2／U.2）＋ ripple board ＋ 接線提醒
         if lb is not None:                             # 只建一次（參數格每次切 Test ID 會重建，說明列不跟著建，免得 autowrap 綁到舊的）
             if tpl == T.NOISE:
                 lb.pack(fill="x", after=self.arb_par, pady=(2, 4))
                 self._n7_text()
             else:
                 lb.pack_forget()
+
+    def _n7_vin_txt(self, p):
+        """Test ID 7 VIN 誰供電（說明列用）"""
+        from . import noise7 as NZ
+        try:
+            sup, ch = NZ.vin_supply(p, self._arb_sel_ch())
+        except ValueError as e:
+            return f"✗ {e}"
+        if sup == "mb":
+            return (f"DUT VIN 由主機板供電（{'M.2 槽 3.3 V' if NZ.vin_of(p) < 6 else '主機板／背板'}；"
+                    f"N6705 CH{self._arb_sel_ch()} 開始時關掉、整輪不輸出）")
+        return f"N6705 CH{ch} → DUT VIN（DC {NZ.vin_of(p):g} V，整輪一直有電、測試主機開著）"
 
     def _n7_text(self):
         """Test ID 7 參數下面的說明（VIN 改了跟著換：M.2 全頻 T3AFG；U.2 ≤ 150 kHz N6705 正弦、以上 T3AFG）"""
@@ -1596,12 +1608,12 @@ class WaveSaverUI(tk.Tk):
             ln = getattr(self, "fg_link", None)
             fg = ("已連線" if ln is not None and ln.up else "連線中" if ln is not None and ln.state == "connecting" else "未連線")
             bch, gap = NZ.board_ch(p), NZ.board_gap(p)
-            brd = (f"Ripple 測試板：USB 繼電器 CH{bch}（COM–NO，吸合 = ON），T3AFG 注入的頻點測試板先開、{gap:g} s 後 T3AFG 輸出 ON；"
-                   f"T3AFG 先關、{gap:g} s 後測試板關（N6705 注入、Initial 不開）。\n" if bch is not None else
-                   "Ripple 測試板：不控制（relay CH 填 0）。\n")
+            brd = (f"AC ripple board：USB 繼電器 CH{bch}（COM–NO，吸合 = ON），T3AFG 注入的頻點 ripple board 先開、{gap:g} s 後 "
+                   f"T3AFG 輸出 ON；T3AFG 先關、{gap:g} s 後 ripple board 關（N6705 注入、Initial 不開）。\n" if bch is not None else
+                   "AC ripple board：不控制（relay CH 填 0）。\n")
             self.v_n7.set(
                 f"注入：{NZ.freq_line(p)}\n" + brd +
-                f"接線：T3AFG CH1 →（AC 耦合治具）→ DUT VIN；N6705 CH1 供 VIN（整輪一直有電、測試主機開著）；T3AFG 目前{fg}。"
+                f"接線：{self._n7_vin_txt(p)}；T3AFG CH1 → AC ripple board（AC 耦合）→ DUT VIN；T3AFG 目前{fg}。"
                 f"每個頻點：注入 → 停留 → Idle 強制擷取（兩台 {NZ.TDIV_S * 1e3:g} ms/div）＋ 本機 FFT"
                 + ("→ fio Workload 再擷取一次 ＋ FFT" if NZ.wl_on(p) else "") +
                 " → 噪訊中主機開著 rescan（PCIe link／SMART）→ 關注入。判定同 All in Test：噪訊中 link 掉／降速 = FAIL；"
@@ -4788,14 +4800,18 @@ class WaveSaverUI(tk.Tk):
             return ""
         from . import hostpower as HP
         from . import noise7 as NZ
+        try:
+            NZ.vin_supply(x.get("p") or {})               # 0.146「VIN 供電」看不懂 → 不開始
+        except ValueError as e:
+            return str(e)
         bch = NZ.board_ch(x.get("p") or {})
-        if bch is not None:                               # 12-16：Ripple 測試板繼電器（4 路板：CH1 PS_ON#、CH4 PWR_SW）
+        if bch is not None:                               # 12-16：AC ripple board 繼電器（4 路板：CH1 PS_ON#、CH4 PWR_SW）
             if bch == HP.ch_override(self.v["rl_sw_ch"].get()):
-                return f"Test ID 7 的 Ripple 測試板 relay 選 CH{bch}，跟 ④ PWR_SW 同一路 → 請改別路（例 CH2／CH3）"
+                return f"Test ID 7 的 AC ripple board relay 選 CH{bch}，跟 ④ PWR_SW 同一路 → 請改別路（例 CH2／CH3）"
             if bch == self._pson_ch():
-                return f"Test ID 7 的 Ripple 測試板 relay 選 CH{bch}，這一路是 All in Test 的 PS_ON# → 請改別路（例 CH2／CH3）"
+                return f"Test ID 7 的 AC ripple board relay 選 CH{bch}，這一路是 All in Test 的 PS_ON# → 請改別路（例 CH2／CH3）"
             if not self.demo and self.pclink is None:
-                return "Test ID 7 的 Ripple 測試板 relay 要用 USB 繼電器，但共用設定還沒載入（④ 測試主機連線）；不控制請填 0"
+                return "Test ID 7 的 AC ripple board relay 要用 USB 繼電器，但共用設定還沒載入（④ 測試主機連線）；不控制請填 0"
         cs = NZ.tid_cases(x.get("p") or {})
         sel = [cs[i] for i in (arb.get("cases") or range(len(cs))) if 0 <= i < len(cs)]
         need = [c["freq_label"] for c in sel if c.get("src") == "fgen"]
@@ -4809,7 +4825,7 @@ class WaveSaverUI(tk.Tk):
 
     def _board_fn(self, arb):
         """0.144 Test ID 7（12-16「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off」）：
-        → fn(on, log) → 說明；Test ID 7 有設測試板通道才有，其他 → None。接 COM–NO（吸合 = 測試板 ON；繼電器板沒電 = OFF）。
+        → fn(on, log) → 說明；Test ID 7 有設 ripple board 通道才有，其他 → None。接 COM–NO（吸合 = ripple board ON；繼電器板沒電 = OFF）。
         實機：同一時間只跑一個繼電器動作、跟 PWR_SW 至少隔 hostpower.RELAY_GAP_S（同 PWR_SW 的規則），切完讀回整塊板。"""
         x = (((arb or {}).get("chans") or [{}])[0]) if arb else {}
         if x.get("tpl") != "SV7":
@@ -4830,11 +4846,11 @@ class WaveSaverUI(tk.Tk):
 
         def real(on, log):
             from u2core import usbrelay as UR
-            with HP.acting(f"Ripple 測試板 {'ON' if on else 'OFF'}", wait=True, ch=ch, log=log):
+            with HP.acting(f"AC ripple board {'ON' if on else 'OFF'}", wait=True, ch=ch, log=log):
                 try:
                     r = HP.open_relay(S, ch, "NO")
                 except HP.RelayChannelError as e:
-                    raise RuntimeError(f"繼電器板只有 {e.nch} 路，Ripple 測試板 relay 選 CH{ch} → Test ID 7 參數改 CH1–{e.nch}"
+                    raise RuntimeError(f"繼電器板只有 {e.nch} 路，AC ripple board relay 選 CH{ch} → Test ID 7 參數改 CH1–{e.nch}"
                                        "（不能跟 PWR_SW／PS_ON 同一路）") from e
                 try:
                     r.on_note = log
@@ -4880,7 +4896,7 @@ class WaveSaverUI(tk.Tk):
         if env is not None:
             self.cap.env_fn = env.snapshot                # 每個 case 讀溫箱 PV／SV、GL840（擷取執行緒）
         self.cap.fg = getattr(self, "fg_link", None)      # 0.144 Test ID 7：T3AFG 注入
-        self.cap.board_fn = self._board_fn(arb)           # 0.144 Test ID 7：Ripple 測試板繼電器（比 T3AFG 早開、晚關）
+        self.cap.board_fn = self._board_fn(arb)           # 0.144 Test ID 7：AC ripple board 繼電器（比 T3AFG 早開、晚關）
         n = cfg["count"]
         self.pb.configure(mode="determinate" if n > 0 else "indeterminate", maximum=max(n, 1), value=0)
         if n <= 0:

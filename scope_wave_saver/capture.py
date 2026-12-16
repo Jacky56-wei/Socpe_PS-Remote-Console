@@ -822,6 +822,8 @@ class Capture:
         沒有標稱（自訂 ARB）→ {}（照輸出 OFF）"""
         from . import arbtpl as T
         out = {}
+        if self._n7_mb():                                   # 0.146 Test ID 7 VIN 主機板供電：N6705 不輸出
+            return out
         for x in self.cfg["arb"]["chans"]:
             vin = _num(str((x.get("p") or {}).get("vin") or "").lower().replace("v", "")) if x.get("tpl") in T.TESTIDS else None
             if not vin or vin <= 0:
@@ -839,6 +841,8 @@ class Capture:
         a = self.cfg["arb"]
         chans = [x["ch"] for x in a["chans"]]
         keep = {x["ch"]: x["keep_v"] for x in a["chans"] if a.get("end") == "keep" and x.get("keep_v") is not None}
+        if self._n7_mb():                                   # 0.146 Test ID 7 VIN 主機板供電：結束也不讓 N6705 輸出（維持 OFF）
+            keep, hold = {}, False
         from . import n6705 as N
         try:
             nom = self._end_nominal() if (a.get("end") == "nominal" and not hold) else {}
@@ -1665,6 +1669,13 @@ class Capture:
             return bool(self._arb_on()) and ((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("tpl") in ("SV11", "SV7")
         except Exception:  # noqa: BLE001
             return False
+
+    def _n7_mb(self):
+        """0.146 Test ID 7 VIN 由主機板供電（M.2 自動；N6705 整輪不輸出）→ 重開主機、結束都不碰 N6705 的 DUT VIN"""
+        if not self._noise7():
+            return False
+        from . import noise7 as NZ
+        return NZ.mb_vin(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("p") or {})
 
     def _noise7(self):
         """0.144 Test ID 7 · Noise on VIN（noise7.py：每個頻點注入、強制擷取、本機 FFT）"""
@@ -2930,6 +2941,8 @@ class Capture:
         out = []
         if self.psu is None:
             return ""
+        if self._n7_mb():                                   # 0.146 Test ID 7 VIN 主機板供電：N6705 本來就不輸出，不設 0 V ON（不跟主機板搶）
+            return "Test ID 7 VIN 由主機板供電：N6705 不輸出，DUT 跟主機一起斷電"
         for x in (self.cfg.get("arb") or {}).get("chans") or []:
             ch = int(x["ch"])
             try:
@@ -3390,7 +3403,7 @@ class Capture:
         → 主機斷電期間 DUT VIN 也放電到 0 V、停 off_s（12-07 起預設 5 s，PLP 放電），再回到這個 case 結束時的電壓，SSD 跟主機一起重新開機。"""
         from . import n6705 as N
         chans = [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
-        if not chans:
+        if not chans or self._n7_mb():                       # 0.146 Test ID 7 VIN 主機板供電：DUT 跟主機一起上下電，N6705 不動
             return None
         hold = float((self.cfg.get("arb") or {}).get("off_s", OFF_S_DEF))   # 12-07：PLP 放電，0 V 停滿 off_s（預設 5 s）
 

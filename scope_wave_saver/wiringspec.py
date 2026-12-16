@@ -95,19 +95,36 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
         if not vch:
             notes.append("Test ID 13 DUT 供電通道填 0：DUT VIN 由主機板供電（N6705 只打 PWRDIS）")
     elif tpl == T.NOISE:                                # 0.144 Test ID 7：N6705 整輪供 VIN DC；U.2 ≤ 150 kHz 疊 ARB 正弦
+        from . import noise7 as NZ
         ch = a0.get("ch") or 1
-        lines += W.psu_lines(vin, None, ch, note=f"VIN DC {vin:g} V（整輪一直供電）" + ("；≤ 150 kHz 疊 ARB 正弦" if ff == "U2" else ""))
+        if NZ.mb_vin(p):                                # 0.146：M.2 VIN 由主機板供電（N6705 不輸出）
+            lines = [(f"CH{ch} 輸出 OFF（不接 DUT）", "—", "")]     # 圖上不畫線（VIN 由主機板供電）
+            notes.append(f"Test ID 7：DUT VIN 由主機板供電（{'M.2 槽 3.3 V' if vin < 6 else '主機板／背板'}），轉接板切到主機板供電；"
+                         f"N6705 CH{ch} 開始時關掉、整輪不輸出")
+        else:
+            try:
+                _sup, vch = NZ.vin_supply(p, ch)
+            except ValueError:
+                vch = ch
+            lines += W.psu_lines(vin, None, vch or ch, note=f"VIN DC {vin:g} V（整輪一直供電）"
+                                 + ("；≤ 150 kHz 疊 ARB 正弦" if ff == "U2" else ""))
     elif tpl:
         ch = a0.get("ch") or 1
         lines += W.psu_lines(vin, None, ch, note=f"VIN ARB（{T.TPL_NAME.get(tpl, tpl)}，標稱 {vin:g} V）")
     else:
         lines = [("—", "—", "只擷取：N6705 不動（DUT 由主機板或其他電源供電）")]
     groups.append({"name": "N6705C", "sub": addr.get("N6705", ""), "color": W.COLORS["psu"], "lines": lines})
-    if tpl == T.NOISE:                                  # 0.144：訊號產生器 → AC coupling fixture → VIN（同 All in Test 接線圖方塊）
+    if tpl == T.NOISE:                                  # 0.144：訊號產生器 → AC ripple board → VIN（同 All in Test 接線圖方塊）
         from . import noise7 as NZ
-        groups.append(W.fg_group({"fg_model": "T3AFG120", "fg_resource": addr.get("T3AFG", ""), "fg_channel": 1,
-                                  "fg_gain": NZ.gain(p), "fg_max_vpp": 2.0}, W.PWR_IN))
-        notes.append(W.AC_NOTE)
+        g = W.fg_group({"fg_model": "T3AFG120", "fg_resource": addr.get("T3AFG", ""), "fg_channel": 1,
+                        "fg_gain": NZ.gain(p), "fg_max_vpp": 2.0},
+                       ("M.2 VIN（主機板 3.3 V）" if NZ.mb_vin(p) and vin < 6 else "VIN（主機板）" if NZ.mb_vin(p) else W.PWR_IN))
+        bch = NZ.board_ch(p)                            # 0.146（12-16「t3ag 透過 ac ripple board 接 vin」）：治具就是 AC ripple board
+        g["fixture"] = dict(g.get("fixture") or {}, name="AC ripple board",
+                            sub="AC 耦合：擋 DC、只讓 T3AFG 的正弦過" + (f"；relay CH{bch} 控制 ON／OFF" if bch is not None else ""))
+        groups.append(g)
+        notes.append("T3AFG → AC ripple board → DUT VIN：ripple board 擋掉產生器的 DC，只把正弦疊到 VIN 上（"
+                     + ("主機板供的 VIN" if NZ.mb_vin(p) else "N6705 供的 DC") + "）；產生器不可直接接 DUT 電源")
         notes.append("Test ID 7：" + NZ.freq_line(p) + "；輔 6104B C1 VIN 量實際注入量（目標 0.5–1.5 倍外 = 測試環境 ERROR）")
     # ---- 兩台示波器：主 8208HD（MASTER，rail＋RSTn）、輔 6104B（SLAVE，VIN／VBUS／BUSPG／C4）
     chans = cfg.get("chans") or {}
@@ -128,14 +145,14 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
     # ---- USB 繼電器：測試主機 PWR_SW（0.115 起每個 case「OS 關機 → PWR_SW 開機」，PS_ON 不控制）
     rch = str(relay.get("ch") or "").strip()
     brd = None
-    if tpl == T.NOISE:                                  # 0.144：Test ID 7 Ripple 測試板繼電器（比 T3AFG 早開、晚關）
+    if tpl == T.NOISE:                                  # 0.144：Test ID 7 AC ripple board 繼電器（比 T3AFG 早開、晚關）
         from . import noise7 as NZ
         brd = NZ.board_ch(p)
         if brd is not None:
             gap = NZ.board_gap(p)
-            notes.append(f"Test ID 7：USB 繼電器 CH{brd} 控制 Ripple 測試板 ON／OFF（COM–NO，吸合 = ON）；"
-                         f"測試板先開、{gap:g} s 後 T3AFG 輸出 ON；T3AFG 先關、{gap:g} s 後測試板關")
-    brd_line = ([(f"CH{brd} COM／NO", "Ripple 測試板 ON／OFF（Test ID 7）", "吸合 = 測試板 ON")] if brd is not None else [])
+            notes.append(f"Test ID 7：USB 繼電器 CH{brd} 控制 AC ripple board ON／OFF（COM–NO，吸合 = ON）；"
+                         f"ripple board 先開、{gap:g} s 後 T3AFG 輸出 ON；T3AFG 先關、{gap:g} s 後 ripple board 關")
+    brd_line = ([(f"CH{brd} COM／NO", "AC ripple board ON／OFF（Test ID 7）", "吸合 = ripple board ON")] if brd is not None else [])
     if brd_line and not (rch and rch not in ("無", "0")):
         groups.append({"name": "USB 繼電器", "sub": f"{relay.get('backend') or 'USB 繼電器'} · CH{brd}", "color": W.COLORS["other"],
                        "lines": brd_line + [("USB", "中控 PC", "DLL / HID")]})
@@ -146,7 +163,7 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
         pson = str(relay.get("pson") or "").strip()
         if pson and pson != rch:                          # 0.142：4 路板 CH1 = PS_ON#（All in Test 用，本工具不切）
             lines.append((f"CH{pson} COM／NC", "ATX PS_ON#（All in Test SPOR／PWRDIS／主機當機救回）", "本工具不切"))
-        lines += brd_line                                 # 0.144 Test ID 7 Ripple 測試板
+        lines += brd_line                                 # 0.144 Test ID 7 AC ripple board
         lines.append(("USB", "中控 PC", "DLL / HID"))
         groups.append({"name": "USB 繼電器", "sub": f"{relay.get('backend') or 'USB 繼電器'} · CH{rch}", "color": W.COLORS["other"],
                        "lines": lines})
@@ -298,18 +315,18 @@ def register(run_dir, meta=None):
 # ---------------------------------------------------------------- 連線接線圖操作說明（視窗）
 # 12-10 21:34 使用者：「實測環境圖旁多一個連線接線圖操作說明，點開後彈開視窗說明」→ 接線圖＋一步一步接線說明
 def _brd_guide(tpl, p):
-    """0.144 Test ID 7：Ripple 測試板繼電器那一路的接線說明"""
+    """0.144 Test ID 7：AC ripple board 繼電器那一路的接線說明"""
     from . import arbtpl as T
     if tpl != T.NOISE:
         return []
     from . import noise7 as NZ
     ch = NZ.board_ch(p)
     if ch is None:
-        return ["Test ID 7：Ripple 測試板 relay CH 填 0 → 不控制測試板（自己手動開關）"]
+        return ["Test ID 7：AC ripple board relay CH 填 0 → 不控制 ripple board（自己手動開關）"]
     gap = NZ.board_gap(p)
-    return [f"Test ID 7：同一塊板 CH{ch} COM、CH{ch} NO 接 Ripple 測試板的 ON／OFF（吸合 = ON；繼電器板沒電 = OFF）；"
+    return [f"Test ID 7：同一塊板 CH{ch} COM、CH{ch} NO 接 AC ripple board 的 ON／OFF（吸合 = ON；繼電器板沒電 = OFF）；"
             f"不能跟 PWR_SW／PS_ON 同一路",
-            f"T3AFG 注入的頻點：測試板先開、{gap:g} s 後 T3AFG 輸出 ON；T3AFG 先關、{gap:g} s 後測試板關"]
+            f"T3AFG 注入的頻點：ripple board 先開、{gap:g} s 後 T3AFG 輸出 ON；T3AFG 先關、{gap:g} s 後 ripple board 關"]
 
 
 def guide_sections(cfg, relay=None):
@@ -331,9 +348,14 @@ def guide_sections(cfg, relay=None):
                if vch else "DUT 供電通道填 0：DUT VIN 由主機板供電（N6705 只打 PWRDIS）",
                f"CH{pch} ＋ → PWRDIS 腳" + ("（U.2 P3）" if ff == "U2" else "") + f"，CH{pch} − → GND：PWRDIS ARB（L = 0 V、H = {hv:g} V）"]
     elif tpl == T.NOISE:
+        from . import noise7 as NZ
         ch = a0.get("ch") or 1
-        psu = [f"CH{ch} ＋ → {ffn} 轉接板電源輸入（P_VIN），CH{ch} − → GND：DUT VIN 直接由 N6705 供（不經主機板），"
-               f"整輪 DC {vin:g} V（DUT 一直有電、測試主機開著）" + ("；≤ 150 kHz 的頻點 N6705 自己疊 ARB 正弦" if ff == "U2" else "")]
+        if NZ.mb_vin(p):                                # 0.146（12-16「驗證 m2 時，還是 vin 要來自主機板」）
+            psu = [f"Test ID 7：DUT VIN 由主機板供電——{ffn} 轉接板切到主機板供電（{'M.2 槽 3.3 V' if vin < 6 else '主機板／背板'}），"
+                   f"N6705 不接 DUT VIN；程式開始時把 N6705 CH{ch} 輸出關掉、整輪不輸出"]
+        else:
+            psu = [f"CH{ch} ＋ → {ffn} 轉接板電源輸入（P_VIN），CH{ch} − → GND：DUT VIN 直接由 N6705 供（不經主機板），"
+                   f"整輪 DC {vin:g} V（DUT 一直有電、測試主機開著）" + ("；≤ 150 kHz 的頻點 N6705 自己疊 ARB 正弦" if ff == "U2" else "")]
     elif tpl:
         ch = a0.get("ch") or 1
         psu = [f"CH{ch} ＋ → {ffn} 轉接板電源輸入（P_VIN），CH{ch} − → GND：DUT VIN 直接由 N6705 供（不經主機板），"
@@ -345,8 +367,9 @@ def guide_sections(cfg, relay=None):
         psu.append(f"DUT 規格選 M.2 時，N6705 任何 > {T.M2_MAX_V:g} V 的設定都會被拒絕（插 U.2 請先在 ② 選 U.2）")
     if tpl == T.NOISE:                                  # 0.144 Test ID 7：訊號產生器接線（寫在供電那一步，不改後面編號）
         from . import noise7 as NZ
-        psu.append("T3AFG120 CH1 OUT ─BNC─ AC coupling fixture（隔直電容）─ 接到同一個 DUT 電源輸入（P_VIN）＋ GND；"
-                   "產生器不可直接接 DUT 電源（N6705 的 DC 會灌回去）；T3AFG USB 接中控 PC（⚙ 位址 AUTO 自動找）")
+        psu.append("T3AFG120 CH1 OUT ─BNC─ AC ripple board（AC 耦合）─ 接到 DUT VIN ＋ GND（"
+                   + ("主機板供的 3.3 V" if NZ.mb_vin(p) else "跟 N6705 同一個點") + "）；"
+                   "產生器不可直接接 DUT 電源（VIN 的 DC 會灌回去）；T3AFG USB 接中控 PC（⚙ 位址 AUTO 自動找）")
         psu.append("注入：" + NZ.freq_line(p))
     out.append(("1. N6705C 供電（USB 接中控 PC）", psu))
     m = [f"C{c} {n}" for c, n in (chans.get("8208HD") or [(i + 1, x) for i, x in enumerate(NAMES.get("8208HD", []))])]

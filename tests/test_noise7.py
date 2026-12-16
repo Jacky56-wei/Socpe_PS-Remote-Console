@@ -297,7 +297,7 @@ class T3afgTest(unittest.TestCase):
 @unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
 class BoardRelayTest(unittest.TestCase):
     """12-16 使用者：「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off」「test board 跟 T3AG 要有 0.5 時間差」
-    → 開：測試板繼電器先吸合、間隔後 T3AFG 輸出 ON；關：T3AFG 先 OFF、間隔後測試板釋放"""
+    → 開：AC ripple board 繼電器先吸合、間隔後 T3AFG 輸出 ON；關：T3AFG 先 OFF、間隔後 ripple board 釋放"""
 
     class Link:
         def __init__(self, dev):
@@ -345,13 +345,13 @@ class BoardRelayTest(unittest.TestCase):
         ev = cap.fg.dev.events
         self.assertEqual(cap.board[-1][1], True)
         t_on = next(t for t, on in ev if on)
-        self.assertGreaterEqual(t_on - cap.board[-1][0], 0.3 - 0.02)       # 測試板先開，間隔後 T3AFG ON
+        self.assertGreaterEqual(t_on - cap.board[-1][0], 0.3 - 0.02)       # ripple board 先開，間隔後 T3AFG ON
         self.assertAlmostEqual(res["board"]["on_gap_s"], 0.3, delta=0.1)
         _t.sleep(0.05)
         NZ._inject_off(cap, st, why="t", res=res)
         t_off = [t for t, on in cap.fg.dev.events if not on][-1]
         self.assertEqual(cap.board[-1][1], False)
-        self.assertGreaterEqual(cap.board[-1][0] - t_off, 0.3 - 0.02)      # T3AFG 先關，間隔後測試板關
+        self.assertGreaterEqual(cap.board[-1][0] - t_off, 0.3 - 0.02)      # T3AFG 先關，間隔後 ripple board 關
         self.assertAlmostEqual(res["board"]["off_gap_s"], 0.3, delta=0.1)
         self.assertFalse(cap.fg.dev.on)
         self.assertFalse(st["brd_on"])
@@ -360,7 +360,7 @@ class BoardRelayTest(unittest.TestCase):
         p = _p(vin="3.3", brd="2")
         cap = self.Cap()
         st = {"p": p, "ch": 1, "vin": 3.3, "brd": 2, "brd_gap": 0.1, "brd_on": None, "fg_on": False, "n6705_sin": False}
-        self.assertFalse(NZ._inject_on(cap, st, NZ.tid_cases(p)[0], {}))   # Initial：不注入、測試板不動
+        self.assertFalse(NZ._inject_on(cap, st, NZ.tid_cases(p)[0], {}))   # Initial：不注入、ripple board 不動
         self.assertEqual(cap.board, [])
         st0 = dict(st, brd=None)
         case = next(c for c in NZ.tid_cases(p) if c["freq_label"] == "10K")
@@ -379,7 +379,161 @@ class BoardRelayTest(unittest.TestCase):
         case = next(c for c in NZ.tid_cases(p) if c["freq_label"] == "10K")
         with self.assertRaises(RuntimeError):
             NZ._inject_on(cap, st, case, {})
-        self.assertFalse(cap.fg.dev.on)                                    # 測試板開不了 → T3AFG 不輸出
+        self.assertFalse(cap.fg.dev.on)                                    # ripple board 開不了 → T3AFG 不輸出
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class VinSupplyTest(unittest.TestCase):
+    """0.146（12-16「Test id 7 vin 一樣是 6705 ch1 給電，t3ag 透過 ac ripple board 接 vin」「驗證 m2 時，還是 vin 要來自主機板」）"""
+
+    def test_auto_m2_motherboard_u2_n6705(self):
+        self.assertEqual(NZ.vin_supply(_p(vin="3.3")), ("mb", None))
+        self.assertEqual(NZ.vin_supply(_p(vin="12"), 1), ("n6705", 1))
+        self.assertEqual(NZ.vin_supply(_p(vin="12"), 3), ("n6705", 3))     # 自動 = ② 輸出通道
+        self.assertTrue(NZ.mb_vin(_p(vin="3.3")))
+        self.assertFalse(NZ.mb_vin(_p(vin="12")))
+
+    def test_explicit(self):
+        self.assertEqual(NZ.vin_supply(_p(vin="3.3", vsrc="CH1")), ("n6705", 1))
+        self.assertEqual(NZ.vin_supply(_p(vin="12", vsrc="主機板")), ("mb", None))
+        self.assertEqual(NZ.vin_supply(_p(vin="12", vsrc="0")), ("mb", None))
+        self.assertEqual(NZ.vin_supply(_p(vin="12", vsrc="3")), ("n6705", 3))
+        with self.assertRaises(ValueError):
+            NZ.vin_supply(_p(vsrc="CH2"))
+
+    def test_freq_line(self):
+        """參數下面那一行：頻段振幅同 All in Test，注入路徑寫 AC ripple board、主機板供電寫清楚"""
+        m2 = NZ.freq_line(_p(vin="3.3"))
+        self.assertIn("全頻由 T3AFG 正弦 120 mVpp 經 AC ripple board 疊到 VIN", m2)
+        self.assertIn("VIN 由主機板供電、N6705 不輸出", m2)
+        self.assertNotIn("N6705 只供電", m2)
+        self.assertIn("N6705 只供電不注入", NZ.freq_line(_p(vin="3.3", vsrc="CH1")))
+        u2 = NZ.freq_line(_p(vin="12"))
+        self.assertIn("1 kHz – 150 kHz 由 N6705 ARB 正弦 960 mVpp", u2)
+        self.assertIn("150 kHz – 20 MHz 由 T3AFG 正弦 150 mVpp 經 AC ripple board", u2)
+        self.assertIn("1 kHz – 150 kHz 由 T3AFG 正弦 960 mVpp", NZ.freq_line(_p(vin="12", vsrc="主機板")))
+        for vin in ("3.3", "12"):                                           # 頻段、振幅跟 All in Test 同一組數字
+            at = SV.id7_freq_line(float(vin))
+            for tok in ("120 mVpp", "150 mVpp", "960 mVpp", "20 MHz", "150 kHz"):
+                self.assertEqual(tok in at, tok in NZ.freq_line(_p(vin=vin)), (vin, tok))
+
+    def test_u2_motherboard_low_freq_moves_to_t3afg(self):
+        """VIN 主機板供電時 N6705 沒接 DUT → U.2 ≤ 150 kHz 原本 N6705 打的改 T3AFG 打同樣振幅"""
+        cs = {c["freq_label"]: c for c in NZ.tid_cases(_p(vin="12", vsrc="主機板"))}
+        self.assertEqual(cs["1K"]["src"], "fgen")
+        self.assertAlmostEqual(cs["1K"]["vpp_v"], SV.id7_source(1e3, 12.0)[1])
+        self.assertEqual({c["src"] for c in NZ.tid_cases(_p(vin="3.3"))[1:]}, {"fgen"})
+
+    class Psu:
+        def __init__(self):
+            self.sent, self.up = [], True
+
+        def call(self, fn, *a, **kw):
+            return fn(self, *a, **kw)
+
+        def w(self, c):
+            self.sent.append(c)
+
+        def q(self, c):
+            return "3.3" if c.startswith("MEAS") else '+0,"No error"'
+
+        write, query = w, q
+
+    def _cap(self, vin):
+        import threading
+        from scope_wave_saver import capture as C
+
+        class L:
+            model = "x"
+
+            def q(self, c):
+                return "1E-3"
+
+            def w(self, c):
+                pass
+        cap = C.Capture.__new__(C.Capture)
+        cap.logs = []
+        cap.log = cap.logs.append
+        cap.links = {"master": L(), "slave": L()}
+        cap.cfg = {"arb": {"chans": [{"tpl": "SV7", "ch": 1, "p": _p(vin=vin, brd="0")}], "end": "nominal"}}
+        cap._arb_on = lambda: True
+        cap.stop_evt = threading.Event()
+        cap.psu = self.Psu()
+        cap._arb_end = {}
+        cap.fg = None
+        cap.run_dir = None
+        return cap
+
+    def test_run_begin_motherboard_keeps_n6705_off(self):
+        cap = self._cap("3.3")
+        p = cap.cfg["arb"]["chans"][0]["p"]
+        p["freq"] = "Initial"                                             # 只有 Initial：不用 T3AFG
+        NZ.run_begin(cap)
+        self.assertTrue(cap._n7["mb"])
+        self.assertIn("OUTP OFF,(@1)", cap.psu.sent)
+        self.assertFalse(any(c.startswith("VOLT ") or c == "OUTP ON,(@1)" for c in cap.psu.sent), cap.psu.sent)
+        self.assertEqual(cap._arb_end, {})
+        self.assertTrue(any("VIN 由主機板供電" in x for x in cap.logs), cap.logs)
+        self.assertTrue(cap._n7_mb())
+        self.assertEqual(cap._end_nominal(), {})                          # 結束：不回標稱（N6705 不輸出）
+        self.assertIsNone(cap._dut_cycle_fn())                            # 重開主機：N6705 不動
+        cap.psu.sent.clear()
+        cap._arb_safe("結束")
+        self.assertIn("OUTP OFF,(@1)", cap.psu.sent)
+        self.assertFalse(any(c.startswith("VOLT ") for c in cap.psu.sent), cap.psu.sent)
+
+    def test_rescue_motherboard_no_zero(self):
+        """PWR_SW 救主機時 DUT 先斷電（_dut_zero_now）：主機板供電 → N6705 不設 0 V ON"""
+        cap = self._cap("3.3")
+        cap.cfg["arb"]["chans"][0]["p"]["freq"] = "Initial"
+        NZ.run_begin(cap)
+        cap.psu.sent.clear()
+        self.assertIn("主機板供電", cap._dut_zero_now())
+        self.assertFalse(any(c.startswith("VOLT ") or c.startswith("OUTP ON") for c in cap.psu.sent), cap.psu.sent)
+        self.assertFalse(NZ._vin_back(cap, cap._n7, 1))                     # 主機板供電：頻點開始前也不補
+
+    def test_u2_vin_back_after_rescue(self):
+        """U.2 N6705 供電：救主機設過 0 V → 下一個頻點開始前補回 DC VIN"""
+        cap = self._cap("12")
+        cap.cfg["arb"]["chans"][0]["p"]["freq"] = "Initial"
+        NZ.run_begin(cap)
+        self.assertFalse(NZ._vin_back(cap, cap._n7, 1))                     # 還在 VIN：不動
+        cap._dut_zero_now()
+        self.assertEqual(cap._arb_end, {1: 0.0})
+        cap.psu.sent.clear()
+        cap.stop_evt.set()                                                  # 不真的等 3 s
+        self.assertTrue(NZ._vin_back(cap, cap._n7, 2))
+        self.assertIn("VOLT 12,(@1)", cap.psu.sent)
+        self.assertIn("OUTP ON,(@1)", cap.psu.sent)
+        self.assertEqual(cap._arb_end, {1: 12.0})
+        self.assertTrue(any("補回 DC 12 V" in x for x in cap.logs), cap.logs)
+
+    def test_run_begin_u2_n6705_on(self):
+        cap = self._cap("12")
+        p = cap.cfg["arb"]["chans"][0]["p"]
+        p["freq"] = "Initial"
+        NZ.run_begin(cap)
+        self.assertFalse(cap._n7["mb"])
+        self.assertIn("VOLT 12,(@1)", cap.psu.sent)
+        self.assertIn("OUTP ON,(@1)", cap.psu.sent)
+        self.assertEqual(cap._arb_end, {1: 12.0})
+        self.assertFalse(cap._n7_mb())
+        self.assertEqual(cap._end_nominal(), {1: 12.0})
+
+    def test_wiring_motherboard(self):
+        from scope_wave_saver import wiringspec as WS
+        cfg = {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="3.3")}], "nsweep": 30}}
+        sp = WS.build_spec(cfg)
+        psu = next(g for g in sp["groups"] if g.get("name") == "N6705C")
+        self.assertEqual(psu["lines"], [("CH1 輸出 OFF（不接 DUT）", "—", "")])      # 不畫到 DUT 的線
+        self.assertTrue(any("DUT VIN 由主機板供電" in n for n in sp["notes"]), sp["notes"])
+        g = next(g for g in sp["groups"] if "T3AFG" in g.get("name", ""))
+        self.assertIn("主機板", g["lines"][0][1])
+        txt = "\n".join(x for _t, lines in WS.guide_sections(cfg) for x in lines)
+        self.assertIn("DUT VIN 由主機板供電", txt)
+        sp2 = WS.build_spec({"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="12")}], "nsweep": 30}})
+        psu2 = next(g for g in sp2["groups"] if g.get("name") == "N6705C")
+        self.assertEqual(psu2["lines"][0][0], "CH1 +")
 
 
 @unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
@@ -431,13 +585,15 @@ class WiringTest(unittest.TestCase):
         g = next(g for g in sp["groups"] if "T3AFG" in g.get("name", ""))
         self.assertIn("fixture", g)
         self.assertIn("USB0::0xF4EC::X", g["sub"])
-        self.assertTrue(any("AC coupling" in n for n in sp["notes"]))
+        self.assertEqual(g["fixture"]["name"], "AC ripple board")          # 12-16「t3ag 透過 ac ripple board 接 vin」
+        self.assertIn("relay CH2", g["fixture"]["sub"])
+        self.assertTrue(any("AC ripple board" in n for n in sp["notes"]))
         txt = "\n".join(x for _t, lines in WS.guide_sections(cfg) for x in lines)
         self.assertIn("T3AFG", txt)
-        self.assertIn("AC coupling fixture", txt)
-        self.assertIn("Ripple 測試板", txt)                                 # 12-16：測試板繼電器那一路
+        self.assertIn("AC ripple board", txt)
+        self.assertNotIn("測試板", txt)
         rl = next(g for g in sp["groups"] if g.get("name") == "USB 繼電器")
-        self.assertTrue(any("Ripple 測試板" in str(x[1]) for x in rl["lines"]))
+        self.assertTrue(any("AC ripple board" in str(x[1]) for x in rl["lines"]))
         sp2 = WS.build_spec(cfg, relay={"ch": "4", "wr": "NO", "pson": "1"})
         rl2 = next(g for g in sp2["groups"] if g.get("name") == "USB 繼電器")
         self.assertEqual([x[0] for x in rl2["lines"]][:4], ["CH4 COM", "CH4 NO", "CH1 COM／NC", "CH2 COM／NO"])

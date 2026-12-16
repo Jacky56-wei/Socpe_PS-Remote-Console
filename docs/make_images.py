@@ -106,6 +106,10 @@ def tid7_shots():
     _spin(app, 1.5)                                   # 選 Test ID 7 才連 T3AFG（示範 = 模擬）
     _grab(app, os.path.join(IMG, "17_TestID7_Noise.png"), _card(app, "arb"))
     _grab(app, os.path.join(IMG, "18_T3AFG連線.png"), app.rows["T3AFG"].dot.master.master.master)   # ① 狀態列（含 T3AFG）
+    wwin = app.show_wiring()                          # 0.146：Test ID 7 M.2 接線圖（VIN 主機板供電、T3AFG → AC ripple board）
+    _spin(app, 1.2)
+    _grab(app, os.path.join(IMG, "19_TestID7_接線圖.png"), wwin)
+    wwin.destroy()
     app._quit()
 
 

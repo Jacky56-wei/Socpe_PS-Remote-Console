@@ -9,6 +9,19 @@
 
 ## 更新紀錄
 
+## 0.146 Test ID 7：M.2 VIN 由主機板供電（N6705 不輸出）；治具名稱改「AC ripple board」（2026-12-16）
+
+使用者 12-16：「Test id 7 vin 一樣是 6705 ch1 給電，t3ag 透過 ac ripple board 接 vin」、「驗證 m2 時，還是 vin 要來自主機板」。
+
+- **新參數「VIN 供電」**（預設「自動」）：**M.2（VIN < 6 V）→ 主機板供電**——開始時把 N6705 ② 輸出通道關掉（ABOR ＋ OUTP OFF），整輪不輸出、不記結束電壓；重開主機不動 N6705（`_dut_cycle_fn` 回 None）、結束不回標稱（`_end_nominal` 空）、`_arb_safe` 只關輸出。**U.2 → N6705 ② 輸出通道（CH1）** 整輪供 DC（跟 0.144 一樣）。可填 主機板／0、CH1／1、CH3／3 指定；看不懂 → 不開始、寫原因。
+- 主機板供電時 N6705 沒接 DUT → U.2 ≤ 150 kHz 原本 N6705 ARB 打的頻點改由 T3AFG 打同樣振幅（`noise7.source`）。
+- **治具名稱統一「AC ripple board」**：T3AFG CH1 → AC ripple board（AC 耦合）→ DUT VIN；relay CH2 控制的就是這塊板（參數「AC ripple board relay CH」「ripple board ↔ T3AFG 間隔」，順序同 0.144）。接線圖 T3AFG 方塊的治具寫「AC ripple board」、目標寫「M.2 VIN（主機板 3.3 V）」；N6705 方塊 M.2 寫「VIN 由主機板供電，N6705 輸出 OFF」；接線說明第 1 步改成轉接板切主機板供電。
+- 參數下面橘字、報告每個 case 段多「VIN 供電」（主機板供電／N6705 CHx DC）；注入那一行改寫「經 AC ripple board 疊到 VIN」，主機板供電寫「VIN 由主機板供電、N6705 不輸出」（頻段、振幅照 All in Test 同一組數字）。
+- PWR_SW 自動救主機（主機斷電時 DUT 先斷電，`_dut_zero_now`）：主機板供電 → 不把 N6705 設 0 V ON（不跟主機板搶）；**U.2 N6705 供電 → 救完下一個頻點開始前看 N6705 是不是還在 VIN，不是就補回 DC、等 3 s 再注入**（以前救過一次之後的頻點 DUT 都沒電）。
+- 「VIN 供電」填了看不懂的值（例 CH2）→ 按開始時擋下、寫原因。
+- 操作手冊：接線表（T3AFG → AC ripple board、Test ID 7 的 VIN、AC ripple board 開關）、Test ID 7 段（VIN 供電）、新圖 4e Test ID 7 M.2 接線圖（`docs/img/19_TestID7_接線圖.png`）、PDF 重產。
+- 測試：`tests/test_noise7.py` 多 9 個（自動／指定／U.2 主機板低頻改 T3AFG／注入說明那一行／run_begin 主機板只送 OUTP OFF、不設結束電壓、重開與結束不碰 N6705／救主機不設 0 V／U.2 N6705 ON、救主機後補回 VIN／接線圖）、`tests/gui_tid7_noise.py`（1920×1080：M.2 說明寫主機板供電、U.2 寫 N6705 CH → DUT VIN、「VIN 供電」欄顯示、看不懂的值擋下）。
+
 ## 0.145 Test ID 3 兩條觸發線都用：Ramp up 主 RSTn ↑ → 輔 EXT、Ramp down 輔 VIN ↓ 3.0 V → 主 EXT；慢時基強制擷取等收完（2026-12-16）
 
 使用者：「主輔示波器都有觸發線 所有 test id 確認這個功能都能正常」「Test id 3 兩條觸發線需確認」
