@@ -14,11 +14,12 @@
     4. Workload（選用，預設開）：測試主機背景跑 fio Seq Write 128K QD32（DUT 裸碟；有分割區／掛載點 = 系統碟 → 不跑）
        → 再擷取一次＋FFT → 停 fio、讀 JSON（vinsv.ID7_WL_STOP／id7_fio_parse）
     5. 噪訊中主機開著 rescan 認碟（PCIe link 速度／寬度、SMART）→ 關注入 → 下一個頻點
-  對原始 FFT（0.150 同 All in Test id7base）：第一個頻點前，沒注入、沒跑 Workload 各路 FFT 連抓 3 次平均 → 注入後增量 dB（只記錄）
+  對原始 FFT（0.150；0.161 起 Idle、Workload 各一組沒打 noise 的基準，各比各的）：第一個頻點前各路 FFT 連抓 3 次平均 → 注入後增量 dB（只記錄）
 報告用 vinsv.id7_official_tables／_id7_fft_table（results 結構同 All in Test _id7_run）。
 """
 from __future__ import annotations
 
+import functools
 import re
 import time
 
@@ -957,14 +958,86 @@ def spectra(sigs, scope):
     return out
 
 
+def wl_begin(cap):
+    """找碟＋啟動 fio → (host, ok, 說明)"""
+    host, why = _host(cap)
+    if host is None:
+        return None, False, why
+    devs = wl_devs(getattr(cap, "_n7_nv", None) or getattr(cap, "_pre_nvme", None))
+    if not devs:                                           # 還沒認過碟（開始前沒認碟）→ 直接列一次
+        try:
+            from . import nvmehost as NH
+            devs = wl_devs({"drives": NH.list_drives(host)})
+        except Exception as e:  # noqa: BLE001
+            cap.log(f"⚠ Workload 找碟失敗：{e}")
+    ok, why = wl_start(host, devs, log=cap.log)
+    return host, ok, why
+
+
+def levels(sigs):
+    """一次擷取 → {訊號: {"vpp_mv", "mean", "min"}}（有／無 noise 比對用，不算頻譜）"""
+    out = {}
+    for s, w in (sigs or {}).items():
+        y = np.asarray(w[1], float)
+        if len(y) >= 2 and np.isfinite(y).all():
+            out[s] = {"vpp_mv": float(y.max() - y.min()) * 1e3, "mean": float(y.mean()), "min": float(y.min())}
+    return out
+
+
+def levels_avg(rows):
+    """幾次沒打 noise 的 levels → 一份：Vp-p、平均取平均，最低取最低"""
+    out = {}
+    for s in dict.fromkeys(k for r in rows for k in r):
+        v = [r[s] for r in rows if s in r]
+        out[s] = {"vpp_mv": float(np.mean([x["vpp_mv"] for x in v])), "mean": float(np.mean([x["mean"] for x in v])),
+                  "min": min(x["min"] for x in v), "n": len(v)}
+    return out
+
+
+def _base_shots(cap, st, seq, prog, B, folder, name, wpre):
+    """沒打 noise 連抓 B.SHOTS 次 → (原始 FFT 平均, levels 平均)"""
+    from .capture import Stopped
+    ms, ss = cap.links["master"], cap.links["slave"]
+    shots, lv = [], []
+    for k in range(B.SHOTS):
+        try:
+            waves, _f, _p, _s, _t, s_ok = _shot(cap, seq, f"{name} {k + 1}／{B.SHOTS}", folder, wpre, prog, main=True, save=k == 0)
+            fs_check(cap, st, waves)
+            sigs = named(waves, cap.cfg["chans"], ms.model, ss.model)
+            if st.get("rb"):
+                vm = rb_vin_check(st, sigs)
+                if k == 0:
+                    cap.log(f"ripple board 供電（{name}）：VIN 平均 {vm:.3f} V（{st['vin']:g} V ±{RB_TOL * 100:g} % 內）")
+            sigs = drop_bad(cap, sigs, ph=f"{name} {k + 1}")
+            lv.append(levels(sigs))
+            shots.append(spectra(sigs, read_scope(cap, st, s_ok)))
+        except Stopped:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if cap.stop_evt.is_set() or (st.get("rb") and "ripple board 供" in str(e)):
+                raise
+            cap.log(f"⚠ {name} 第 {k + 1} 次擷取失敗：{type(e).__name__}: {e}")
+            for ln in (ms, ss):
+                ln.wait_up(30.0, cap.stop_evt)
+    base = B.average(shots)
+    ok = [s for s, d in base.items() if d["scope"] is not None or d["pc"] is not None]
+    cap.log(f"{name}：{len(shots)} 次平均，讀到 {len(ok)} 路（{'、'.join(ok) or '無'}）")
+    try:
+        B.save_spectra(folder, base)
+    except OSError as e:
+        cap.log(f"⚠ {name} CSV 存檔失敗：{e}")
+    return base, levels_avg(lv)
+
+
 def baseline(cap, st, seq, prog):
-    """0.150（同 All in Test id7base）：第一個頻點前，T3AFG／ripple board OFF、VIN 只有 DC、沒跑 Workload → 各路 FFT 連抓 3 次平均；
-    存 run 資料夾「原始FFT」（每路一個 CSV、第一次兩台實圖）。抓不到 → 比對 N/A，測試照跑"""
+    """0.150（同 All in Test id7base）：第一個頻點前，T3AFG OFF、VIN 只有 DC → 各路 FFT 連抓 3 次平均，存「原始FFT」。
+    0.161（12-17 使用者：「workload也要有無noise on ，才可比對」）：要跑 Workload 時，再抓一組「有跑 Workload、沒打 noise」
+    （存「原始FFT_Workload」＋寫入速度）→ 之後 Idle 比 Idle、Workload 比 Workload。抓不到 → 比對 N/A，測試照跑"""
     import os
     from .capture import Stopped
     if st.get("base") is not None:
         return
-    st["base"] = {}
+    st["base"], st["base_wl"], st["ref"], st["wl_perf0"] = {}, {}, {}, None
     B = _BS()
     if B is None:
         cap.log("⚠ 這台的 All in Test 太舊（沒有 u2core/id7base）→ 原始 FFT 比對 N/A；請更新 All in Test")
@@ -974,33 +1047,57 @@ def baseline(cap, st, seq, prog):
     prog("waiting", msg=f"原始 FFT：沒注入、沒跑 Workload，停留 {st['dwell']:g} s")
     if cap.stop_evt.wait(st["dwell"]):
         raise Stopped()
-    ms, ss = cap.links["master"], cap.links["slave"]
-    shots = []
-    for k in range(B.SHOTS):
-        try:
-            waves, _f, _p, _s, _t, s_ok = _shot(cap, seq, f"原始 FFT {k + 1}／{B.SHOTS}", folder, "ID07_Baseline_", prog,
-                                                main=True, save=k == 0)
-            fs_check(cap, st, waves)
-            if st.get("rb"):
-                vm = rb_vin_check(st, named(waves, cap.cfg["chans"], ms.model, ss.model))
-                if k == 0:
-                    cap.log(f"ripple board 供電：VIN 平均 {vm:.3f} V（{st['vin']:g} V ±{RB_TOL * 100:g} % 內）")
-            shots.append(spectra(drop_bad(cap, named(waves, cap.cfg["chans"], ms.model, ss.model), ph=f"原始 FFT {k + 1}"), read_scope(cap, st, s_ok)))
-        except Stopped:
-            raise
-        except Exception as e:  # noqa: BLE001
-            if cap.stop_evt.is_set() or (st.get("rb") and "ripple board 供" in str(e)):
-                raise
-            cap.log(f"⚠ 原始 FFT 第 {k + 1} 次擷取失敗：{type(e).__name__}: {e}")
-            for ln in (ms, ss):
-                ln.wait_up(30.0, cap.stop_evt)
-    st["base"] = B.average(shots)
-    ok = [s for s, d in st["base"].items() if d["scope"] is not None or d["pc"] is not None]
-    cap.log(f"原始 FFT：沒注入、沒跑 Workload，{len(shots)} 次平均，讀到 {len(ok)} 路（{'、'.join(ok) or '無'}）")
+    st["base"], st["ref"]["Idle"] = _base_shots(cap, st, seq, prog, B, folder, "原始 FFT（Idle，沒打 noise）", "ID07_Baseline_")
+    if not st.get("wl"):
+        return
+    host, ok, why = wl_begin(cap)
+    if not ok:
+        cap.log(f"⚠ 原始 FFT（Workload，沒打 noise）抓不到：{why} → Workload 段比對 N/A")
+        return
     try:
-        B.save_spectra(folder, st["base"])
-    except OSError as e:
-        cap.log(f"⚠ 原始 FFT CSV 存檔失敗：{e}")
+        if cap.stop_evt.wait(WARMUP_S):
+            raise Stopped()
+        fw = os.path.join(cap.run_dir, "原始FFT_Workload")
+        os.makedirs(fw, exist_ok=True)
+        st["base_wl"], st["ref"]["Workload"] = _base_shots(cap, st, seq, prog, B, fw, "原始 FFT（Workload，沒打 noise）", "ID07_BaselineWL_")
+    finally:
+        st["wl_perf0"], note = wl_stop(host)
+        cap.log(f"Workload（沒打 noise）結束 → {st['wl_perf0'] if st['wl_perf0'] else note}")
+
+
+def ref_text(ph, lv, ref):
+    """log：「Workload 有／無 noise：VIN 平均 3.190／3.195 V、最低 …；Vp-p mV VBUS 160／117、…」"""
+    if not ref or not lv:
+        return ""
+    v0, v1 = ref.get("VIN"), lv.get("VIN")
+    a = [f"VIN 平均 {v1['mean']:.3f}／{v0['mean']:.3f} V、最低 {v1['min']:.3f}／{v0['min']:.3f} V"] if v0 and v1 else []
+    b = [f"{s} {lv[s]['vpp_mv']:.0f}／{ref[s]['vpp_mv']:.0f}" for s in ("VIN",) + RAILS if s in lv and s in ref]
+    return f"{ph} 有／無 noise：" + "；".join(a + (["Vp-p mV " + "、".join(b)] if b else []))
+
+
+REF_HEAD = ["Case", "Frequency", "狀態", "VIN 平均 V", "VIN 最低 V", "VIN Vp-p"] + [f"{s} Vp-p" for s in RAILS] + ["寫入 MB/s"]
+
+
+def ref_rows(results):
+    """報告表「有／無 noise 比對」：每個頻點 Idle、Workload 各一列，格子 = 無 noise → 有 noise（Vp-p 單位 mV）"""
+    SV, rows = _SV(), []
+    for r in results or []:
+        if r.get("freq_hz") is None or r.get("na"):
+            continue
+        for ph in ("Idle", "Workload"):
+            lv, ref = (r.get("levels") or {}).get(ph), (r.get("ref") or {}).get(ph)
+            if not lv or not ref:
+                continue
+
+            def c(sig, k, fmt, lv=lv, ref=ref):
+                a, b = (ref.get(sig) or {}).get(k), (lv.get(sig) or {}).get(k)
+                return f"{'—' if a is None else format(a, fmt)} → {'—' if b is None else format(b, fmt)}"
+            p0, p1 = (r.get("wl_perf0") or {}).get("write"), (r.get("wl_perf") or {}).get("write")
+            rows.append([f"{int(r['case']):02d}" if r.get("case") is not None else NA, SV.id7_freq_text(r["freq_hz"], r.get("freq_label")), ph,
+                         c("VIN", "mean", ".3f"), c("VIN", "min", ".3f"), c("VIN", "vpp_mv", ".0f")]
+                        + [c(s, "vpp_mv", ".0f") for s in RAILS]
+                        + [f"{p0:.0f} → {p1:.0f}（{(p1 / p0 - 1) * 100:+.1f} %）" if ph == "Workload" and p0 and p1 else "—"])
+    return rows
 
 
 def vin_vpp(sigs):
@@ -1280,11 +1377,19 @@ def report_tables(caps, log=None):
         return []
     out = [("Test ID 7 · Noise on VIN 總表（每個頻點：注入、VIN 實測、噪訊中 PCIe link、各 rail 相對 VIN 衰減、Workload）",
             list(SUM_HEAD), summary_rows(res), {"verdict_col": 8, "wrap": {2, 9}})]
+    rr_ = ref_rows(res)
+    if rr_:
+        out.append(("Test ID 7 · 有／無 noise 比對（無 noise → 有 noise；Idle 比 Idle、Workload 比 Workload；無 noise = 開跑前 3 次平均，最低取 3 次最低；Vp-p 單位 mV；只記錄不判定）",
+                    list(REF_HEAD), rr_, {}))
     try:                                                # 同 All in Test plpspecs 報告：正式表 → 結果表前兩張 → FFT 表
         SV = _SV()
         out += [(t, h, rr, {}) for t, h, rr in SV.id7_official_tables(res)]
         out += [tuple(x) if len(x) == 4 else tuple(x) + ({},) for x in SV.id7_report_tables(res)[:2]]
         out += [tuple(x) if len(x) == 4 else tuple(x) + ({},) for x in SV._id7_fft_table(res)]
+        if any(r.get("base_wl") for r in res):                # 0.161：Workload 段的基準不再是「沒跑 Workload」那一份 → 標題照實寫
+            fix = (("打 noise 前、沒跑 Workload；", "打 noise 前、Idle；"),
+                   ("Workload 段含 Workload 本身的漣波", "Workload 段跟「有跑 Workload、沒打 noise」的原始 FFT 比"))
+            out = [(functools.reduce(lambda t_, ab: t_.replace(*ab), fix, t), h, rr, o) for t, h, rr, o in out]
     except Exception as e:  # noqa: BLE001
         if log:
             log(f"⚠ Test ID 7 All in Test 正式表失敗：{type(e).__name__}: {e}")
@@ -1956,6 +2061,7 @@ def run_case(cap, seq, n_tot):
     try:
         _vin_back(cap, st, seq)
         baseline(cap, st, seq, prog)                        # 0.150：第一個頻點前抓原始 FFT（之後直接回）
+        res["ref"], res["base_wl"] = st.get("ref") or {}, bool(st.get("base_wl"))
         injected = _inject_on(cap, st, case, res)
         if res.get("na"):
             cap.log(f"〰 第 {seq} 次 {tag}：{res['na']}")
@@ -1967,18 +2073,7 @@ def run_case(cap, seq, n_tot):
         phases = [("Idle", True)] + ([("Workload", False)] if st["wl"] else [])
         for ph, main in phases:
             if ph == "Workload":
-                host, why = _host(cap)
-                if host is not None:
-                    devs = wl_devs(getattr(cap, "_n7_nv", None) or getattr(cap, "_pre_nvme", None))
-                    if not devs:                           # 還沒認過碟（開始前沒認碟）→ 直接列一次
-                        try:
-                            from . import nvmehost as NH
-                            devs = wl_devs({"drives": NH.list_drives(host)})
-                        except Exception as e:  # noqa: BLE001
-                            cap.log(f"⚠ Workload 找碟失敗：{e}")
-                    ok, why = wl_start(host, devs, log=cap.log)
-                else:
-                    ok = False
+                host, ok, why = wl_begin(cap)
                 if not ok:
                     res["wl_note"] = why
                     res["phases"][ph] = {"note": why}
@@ -2002,7 +2097,9 @@ def run_case(cap, seq, n_tot):
             if injected:
                 files += zoom_shot(cap, st, sigs, case["freq_hz"], folder, f"{wpre}{ph}_VIN_VBUS放大")
             d = measure(sigs, case["freq_hz"] if injected else None, skip=st.get("skip"), limit_db=st.get("lim"),
-                        base=st.get("base") if injected else None, scope=read_scope(cap, st, s_ok))
+                        base=(st.get("base_wl") if ph == "Workload" else st.get("base")) if injected else None,
+                        scope=read_scope(cap, st, s_ok))
+            res.setdefault("levels", {})[ph] = levels(sigs)
             if st.get("fft"):                                         # 示波器 FFT 疊圖（Zoom 到注入頻率；All in Test 同一張）
                 c_ = st["fft"]
                 files += [x for _c, x in c_["F"].shot_plan(c_["devs"], c_["items"], d["ffts"], case["freq_hz"] if injected else None,
@@ -2018,6 +2115,8 @@ def run_case(cap, seq, n_tot):
             v_fix(cap, st, sigs)
             res["phases"][ph] = d
             cap.log(f"〰 第 {seq} 次 {tag} · " + phase_text(ph, d))
+            if injected and (st.get("ref") or {}).get(ph):
+                cap.log(f"第 {seq} 次 {tag} · " + ref_text(ph, res["levels"][ph], st["ref"][ph]))
             if main:
                 out_main, waves_main, pngs_main, t0, s_ok0 = stack, waves, pngs, t_trig, s_ok
                 res["vin_vpp_mv"] = vin_vpp(sigs)
@@ -2043,6 +2142,7 @@ def run_case(cap, seq, n_tot):
             h_ = host or _host(cap)[0]
             perf, note = wl_stop(h_) if h_ is not None else (None, "測試主機斷線，讀不到 fio 結果")
             res["wl_perf"], res["wl_note"] = perf, note
+            res["wl_perf0"] = st.get("wl_perf0")
             res.pop("wl_started", None)
             cap.log(f"〰 第 {seq} 次 {tag} · Workload 結束 → {perf if perf else note}")
         _inject_off(cap, st, why=f"第 {seq} 次", res=res)

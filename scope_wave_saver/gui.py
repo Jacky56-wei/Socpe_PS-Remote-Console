@@ -1618,7 +1618,7 @@ class WaveSaverUI(tk.Tk):
                 f"接線：{self._n7_vin_txt(p)}；" + ("T3AFG CH1 → ripple board J2" if rb else
                                                "> 150 kHz 才用 T3AFG CH1 → AC ripple board（輸出自帶約 3.3 V，要串隔直電容）→ DUT VIN")
                 + f"；T3AFG 目前{fg}。"
-                + ("" if NZ.cal_mode(p) else f"打 noise 前先抓各路原始 FFT（沒注入、沒跑 Workload，3 次平均），之後每個頻點跟它比（只記錄）。"
+                + ("" if NZ.cal_mode(p) else f"打 noise 前先抓沒打 noise 的基準（Idle{'、Workload 各一組' if NZ.wl_on(p) else ''}，3 次平均），之後每個頻點 {'Idle 比 Idle、Workload 比 Workload' if NZ.wl_on(p) else '跟它比'}（只記錄）。"
                    f"FFT：{'示波器 F1–F8（本機 FFT 對照；跑完還原 F 設定）' if NZ.scope_fft_on(p) else '只用本機 FFT'}。\n") +
                 (f"每個頻點：T3AFG 輸出 → 讀 C{NZ.CAL_CH} 注入成分 → 按比例調振幅 → 再量（最多 4 次）→ 存校正值（{NZ.cal_path()}）。"
                  "沒有接 DUT，不認碟、不判 PASS／FAIL。" if NZ.cal_mode(p) else

@@ -11,6 +11,15 @@
 
 ## 更新紀錄
 
+## 0.161 Test ID 7：Workload 也有「沒打 noise」的基準（2026-12-17）
+
+12-17 使用者「workload也要有無noise on ，才可比對」。以前 Workload 段是跟「Idle、沒打 noise」比，分不出是寫入還是 noise 造成的。
+
+- 開跑前多抓一組：跑 Workload、不打 noise，3 次平均，存「原始FFT_Workload」，並記寫入速度。每輪測試多約 1 分鐘，只抓一次。
+- 每個頻點 Idle 比 Idle、Workload 比 Workload（FFT 增量）。
+- 報告新增「有／無 noise 比對」表：VIN 平均／最低／Vp-p、各 rail Vp-p、寫入 MB/s，格子寫「無 noise → 有 noise」。只記錄，不判定。
+- 沒有測試主機或 fio 起不來 → Workload 段比對 N/A。
+
 ## 0.160 6104B Mean 量不到；無效波形不再算成 0 mV（2026-12-17）
 
 - 12-17 使用者「6104 mean 卻量不到」：輔 1 ms/div、Delay −84 ms 時，觸發點在第 −79 格，Mean 的量測範圍跟著跑到畫面外。改成觸發點不在畫面內 → 量整個畫面；Test ID 7 一律量整個畫面。

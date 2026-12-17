@@ -898,6 +898,43 @@ class ScopeFftTest(unittest.TestCase):
             NZ.baseline(cap, st, 2, lambda *_a, **_k: None)                          # 只抓一次
         return n
 
+    def test_workload_has_own_baseline(self):
+        """0.161（12-17 使用者：「workload也要有無noise on ，才可比對」）：Idle、Workload 各 3 次沒打 noise；Workload 抓完一定停 fio"""
+        from unittest import mock
+        cap, st, logs, _bus = self._cap()
+        st["wl"] = True
+        NZ.fft_setup(cap, st)
+        with mock.patch.object(NZ, "wl_begin", return_value=("H", True, "Seq")), mock.patch.object(NZ, "WARMUP_S", 0.0), \
+                mock.patch.object(NZ, "wl_stop", return_value=({"write": 1595.5}, "")) as stop:
+            self.assertEqual(self._base(cap, st), [True, False, False] * 2)
+        stop.assert_called_once_with("H")
+        for d in ("原始FFT", "原始FFT_Workload"):
+            self.assertEqual(len([x for x in os.listdir(os.path.join(cap.run_dir, d)) if x.endswith(".csv")]), 11)
+        self.assertEqual((set(st["ref"]), st["wl_perf0"]["write"]), ({"Idle", "Workload"}, 1595.5))
+        self.assertIsNot(st["base_wl"], st["base"])
+        self.assertAlmostEqual(st["ref"]["Workload"]["VIN"]["mean"], 3.3, delta=0.02)
+        cap, st, logs, _bus = self._cap()                                            # 沒有測試主機 → Idle 照抓、Workload N/A
+        st["wl"] = True
+        with mock.patch.object(NZ, "wl_begin", return_value=(None, False, "沒有測試主機")):
+            self.assertEqual(self._base(cap, st), [True, False, False])
+        self.assertEqual(st["base_wl"], {})
+        self.assertTrue(any("Workload 段比對 N/A" in x for x in logs), logs)
+
+    def test_ref_table(self):
+        lv = lambda m, lo, v: {"VIN": {"mean": m, "min": lo, "vpp_mv": v}, "CORE": {"mean": 0.74, "min": 0.7, "vpp_mv": v / 2}}   # noqa: E731
+        r = {"case": 1, "freq_hz": 1e3, "freq_label": "1K", "rec": "PASS", "base_wl": True,
+             "levels": {"Idle": lv(3.325, 3.25, 146), "Workload": lv(3.19, 3.05, 230)},
+             "ref": {"Idle": lv(3.331, 3.31, 40), "Workload": lv(3.192, 3.126, 103)},
+             "wl_perf": {"write": 1580.0}, "wl_perf0": {"write": 1595.0}}
+        rows = NZ.ref_rows([r, {"case": 0, "freq_hz": None}])
+        self.assertEqual([x[2] for x in rows], ["Idle", "Workload"])
+        self.assertEqual(rows[1][3:6], ["3.192 → 3.190", "3.126 → 3.050", "103 → 230"])
+        self.assertEqual((rows[0][-1], rows[1][-1]), ("—", "1595 → 1580（-0.9 %）"))
+        self.assertEqual({len(x) for x in rows}, {len(NZ.REF_HEAD)})
+        self.assertIn("VIN 最低", "".join(NZ.REF_HEAD))
+        self.assertIn("最低 3.050／3.126 V", NZ.ref_text("Workload", r["levels"]["Workload"], r["ref"]["Workload"]))
+        self.assertEqual(NZ.ref_rows([dict(r, ref={})]), [])                        # 舊結果沒有基準 → 不出這張表
+
     def test_baseline_then_compare_scope_to_scope(self):
         cap, st, logs, bus = self._cap()
         NZ.fft_setup(cap, st)
