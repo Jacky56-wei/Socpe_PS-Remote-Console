@@ -1587,7 +1587,7 @@ class WaveSaverUI(tk.Tk):
                 lb.pack_forget()
 
     def _n7_vin_txt(self, p):
-        """Test ID 7 VIN 誰供電（說明列用；0.149 M.2 一律主機板、U.2 一律 N6705）"""
+        """Test ID 7 VIN 誰供電（說明列用；0.152 M.2、U.2 都是 N6705）"""
         from . import noise7 as NZ
         sup, ch = NZ.vin_supply(p, self._arb_sel_ch())
         if sup == "mb":
@@ -1595,7 +1595,7 @@ class WaveSaverUI(tk.Tk):
         return f"N6705 CH{ch} → DUT VIN（DC {NZ.vin_of(p):g} V，整輪一直有電、測試主機開著）"
 
     def _n7_text(self):
-        """Test ID 7 參數下面的說明（VIN 改了跟著換：M.2 全頻 T3AFG；U.2 ≤ 150 kHz N6705 正弦、以上 T3AFG）"""
+        """Test ID 7 參數下面的說明（VIN 改了跟著換：≤ 150 kHz N6705 正弦、以上 T3AFG）"""
         if not hasattr(self, "v_n7"):
             return
         try:
@@ -1609,7 +1609,7 @@ class WaveSaverUI(tk.Tk):
                    "AC ripple board：不控制（relay CH 填 0）。\n")
             self.v_n7.set(
                 f"注入：{NZ.freq_line(p)}\n" + brd +
-                f"接線：{self._n7_vin_txt(p)}；T3AFG CH1 → AC ripple board（AC 耦合）→ DUT VIN；T3AFG 目前{fg}。"
+                f"接線：{self._n7_vin_txt(p)}；> 150 kHz 才用 T3AFG CH1 → AC ripple board（輸出自帶約 3.3 V，要串隔直電容）→ DUT VIN；T3AFG 目前{fg}。"
                 + (f"打 noise 前先抓各路原始 FFT（沒注入、沒跑 Workload，3 次平均），之後每個頻點跟它比（只記錄）。"
                    f"FFT：{'示波器 F1–F8（本機 FFT 對照；跑完還原 F 設定）' if NZ.scope_fft_on(p) else '只用本機 FFT'}。\n") +
                 f"每個頻點：注入 → 停留 → Idle 強制擷取（兩台 {NZ.TDIV_S * 1e3:g} ms/div）＋ FFT"

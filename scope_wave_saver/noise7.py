@@ -4,7 +4,7 @@
 做法、頻點、注入量、判定、報告表都跟 All in Test Test ID 7 一樣（共用 u2core.vinsv／u2core.id7fft）：
   每個頻點一個 case（Case 00 Initial 不注入 → 01 1K … 29 20M，vinsv.ID7_CASES）：
     1. N6705 供 VIN DC（DUT 一直有電；測試主機開著、在 OS 認到碟）
-    2. 注入（vinsv.id7_source）：M.2 全頻 T3AFG 正弦 120 mVpp 經 AC ripple board 疊到 VIN（VIN 本身由 N6705 供 DC）；
+    2. 注入（vinsv.id7_source；M.2、U.2 同一套頻段）：M.2 兩段都 120 mVpp；
        U.2 ≤ 150 kHz N6705 ARB 正弦 960 mVpp（VIN 為偏移）、150 kHz–20 MHz T3AFG 150 mVpp；> 20 MHz 不注入（N/A）
     3. 每頻點停留（預設 5 s）→ 兩台示波器 2 ms/div 強制擷取（Idle）→ 讀 11 路（12 路扣 IBUS）波形
        → 0.150（12-17 使用者：「Scopewave 同步 all in test」）：示波器數學通道 F1–F8 = FFT(各路)（畫面看得到）讀回注入頻率處振幅，
@@ -121,19 +121,18 @@ def vpp_over(p):
 
 
 def vin_supply(p, ch_default=1):
-    """VIN 誰供電 → ("mb", None) 主機板（M.2 槽，N6705 不輸出）／("n6705", ② 輸出通道)。
-    0.149（12-17 使用者：「M2 一律主版供電，其他流程統一」）：不給選——M.2（VIN < 6 V）一律主機板、U.2 一律 N6705
-    （同 All in Test Test ID 7）"""
-    return ("mb", None) if vin_of(p) < 6.0 else ("n6705", int(ch_default or 1))
+    """VIN 誰供電 → ("n6705", ② 輸出通道)。0.152（12-17 使用者：「改為外供6705 跟u2 一樣」）：M.2、U.2 都由 N6705 供
+    （0.149 的「M2 一律主版供電」取消；ripple board 自帶 3.3 V，跟主機板並聯會把 ripple 吃掉）"""
+    return ("mb", None) if mb_vin(p) else ("n6705", int(ch_default or 1))
 
 
 def mb_vin(p):
-    """VIN 由主機板供電（M.2；N6705 不輸出）？"""
-    return vin_of(p) < 6.0
+    """VIN 由主機板供電（N6705 不輸出）？0.152 起一律 False；要改回主機板供電只改這裡"""
+    return False
 
 
 def source(freq_hz, p):
-    """→ (來源 "n6705"／"fgen"／None, 注入目標 Vpp V)（vinsv.id7_source：M.2 全頻 T3AFG、U.2 ≤ 150 kHz N6705）"""
+    """→ (來源 "n6705"／"fgen"／None, 注入目標 Vpp V)（vinsv.id7_source：≤ 150 kHz N6705、以上 T3AFG）"""
     return _SV().id7_source(freq_hz, vin_of(p), *vpp_over(p))
 
 
@@ -168,7 +167,7 @@ def point_text(freq_hz, label, src, vpp_v):
 
 def freq_line(p):
     """② Test ID 7 參數下面那一行（頻段、振幅、文字同 All in Test 0.334 vinsv.id7_freq_line：
-    注入路徑寫 AC ripple board；M.2 VIN 由主機板供電、N6705 不輸出）"""
+    注入路徑寫 AC ripple board）"""
     try:
         S = _SV()
         vin = vin_of(p)
@@ -176,9 +175,8 @@ def freq_line(p):
         fmax, nmax = S.ID7_FG_MAX_HZ / 1e6, S.ID7_N6705_MAX_HZ / 1e3
         fg = f"由 T3AFG 正弦 {f_mv:g} mVpp 經 AC ripple board 疊到 VIN"
         tail = f"> {fmax:g} MHz 不注入（N/A）"
-        if vin < 6.0:
-            return f"M.2（VIN {vin:g} V）：1 kHz – {fmax:g} MHz 全頻{fg}；VIN 由主機板供電、N6705 不輸出；{tail}"
-        return (f"U.2（VIN {vin:g} V）：1 kHz – {nmax:g} kHz 由 N6705 ARB 正弦 {n_mv:g} mVpp（VIN 標稱為偏移）；"
+        ff = "M.2" if vin < 6.0 else "U.2"
+        return (f"{ff}（VIN {vin:g} V）：1 kHz – {nmax:g} kHz 由 N6705 ARB 正弦 {n_mv:g} mVpp（VIN 標稱為偏移）；"
                 f"{nmax:g} kHz – {fmax:g} MHz {fg}；{tail}")
     except Exception as e:  # noqa: BLE001
         return f"（頻率說明讀不到：{e}）"
@@ -1150,6 +1148,8 @@ def run_begin(cap):
         _board(cap, st, False, why="開始前確認 OFF")
     else:
         cap.log("AC ripple board relay：0（不控制）")
+    if "fgen" in srcs:
+        cap.log("⚠ " + getattr(_SV(), "ID7_BOARD_DC_NOTE", "AC ripple board 輸出自帶 DC，跟 N6705 並聯會把 ripple 壓小"))
     for ln in (cap.links["master"], cap.links["slave"]):
         try:
             st["tb"][ln.model] = (ln.q("TIME_DIV?"), ln.q("TRIG_DELAY?"))
@@ -1548,8 +1548,10 @@ def run_case(cap, seq, n_tot):
             fails.append(cyc_note)
     vmv = res.get("vin_vpp_mv")
     if tgt is not None and not res.get("na"):
-        if vmv is None:
-            res["inj_ok"] = "N/A（VIN 不在示波器通道）"
+        if vmv is None:                                    # 0.152（12-17 實機：C1–C3 關掉還判 PASS）：量不到 VIN = 不知道有沒有打進去
+            res["inj_ok"] = "ERROR（VIN 量不到：示波器通道沒開）"
+            res["env"] = "VIN 量不到（6104B C1 沒開），無法確認注入有沒有到位"
+            notes.append(res["env"] + "（測試環境，不是 DUT FAIL）")
         else:
             ok_i, why = inject_check(vmv, tgt)
             res["inj_ok"] = ("到位" if ok_i else "ERROR") + f"（{why}）"
