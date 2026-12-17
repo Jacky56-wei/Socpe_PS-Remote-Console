@@ -805,6 +805,38 @@ class UnifyFlowTest(unittest.TestCase):
 NVC_OK, NVC_DROP, NA_ = "OK", "掉盤", "N/A"
 
 
+class FftShotReportTest(unittest.TestCase):
+    """0.150（12-17 使用者「加入」）：示波器 FFT 疊圖放進報告的 case 段"""
+
+    def test_case_section_has_fft_shots(self):
+        import tempfile
+        from PIL import Image
+        from scope_wave_saver import report as RP
+        from u2core import htmlreport as HR
+        run = tempfile.mkdtemp()
+        d = os.path.join(run, "0002_Case07")
+        os.makedirs(d)
+        rng = np.random.default_rng(0)
+        for fn in ("畫面_上下", "Idle_A_FFT", "Idle_B_FFT", "Workload_A_FFT"):
+            Image.fromarray(rng.integers(0, 255, (400, 1600, 3), dtype=np.uint8)).save(os.path.join(d, f"0002_TID7_Case07_Loop1_{fn}.png"))
+        js = {"seq": 2, "noise7": {"verdict": "PASS"}, "arb": {"channels": [{"case": "07", "case_label": "10K"}]}}
+        cs = RP._cases(run, [js], [], lambda r, n: "", [[2, "Test ID 7", "07", "10K", "", "", "PASS"]])
+        ex = [(c, p) for c, p in cs[0]["extra_images"] if c.startswith("示波器 FFT 實圖")]
+        self.assertEqual([c.split("（")[0] for c, _p2 in ex],
+                         ["示波器 FFT 實圖 · Idle · 主 8208HD", "示波器 FFT 實圖 · Idle · 輔 6104B",
+                          "示波器 FFT 實圖 · Workload · 主 8208HD"])                  # 沒有的那張（Workload 輔）不放
+        for _c, p in ex:
+            with Image.open(p) as im:
+                self.assertLessEqual(im.width, 1280)
+        out = os.path.join(run, "r.html")
+        HR.write_summary(out, "Test ID 7", embed=True, cases=cs, header=False)
+        html = open(out, encoding="utf-8").read()
+        self.assertEqual(html.count("<figcaption>示波器 FFT 實圖"), 3)
+        self.assertEqual(html.count("data:image/jpeg"), 3)
+        self.assertTrue(os.path.getsize(os.path.join(d, "0002_TID7_Case07_Loop1_Idle_A_FFT.png")) > 0)
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
 class ReportTest(unittest.TestCase):
     def _res(self, case, f, lab, rec="PASS"):
         t = np.arange(4096) / 2e6

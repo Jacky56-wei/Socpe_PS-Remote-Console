@@ -249,13 +249,40 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
                                                                            # 0.144 Test ID 7（Noise on VIN）
                                                                            ("各路 FFT · Idle（本機 Hann 窗 FFT，PC 繪圖；紅虛線 = 注入頻率）",
                                                                             "FFT_Idle.png"),
+                                                                           # 0.150（12-17 使用者「加入」）：示波器 FFT 疊圖，同 All in Test
+                                                                           (N7_FFT_CAP.format("Idle", "主 8208HD"), "Idle_A_FFT.png"),
+                                                                           (N7_FFT_CAP.format("Idle", "輔 6104B"), "Idle_B_FFT.png"),
                                                                            ("兩台實圖 · Workload（fio 跑的時候）", "Workload_畫面_上下.png"),
-                                                                           ("各路 FFT · Workload（本機 FFT，PC 繪圖）", "FFT_Workload.png"))
+                                                                           ("各路 FFT · Workload（本機 FFT，PC 繪圖）", "FFT_Workload.png"),
+                                                                           (N7_FFT_CAP.format("Workload", "主 8208HD"), "Workload_A_FFT.png"),
+                                                                           (N7_FFT_CAP.format("Workload", "輔 6104B"), "Workload_B_FFT.png"))
                  if _seq_png(folder, seq, fn)]
+        extra = [(cap_, _small(x) if x.endswith("_FFT.png") else x) for cap_, x in extra]   # 疊圖多（每個頻點 4 張）→ 壓小再內嵌
         # 12-08 使用者：「HTML 不要點 csv … 那些檔案，因為只會提供 html 出去，點了會沒檔案」→ 不放原始波形連結（圖都內嵌在 HTML）
         out.append({"title": title, "verdict": v, "kvs": kvs, "image": img,
                     "caption": f"兩台實圖（輔 6104B 上／主 8208HD 下）· #{seq}", "extra_images": extra, "links": []})
     return out
+
+
+def _small(path, width=1280):
+    """報告內嵌用的小圖（JPEG，寬 ≤ 1280；存暫存資料夾，原圖不動）→ 路徑；做不到或沒變小 → 原圖"""
+    import hashlib
+    import tempfile
+    try:
+        from PIL import Image
+        d = os.path.join(tempfile.gettempdir(), "scope_wave_saver_report")
+        os.makedirs(d, exist_ok=True)
+        key = f"{os.path.abspath(path)}|{os.path.getmtime(path)}|{os.path.getsize(path)}"
+        out = os.path.join(d, hashlib.md5(key.encode("utf-8")).hexdigest() + ".jpg")
+        if not os.path.isfile(out):
+            with Image.open(path) as im:
+                im = im.convert("RGB")
+                if im.width > width:
+                    im = im.resize((width, round(im.height * width / im.width)), Image.LANCZOS)
+                im.save(out, quality=82)
+        return out if os.path.getsize(out) < os.path.getsize(path) else path
+    except Exception:  # noqa: BLE001
+        return path
 
 
 def _n7_board(b):
@@ -289,6 +316,7 @@ def _n7_kvs(n7):
             ("判定說明", n7.get("notes") or "")]     # 不用「說明」：共用報告會把「說明」當成 case 目的（u2core.casepurpose）
 
 
+N7_FFT_CAP = "示波器 FFT 實圖 · {} · {}（各路疊圖；有注入時 Zoom 到注入頻率、游標 = 注入頻率）"
 RAMP_RE = re.compile(r"t1\s*([\d.]+)\s*ms\s*Ramp\s*(up|down)", re.I)
 RST_ZOOM_PNG = "Reset觸發_VBUS.png"                 # 0.119：capture._reset_zoom 存的檔名
 RST_ZOOM_CAP = ("Reset 觸發放大（用示波器存下的波形 CSV 畫，PC 繪圖，不是示波器實圖）：上方結論；RSTn 轉態那一刻的 VBUS、"
