@@ -89,8 +89,8 @@ class Tid7NoiseGuiTest(unittest.TestCase):
         self.assertLess(lbs[0].winfo_y(), a.tv_case.winfo_rooty() - a.arb_tid.winfo_rooty())   # 在 case 表上面
         self.assertIn("T3AFG", a.v_n7.get())
         self.assertIn("M.2", a.v_n7.get())
-        self.assertIn("由主機板供電", a.v_n7.get())                               # 12-16：M.2 VIN 來自主機板
-        self.assertIn("一律由主機板供電", a.v_n7.get())                           # 0.149：M.2 一律主機板，不給選
+        self.assertRegex(a.v_n7.get(), r"N6705 CH\d → DUT VIN（DC 3.3 V")              # 0.152：M.2 改由 N6705 外供
+        self.assertNotIn("主機板", a.v_n7.get())
         self.assertIn("關注入 → 再 rescan：認不到 → link reset", a.v_n7.get())     # 0.149：流程同 All in Test
         self.assertIn("PWR_SW 重開主機", a.v_n7.get())
         self.assertGreaterEqual(lbs[0].winfo_height(), lbs[0].winfo_reqheight())  # 說明多一行也整段看得到
@@ -160,7 +160,7 @@ class Tid7NoiseGuiTest(unittest.TestCase):
             n7[js["noise7"]["freq_label"]] = (js["noise7"], os.path.dirname(p))
         self.assertEqual(sorted(n7), sorted(["Initial", "10K", "1.5M", "30M"]))
         r10, d10 = n7["10K"]
-        self.assertEqual(r10["inj_src"], "fgen")
+        self.assertEqual(r10["inj_src"], "n6705")
         self.assertIn("Idle", r10["phases"])
         vin_fft = next(f for f in r10["phases"]["Idle"]["ffts"] if f["src"] == "VIN")
         self.assertAlmostEqual(vin_fft["pc"]["amp_at_inj"], 0.06, delta=0.015)       # T3AFG 120 mVpp → 60 mVpk
@@ -191,7 +191,7 @@ class Tid7NoiseGuiTest(unittest.TestCase):
         self.assertTrue(brd and brd[-1][1] is False, "跑完 AC ripple board 沒關")
         ons = [t for t, on in fg.events if on]
         offs = [t for t, on in fg.events if not on]
-        self.assertEqual(len(ons), 2)                                    # 10K、1.5M 兩個 T3AFG 頻點（Initial、30M 不注入）
+        self.assertEqual(len(ons), 1)                                    # 只有 1.5M 用 T3AFG（10K 由 N6705 打；Initial、30M 不注入）
         for t in ons:
             b_on = max(tb for tb, on in brd if on and tb <= t)
             self.assertGreaterEqual(t - b_on, 0.5 - 0.03)
@@ -199,9 +199,10 @@ class Tid7NoiseGuiTest(unittest.TestCase):
             later = [tb for tb, on in brd if not on and tb >= t]
             if later and any(t0 < t for t0 in ons):
                 self.assertGreaterEqual(min(later) - t, 0.5 - 0.03)
-        self.assertEqual(sum(1 for _t, on in brd if on), 2)
-        self.assertAlmostEqual(r10["board"]["on_gap_s"], 0.5, delta=0.15)
-        self.assertAlmostEqual(r10["board"]["off_gap_s"], 0.5, delta=0.15)
+        self.assertEqual(sum(1 for _t, on in brd if on), 1)
+        self.assertAlmostEqual(n7["1.5M"][0]["board"]["on_gap_s"], 0.5, delta=0.15)
+        self.assertAlmostEqual(n7["1.5M"][0]["board"]["off_gap_s"], 0.5, delta=0.15)
+        self.assertNotIn("board", r10)                                  # N6705 注入不開 ripple board
         self.assertIsNone(a.bus.steady)
         self.assertIsNone(a.bus.noise)
         st = a.tv_case.item(a.tv_case.get_children()[1], "values")

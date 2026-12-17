@@ -93,11 +93,11 @@ FIELDS = {
 # 0.144（12-16 使用者：「也把 noise on test id 加入」「功能加入 scope ps UI 內」）：Test ID 7 Noise on VIN（noise7.py；
 #   每個頻點一個 case，N6705 供 VIN DC、T3AFG／N6705 注入，同 All in Test Test ID 7）
 FIELDS["SV7"] = [("vin", "VIN 標稱", VIN_DEF, "V", False),
-                 # 0.146 → 0.149（12-17 使用者：「M2 一律主版供電」）：VIN 誰供電不給選：M.2 主機板、U.2 N6705（② 輸出通道）
+                 # 0.152（12-17 使用者：「改為外供6705 跟u2 一樣」）：VIN 誰供電不給選：M.2、U.2 都是 N6705（② 輸出通道）
                  ("freq", "注入頻率", "Initial/1K/1.5K/2.2K/3.3K/4.7K/6.8K/10K/15K/22K/33K/47K/68K/100K/150K/220K/330K/470K/680K/"
                                     "1M/1.5M/2.2M/3.3M/4.7M/6.8M/10M/13M/15M/18M/20M", "", True),
                  ("fg_mv", "T3AFG Vpp mV（空白＝預設）", "", "", False),
-                 ("n_mv", "N6705 Vpp mV（U.2 ≤150k）", "", "", False),
+                 ("n_mv", "N6705 Vpp mV（≤150k）", "", "", False),
                  ("gain", "注入增益", "1", "", False),
                  ("dwell", "每頻點停留", "5s", "s", False),
                  ("wl", "Workload（1 跑 fio／0 只 Idle）", "1", "", False),
