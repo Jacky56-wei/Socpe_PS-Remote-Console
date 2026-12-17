@@ -11,6 +11,17 @@
 
 ## 更新紀錄
 
+## 0.153 Test ID 7：新增「AC ripple board 單獨供 VIN」（2026-12-17）
+
+使用者 12-17：「接下來測ripple out 至vin」「ripple board 是self power supply」。N6754A 正弦只到 10 kHz → 10 kHz 以上改由 ripple board 供電＋T3AFG。
+
+- 新參數「VIN 供電（1 N6705／2 ripple board）」，預設 1；2 只限 M.2（3.3 V）。
+- 選 2：開始先關 N6705 ② 通道 → ripple board relay 吸合供 DUT，**整輪不放開**；每個頻點只開關 T3AFG，1 kHz–20 MHz 全由 T3AFG 打。結束後 relay 保持吸合（DUT 繼續有電）。
+- 重開主機時用 relay 讓 DUT 斷電 → 停 → 上電。
+- 保護：N6705 沒連線、relay CH 填 0 → 不開始；VIN 平均超出 3.3 V ±5 %、或量不到 VIN → 停止。
+- 「注入增益」：12-17 空載 1K 量到約 0.49，其他頻率要實測。
+- 測試：`tests/test_noise7.py` 多 4 個。**未實機**；All in Test 還沒有這個模式。
+
 ## 0.152 Test ID 7：M.2 VIN 改由 N6705 外供，流程跟 U.2 一樣（2026-12-17）
 
 使用者 12-17：「改為外供6705 跟u2 一樣」（取消 0.149「M2 一律主版供電」）。同 All in Test 0.339，**兩邊要一起更新**。

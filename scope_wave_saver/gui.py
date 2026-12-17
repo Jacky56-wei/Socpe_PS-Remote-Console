@@ -1590,8 +1590,9 @@ class WaveSaverUI(tk.Tk):
         """Test ID 7 VIN 誰供電（說明列用；0.152 M.2、U.2 都是 N6705）"""
         from . import noise7 as NZ
         sup, ch = NZ.vin_supply(p, self._arb_sel_ch())
-        if sup == "mb":
-            return f"M.2 DUT VIN 一律由主機板供電（M.2 槽 3.3 V；N6705 CH{self._arb_sel_ch()} 開始時關掉、整輪不輸出）"
+        if sup == "rb":
+            return (f"AC ripple board 輸出 → DUT VIN（單獨供電，relay 整輪保持吸合）；N6705 CH{self._arb_sel_ch()} 開始時關掉，"
+                    "線要從 VIN 拔掉，不能並聯")
         return f"N6705 CH{ch} → DUT VIN（DC {NZ.vin_of(p):g} V，整輪一直有電、測試主機開著）"
 
     def _n7_text(self):

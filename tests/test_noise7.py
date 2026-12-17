@@ -393,7 +393,7 @@ class VinSupplyTest(unittest.TestCase):
         for vin in ("3.3", "12"):
             self.assertEqual(NZ.vin_supply(_p(vin=vin, vsrc="主機板"), 1), ("n6705", 1))
             self.assertEqual(NZ.vin_supply(_p(vin=vin), 3), ("n6705", 3))
-            self.assertFalse(NZ.mb_vin(_p(vin=vin)))
+            self.assertFalse(NZ.rb_vin(_p(vin=vin)))
         from scope_wave_saver import arbtpl as AT
         self.assertNotIn("vsrc", [f[0] for f in AT.FIELDS["SV7"]])
 
@@ -504,6 +504,78 @@ class VinSupplyTest(unittest.TestCase):
         self.assertEqual(cap._arb_end, {1: 12.0})
         self.assertFalse(cap._n7_mb())
         self.assertEqual(cap._end_nominal(), {1: 12.0})
+
+    # ---- 0.153（12-17 使用者：「接下來測ripple out 至vin」）：AC ripple board 單獨供 VIN
+    def _rb(self, **kw):
+        from unittest import mock
+        cap = self._cap("3.3")
+        p = cap.cfg["arb"]["chans"][0]["p"]
+        p.update(dict(sup="2", brd="2", freq="Initial/1K/20M/30M", gain="0.5"), **kw)
+        cap.board, cap._env_snap = [], lambda *_a: None
+        cap.board_fn = lambda on, log: cap.board.append((on, "OUTP OFF,(@1)" in cap.psu.sent)) or "CH2"
+        cap.fg = mock.Mock(up=True)
+        cap.fg.wait_up.return_value = True
+        return cap, p
+
+    def test_rb_sources_and_text(self):
+        p = _p(vin="3.3", sup="2", gain="0.5")
+        self.assertEqual(NZ.vin_supply(p, 1), ("rb", None))
+        cs = {c["freq_label"]: c for c in NZ.tid_cases(p)}
+        for k in ("1K", "10K", "150K", "20M"):                              # 全頻 T3AFG（N6705 沒供電，不能由它打）
+            self.assertEqual((cs[k]["src"], round(cs[k]["vpp_v"], 3)), ("fgen", 0.12), k)
+        self.assertIsNone(NZ.source(30e6, p)[0])
+        self.assertIn("AC ripple board 單獨供電", NZ.freq_line(p))
+        self.assertFalse(NZ.rb_vin(_p(vin="12", sup="2")))                 # U.2 12 V 不可用 3.3 V 的板子供電
+        self.assertEqual(NZ.tid_cases(_p(vin="12", sup="2"))[1]["src"], "n6705")
+
+    def test_rb_run_holds_relay_and_n6705_off(self):
+        from unittest import mock
+        cap, p = self._rb()
+        with mock.patch.object(NZ, "RB_CHECK_S", 0):
+            NZ.run_begin(cap)
+        self.assertEqual(cap.board, [(True, True)])                        # 先關 N6705 才吸合；開始前不先關板子
+        self.assertFalse([c for c in cap.psu.sent if c.startswith(("VOLT ", "OUTP ON"))], cap.psu.sent)
+        case = next(c for c in NZ.tid_cases(p) if c["freq_label"] == "1K")
+        res = {}
+        self.assertTrue(NZ._inject_on(cap, cap._n7, case, res))
+        NZ._inject_off(cap, cap._n7, why="t", res=res)
+        self.assertEqual(cap.board, [(True, True)])                        # 每個頻點只開關 T3AFG，DUT 不斷電
+        self.assertFalse(NZ._vin_back(cap, cap._n7, 2))
+        self.assertEqual(cap._end_nominal(), {})                           # 結束 N6705 不可回 3.3 V（會並聯）
+        self.assertIsNone(cap._dut_park_chans())
+        cap.cfg["arb"]["off_s"] = 0
+        self.assertIn("ripple board OFF", cap._dut_cycle_fn()())           # 重開主機：DUT 用 relay 上下電
+        self.assertEqual([b[0] for b in cap.board], [True, False, True])
+        self.assertIn("ripple board OFF", cap._dut_zero_now())
+        NZ.run_end(cap)
+        self.assertTrue(cap.board[-1][0])                                  # 結束 DUT 繼續有電
+        self.assertFalse([c for c in cap.psu.sent if c.startswith(("VOLT ", "OUTP ON"))], cap.psu.sent)
+
+    def test_rb_refuses_unsafe(self):
+        from unittest import mock
+        cap, _p1 = self._rb(brd="0")
+        with self.assertRaisesRegex(RuntimeError, "不能填 0"):
+            NZ.run_begin(cap)
+        cap, _p1 = self._rb()
+        cap.psu.up = False                                                # N6705 沒連線 → 不知道有沒有關
+        with mock.patch.object(NZ, "RB_CHECK_S", 0), self.assertRaisesRegex(RuntimeError, "不能並聯"):
+            NZ.run_begin(cap)
+        self.assertEqual(cap.board, [])
+        t = [0.0, 1.0]
+        self.assertAlmostEqual(NZ.rb_vin_check({"vin": 3.3}, {"VIN": (t, [3.29, 3.30], "B", 1)}), 3.295)
+        for bad in ({"VIN": (t, [3.0, 3.1], "B", 1)}, {"VIN": (t, [3.6, 3.6], "B", 1)}, {}):
+            with self.assertRaises(RuntimeError):
+                NZ.rb_vin_check({"vin": 3.3}, bad)
+
+    def test_rb_wiring(self):
+        from scope_wave_saver import wiringspec as WS
+        cfg = {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="3.3", sup="2")}], "nsweep": 30}}
+        sp = WS.build_spec(cfg)
+        self.assertIn("輸出 OFF", next(g for g in sp["groups"] if g.get("name") == "N6705C")["lines"][0][0])
+        self.assertTrue(any("兩路 3.3 V 不能並聯" in n for n in sp["notes"]), sp["notes"])
+        txt = "\n".join(x for _t, ls in WS.guide_sections(cfg) for x in ls)
+        self.assertIn("ripple out → ", txt)
+        self.assertNotIn("隔直電容", txt)
 
     def test_n6705_sine_limits(self):
         """12-17 實機：N6754A 正弦上限 10 kHz → 150K 回 -222 → 這點 N/A、回 VIN DC，不整輪停掉；別的錯誤照丟"""

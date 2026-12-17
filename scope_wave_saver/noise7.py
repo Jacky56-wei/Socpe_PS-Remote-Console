@@ -121,18 +121,21 @@ def vpp_over(p):
 
 
 def vin_supply(p, ch_default=1):
-    """VIN 誰供電 → ("n6705", ② 輸出通道)。0.152（12-17 使用者：「改為外供6705 跟u2 一樣」）：M.2、U.2 都由 N6705 供
-    （0.149 的「M2 一律主版供電」取消；ripple board 自帶 3.3 V，跟主機板並聯會把 ripple 吃掉）"""
-    return ("mb", None) if mb_vin(p) else ("n6705", int(ch_default or 1))
+    """VIN 誰供電 → ("n6705", ② 輸出通道)；("rb", None) = AC ripple board 單獨供電（0.153，參數「VIN 供電」填 2，只限 M.2）"""
+    return ("rb", None) if rb_vin(p) else ("n6705", int(ch_default or 1))
 
 
-def mb_vin(p):
-    """VIN 由主機板供電（N6705 不輸出）？0.152 起一律 False；要改回主機板供電只改這裡"""
-    return False
+def rb_vin(p):
+    """VIN 由 AC ripple board 單獨供電（板子自己就是 3.3 V 電源，12-17 實測 3.294 V）？→ 整輪 relay 保持吸合、N6705 輸出 OFF、
+    全頻由 T3AFG 打。只限 M.2：U.2 是 12 V"""
+    return str((p or {}).get("sup", "1")).strip() == "2" and vin_of(p) < 6.0
 
 
 def source(freq_hz, p):
     """→ (來源 "n6705"／"fgen"／None, 注入目標 Vpp V)（vinsv.id7_source：≤ 150 kHz N6705、以上 T3AFG）"""
+    if rb_vin(p) and freq_hz is not None:                   # 0.153：N6705 沒供電 → ≤ 20 MHz 都由 T3AFG
+        S = _SV()
+        return ("fgen", S.id7_vpp(vin_of(p), *vpp_over(p))[1] * 1e-3) if float(freq_hz) <= S.ID7_FG_MAX_HZ else (None, None)
     return _SV().id7_source(freq_hz, vin_of(p), *vpp_over(p))
 
 
@@ -175,6 +178,9 @@ def freq_line(p):
         fmax, nmax = S.ID7_FG_MAX_HZ / 1e6, S.ID7_N6705_MAX_HZ / 1e3
         fg = f"由 T3AFG 正弦 {f_mv:g} mVpp 經 AC ripple board 疊到 VIN"
         tail = f"> {fmax:g} MHz 不注入（N/A）"
+        if rb_vin(p):
+            return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；1 kHz – {fmax:g} MHz 全頻由 T3AFG 打 "
+                    f"{f_mv:g} mVpp（VIN 上的目標，÷ 注入增益 {gain(p):g}）；{tail}")
         ff = "M.2" if vin < 6.0 else "U.2"
         return (f"{ff}（VIN {vin:g} V）：1 kHz – {nmax:g} kHz 由 N6705 ARB 正弦 {n_mv:g} mVpp（VIN 標稱為偏移）；"
                 f"{nmax:g} kHz – {fmax:g} MHz {fg}；{tail}")
@@ -622,11 +628,15 @@ def baseline(cap, st, seq, prog):
             waves, _f, _p, _s, _t, s_ok = _shot(cap, seq, f"原始 FFT {k + 1}／{B.SHOTS}", folder, "ID07_Baseline_", prog,
                                                 main=True, save=k == 0)
             fs_check(cap, st, waves)
+            if st.get("rb"):
+                vm = rb_vin_check(st, named(waves, cap.cfg["chans"], ms.model, ss.model))
+                if k == 0:
+                    cap.log(f"ripple board 供電：VIN 平均 {vm:.3f} V（{st['vin']:g} V ±{RB_TOL * 100:g} % 內）")
             shots.append(spectra(named(waves, cap.cfg["chans"], ms.model, ss.model), read_scope(cap, st, s_ok)))
         except Stopped:
             raise
         except Exception as e:  # noqa: BLE001
-            if cap.stop_evt.is_set():
+            if cap.stop_evt.is_set() or (st.get("rb") and "ripple board 供" in str(e)):
                 raise
             cap.log(f"⚠ 原始 FFT 第 {k + 1} 次擷取失敗：{type(e).__name__}: {e}")
             for ln in (ms, ss):
@@ -1129,7 +1139,7 @@ def run_begin(cap):
     vin = vin_of(p)
     sup, ch = vin_supply(p, ch0)
     ch = ch or ch0
-    st = {"p": p, "ch": ch, "vin": vin, "mb": sup == "mb", "tb": {}, "base": None, "skip": tuple(), "lim": atten_limit(p),
+    st = {"p": p, "ch": ch, "vin": vin, "mb": sup == "rb", "rb": sup == "rb", "tb": {}, "base": None, "skip": tuple(), "lim": atten_limit(p),
           "freqs": [f for _n, f, _l in cases(p) if f], "dwell": dwell_s(p), "wl": wl_on(p), "fg_on": False, "n6705_sin": False,
           "brd": board_ch(p), "brd_gap": board_gap(p), "brd_on": None, "fft": None, "results": []}
     cap._n7 = st
@@ -1145,6 +1155,8 @@ def run_begin(cap):
     if "fgen" in srcs:
         if fg is None or not fg.wait_up(15.0, cap.stop_evt):
             raise RuntimeError("Test ID 7：這些頻點要用訊號產生器 T3AFG 注入，但 T3AFG 沒有連線（① 儀器連線 → T3AFG）")
+    if st["rb"] and st["brd"] is None:
+        raise RuntimeError("Test ID 7：VIN 由 ripple board 供電時，「AC ripple board relay CH」不能填 0（要用它開 DUT 的電）")
     if fg is not None and fg.up:
         try:
             fg.call(lambda d: d.output(False))
@@ -1155,14 +1167,15 @@ def run_begin(cap):
         if getattr(cap, "board_fn", None) is None:
             raise RuntimeError(f"Test ID 7：AC ripple board relay 設 CH{st['brd']}，但沒有 USB 繼電器可用（④ 測試主機／繼電器沒連；"
                                "不控制請把「AC ripple board relay CH」填 0）")
-        cap.log(f"AC ripple board relay CH{st['brd']}（COM–NO，吸合 = ON）：T3AFG 注入的頻點 ripple board 先開、{st['brd_gap']:g} s 後 "
-                f"T3AFG 輸出 ON；關的時候 T3AFG 先關、{st['brd_gap']:g} s 後 ripple board 關；N6705 注入、Initial 不開")
+        cap.log(f"AC ripple board relay CH{st['brd']}（COM–NO，吸合 = ON）：" + ("整輪保持吸合供 DUT VIN，只開關 T3AFG" if st["rb"] else f"T3AFG 注入的頻點 ripple board 先開、{st['brd_gap']:g} s 後 "
+                f"T3AFG 輸出 ON；關的時候 T3AFG 先關、{st['brd_gap']:g} s 後 ripple board 關；N6705 注入、Initial 不開"))
         if cap.stop_evt.wait(st["brd_gap"]):              # 剛關 T3AFG → 隔一段再關 ripple board（同關的順序）
             pass
-        _board(cap, st, False, why="開始前確認 OFF")
+        if not st["rb"]:                                  # ripple board 供電：可能正在供 DUT，不先關
+            _board(cap, st, False, why="開始前確認 OFF")
     else:
         cap.log("AC ripple board relay：0（不控制）")
-    if "fgen" in srcs:
+    if "fgen" in srcs and not st["rb"]:
         cap.log("⚠ " + getattr(_SV(), "ID7_BOARD_DC_NOTE", "AC ripple board 輸出自帶 DC，跟 N6705 並聯會把 ripple 壓小"))
     for ln in (cap.links["master"], cap.links["slave"]):
         try:
@@ -1175,15 +1188,8 @@ def run_begin(cap):
     mem_setup(cap, st)
     fft_setup(cap, st)
     _run_info_fix(cap)
-    if st["mb"]:                                       # 12-16「驗證 m2 時，還是 vin 要來自主機板」
-        if cap.psu is not None and cap.psu.up:          # N6705 不供 VIN：② 輸出通道關掉（不跟主機板搶；轉接板沒切到主機板供電會認不到碟）
-            try:
-                cap.psu.call(lambda d: N.abort(d, [ch0], output_off=True))
-            except Exception as e:  # noqa: BLE001
-                cap.log(f"⚠ N6705 CH{ch0} 關輸出失敗：{e}")
-        cap._arb_end.pop(ch0, None)
-        cap.log(f"VIN 由主機板供電（{'M.2 槽 3.3 V' if vin < 6 else '主機板／背板'}；N6705 CH{ch0} 輸出 OFF、整輪不輸出）："
-                "T3AFG 經 AC ripple board 把正弦疊到主機板的 VIN 上；測試主機開著，DUT 跟主機一起有電")
+    if st["rb"]:
+        _rb_on(cap, st, ch0)
     elif cap.psu is not None and cap.psu.up:
         v = cap.psu.call(lambda d: N.set_dc(d, ch, vin, output=True))
         cap._arb_end[ch] = vin
@@ -1196,6 +1202,46 @@ def run_begin(cap):
     bus = sim_bus(cap)
     if bus is not None:
         bus.steady = {"vin": vin, "noise": None}
+
+
+def _rb_on(cap, st, ch):
+    """0.153 VIN 由 ripple board 供電：N6705 輸出 OFF → 等 1 s → relay 吸合（兩路 3.3 V 不能並聯）"""
+    from . import n6705 as N
+    if cap.psu is None or not cap.psu.up:
+        raise RuntimeError("Test ID 7：VIN 由 ripple board 供電，但 N6705 沒連線 → 無法確認它已經關掉（兩路 3.3 V 不能並聯）")
+    cap.psu.call(lambda d: N.abort(d, [ch], output_off=True))
+    cap._arb_end.pop(ch, None)
+    cap.stop_evt.wait(RB_CHECK_S)                         # N6705 輸出電容放掉再接另一路
+    cap.log(f"N6705 CH{ch} 輸出 OFF（整輪不輸出）→ AC ripple board 單獨供 DUT VIN；N6705 的線不要再接在 VIN 上，轉接板不要切到主機板供電")
+    if not _board(cap, st, True, why="供 DUT VIN，整輪保持吸合"):
+        raise RuntimeError("Test ID 7：AC ripple board relay 開不了 → DUT 沒有電")
+
+
+RB_CHECK_S = 1.0
+RB_TOL = 0.05            # VIN 平均超出標稱 ±5 % → 停止（M.2 3.3 V ±5 %；ripple board 帶不動或設錯電壓）
+
+
+def rb_vin_check(st, waves_named):
+    """ripple board 供電：這次擷取的 VIN 平均在標稱 ±5 % 內？→ 說明；不合 → RuntimeError（停止，保護 DUT）；量不到 VIN → RuntimeError"""
+    w = (waves_named or {}).get("VIN")
+    if w is None:
+        raise RuntimeError("Test ID 7：VIN 由 ripple board 供電，但 6104B C1 VIN 沒開 → 看不到電壓，停止")
+    m = float(np.mean(w[1]))
+    if abs(m - st["vin"]) > RB_TOL * st["vin"]:
+        raise RuntimeError(f"Test ID 7：ripple board 供的 VIN 平均 {m:.3f} V，超出 {st['vin']:g} V ±{RB_TOL * 100:g} % → 停止"
+                           "（板子帶不動 DUT 電流，或輸出電壓不對）")
+    return m
+
+
+def rb_cycle(cap):
+    """重開主機時 DUT 也斷電再上電：ripple board OFF → 停 off_s（PLP 放電）→ ON"""
+    st = cap._n7
+    hold = float((cap.cfg.get("arb") or {}).get("off_s", 5.0))
+    if not _board(cap, st, False, why="重開主機：DUT 斷電"):
+        return "ripple board 關不掉，DUT 沒斷電"
+    cap.stop_evt.wait(hold)
+    _board(cap, st, True, why="重開主機：DUT 上電")
+    return f"⏬ 主機斷電期間 DUT 也上下電：ripple board OFF {hold:g} s → ON"
 
 
 def _run_info_fix(cap):
@@ -1215,11 +1261,14 @@ def _run_info_fix(cap):
 
 
 def run_end(cap):
-    """結束（含停止／錯誤）：T3AFG 輸出 OFF、N6705 停正弦回 VIN DC、時基還原、示範 SimBus 回一般模式"""
+    """結束（含停止／錯誤）：T3AFG 輸出 OFF、（0.153 ripple board 供電：relay 保持吸合，DUT 繼續有電）N6705 停正弦回 VIN DC、時基還原、示範 SimBus 回一般模式"""
     from .capture import _num
     st = getattr(cap, "_n7", None) or {}
     _inject_off(cap, st, why="結束")
-    if st.get("brd") is not None and st.get("brd_on") is not False:   # 狀態不確定（開始前關失敗等）→ 結束再關一次
+    if st.get("rb"):
+        if st.get("brd_on"):
+            cap.log(f"AC ripple board relay CH{st['brd']} 保持吸合：DUT 繼續有電（要斷電或改線前，請先關主機、再關 ripple board）")
+    elif st.get("brd") is not None and st.get("brd_on") is not False:   # 狀態不確定（開始前關失敗等）→ 結束再關一次
         _board(cap, st, False, why="結束確認 OFF")
     fft_restore(cap, st)
     mem_restore(cap, st)
@@ -1287,7 +1336,7 @@ def _inject_off(cap, st, why="", res=None):
             t_fg_off = time.monotonic()
         except Exception as e:  # noqa: BLE001
             cap.log(f"⚠ T3AFG 關輸出失敗（{why}）：{e} — 請手動關 T3AFG 輸出")
-    if st.get("brd_on"):                                   # 12-16：T3AFG 先關 → 間隔 → ripple board 關（停止中也照等，不搶快）
+    if st.get("brd_on") and not st.get("rb"):              # 0.153：ripple board 供電時不能關；12-16：T3AFG 先關 → 間隔 → ripple board 關（停止中也照等，不搶快）
         if t_fg_off is not None:
             time.sleep(max(0.0, st.get("brd_gap", BRD_GAP_DEF) - (time.monotonic() - t_fg_off)))
         if _board(cap, st, False, why=why) and res is not None and t_fg_off is not None:
@@ -1321,7 +1370,7 @@ def _inject_on(cap, st, case, res):
             res["na"] = f"{e} → 不注入（N/A）"
             return False
         cap.fg.call(lambda d: d.program(f, out))
-        if st.get("brd") is not None:                      # 12-16：ripple board 先開 → 間隔 0.5 s → T3AFG 輸出 ON
+        if st.get("brd") is not None and not st.get("rb"): # 12-16：ripple board 先開 → 間隔 0.5 s → T3AFG 輸出 ON
             _board(cap, st, True, why=f"{case['freq_label']} 注入前")
             t_b = time.monotonic()
             if cap.stop_evt.wait(st["brd_gap"]):
@@ -1329,7 +1378,7 @@ def _inject_on(cap, st, case, res):
                 raise Stopped()
         cap.fg.call(lambda d: d.output(True))
         st["fg_on"] = True
-        if st.get("brd") is not None:
+        if st.get("brd") is not None and not st.get("rb"):
             res["board"] = {"ch": st["brd"], "gap_s": st["brd_gap"], "on_gap_s": round(time.monotonic() - t_b, 3)}
         cap.log(f"T3AFG 正弦 {case['freq_label']}（{f:g} Hz）{out * 1e3:g} mVpp 輸出 ON（VIN 目標 {vpp * 1e3:g} mVpp ÷ 增益 {gain(p):g}）")
         return True
@@ -1435,7 +1484,7 @@ VIN_BACK_S = 3.0          # N6705 VIN 被關掉後補回 → 等 DUT 上電再�
 
 def _vin_back(cap, st, seq):
     """0.146：N6705 供 VIN 時（U.2），中途 PWR_SW 救主機會把 N6705 設 0 V（_dut_zero_now，主機斷電時 DUT 先斷電）
-    → 之後的頻點 DUT 都沒電。每個頻點開始前看 N6705 該通道是不是還在 VIN，不是就補回 DC、等 VIN_BACK_S。主機板供電不動"""
+    → 之後的頻點 DUT 都沒電。每個頻點開始前看 N6705 該通道是不是還在 VIN，不是就補回 DC、等 VIN_BACK_S。ripple board 供電不動"""
     if st.get("mb") or cap.psu is None or not getattr(cap.psu, "up", True):
         return False
     ch, vin = st["ch"], st["vin"]
@@ -1479,7 +1528,7 @@ def run_case(cap, seq, n_tot):
     res = {"case": int(case["case"]), "freq_hz": case["freq_hz"], "freq_label": case["freq_label"], "point": case["point"],
            "rec": NA, "notes": "", "phases": {}, "skip": list(st.get("skip") or ()), "inj_src": case["src"],
            "inj_target_mv": tgt, "inj_text": "不注入（基準）" if case["freq_hz"] is None else src_text(case["src"], case["vpp_v"] or 0),
-           "vin_src": ("主機板供電（N6705 不輸出）" if st.get("mb") else f"N6705 CH{st['ch']} DC {st['vin']:g} V"),
+           "vin_src": ("AC ripple board 單獨供電（N6705 不輸出）" if st.get("rb") else f"N6705 CH{st['ch']} DC {st['vin']:g} V"),
            "wl_name": WL_NAME if st["wl"] else "Idle"}
     folder = os.path.join(cap.run_dir, cap._seq_folder(seq))
     os.makedirs(folder, exist_ok=True)
@@ -1524,6 +1573,8 @@ def run_case(cap, seq, n_tot):
             fs_check(cap, st, waves)
             files += fl
             sigs = named(waves, c["chans"], ms.model, ss.model)
+            if st.get("rb"):
+                rb_vin_check(st, sigs)
             d = measure(sigs, case["freq_hz"] if injected else None, skip=st.get("skip"), limit_db=st.get("lim"),
                         base=st.get("base") if injected else None, scope=read_scope(cap, st, s_ok))
             if st.get("fft"):                                         # 示波器 FFT 疊圖（Zoom 到注入頻率；All in Test 同一張）
