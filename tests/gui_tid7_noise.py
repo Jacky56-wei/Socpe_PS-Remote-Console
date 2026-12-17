@@ -106,7 +106,7 @@ class Tid7NoiseGuiTest(unittest.TestCase):
                 self.assertTrue(self._shown(w) or not str(w.cget("text") if w.winfo_class() == "TLabel" else "x"),
                                 f"參數欄沒顯示：{w}")
         self.assertIn("示波器 F1–F8", a.v_n7.get())                                # 0.150
-        self.assertIn("原始 FFT", a.v_n7.get())
+        self.assertIn("沒打 noise 的基準", a.v_n7.get())
         self.assertIn("AC ripple board", a.v_n7.get())
         self.assertIn("CH2", a.v_n7.get())
         # 0.149：舊設定檔留下的「VIN 供電」值不讀、不擋
