@@ -105,6 +105,8 @@ class Tid7NoiseGuiTest(unittest.TestCase):
             if w.winfo_class() in ("TEntry", "TLabel"):
                 self.assertTrue(self._shown(w) or not str(w.cget("text") if w.winfo_class() == "TLabel" else "x"),
                                 f"參數欄沒顯示：{w}")
+        self.assertIn("示波器 F1–F8", a.v_n7.get())                                # 0.150
+        self.assertIn("原始 FFT", a.v_n7.get())
         self.assertIn("AC ripple board", a.v_n7.get())
         self.assertIn("CH2", a.v_n7.get())
         # 0.149：舊設定檔留下的「VIN 供電」值不讀、不擋
@@ -162,7 +164,11 @@ class Tid7NoiseGuiTest(unittest.TestCase):
         self.assertIn("Idle", r10["phases"])
         vin_fft = next(f for f in r10["phases"]["Idle"]["ffts"] if f["src"] == "VIN")
         self.assertAlmostEqual(vin_fft["pc"]["amp_at_inj"], 0.06, delta=0.015)       # T3AFG 120 mVpp → 60 mVpk
-        self.assertIn("base", vin_fft)                                                # 對 Case 00 原始 FFT
+        self.assertEqual(vin_fft["base"]["by"], "示波器 FFT")                           # 0.150：示波器 FFT 對原始 FFT
+        self.assertGreater(vin_fft["base"]["delta_db"], 10)
+        self.assertEqual(len([x for x in os.listdir(os.path.join(run, "原始FFT")) if x.endswith(".csv")]), 11)
+        self.assertTrue(os.path.isfile(os.path.join(run, "ID07_FFT_compare.csv")))
+        self.assertEqual(a.cap.links["master"].dev.math[("F1", "VIEW")], "False")       # 跑完 F 還原
         self.assertIsNotNone(r10["vin_vpp_mv"])
         self.assertTrue(str(r10.get("inj_ok", "")).startswith("到位"), r10.get("inj_ok"))
         self.assertTrue(glob.glob(os.path.join(d10, "*FFT_Idle.png")))

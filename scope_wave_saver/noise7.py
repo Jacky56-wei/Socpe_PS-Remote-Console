@@ -7,12 +7,14 @@
     2. 注入（vinsv.id7_source）：M.2 全頻 T3AFG 正弦 120 mVpp 經 AC ripple board 疊到 VIN（VIN 本身由 N6705 供 DC）；
        U.2 ≤ 150 kHz N6705 ARB 正弦 960 mVpp（VIN 為偏移）、150 kHz–20 MHz T3AFG 150 mVpp；> 20 MHz 不注入（N/A）
     3. 每頻點停留（預設 5 s）→ 兩台示波器 2 ms/div 強制擷取（Idle）→ 讀 11 路（12 路扣 IBUS）波形
+       → 0.150（12-17 使用者：「Scopewave 同步 all in test」）：示波器數學通道 F1–F8 = FFT(各路)（畫面看得到）讀回注入頻率處振幅，
+         本機 FFT 對照；參數「FFT」填 0 = 只用本機 FFT
        → 每路本機 FFT（Hann 窗、V-peak，同 id7fft.pc_spectrum／analyze）注入頻率處振幅、相對 VIN 衰減 dB、
          Vpp／DC Mean／Minimum／Ripple 頻率（同 vinsv.id7_wave_stats）；VIN 實測 Vpp 對注入目標 0.5–1.5 倍（vinsv.id7_inject_check）
     4. Workload（選用，預設開）：測試主機背景跑 fio Seq Write 128K QD32（DUT 裸碟；有分割區／掛載點 = 系統碟 → 不跑）
        → 再擷取一次＋FFT → 停 fio、讀 JSON（vinsv.ID7_WL_STOP／id7_fio_parse）
     5. 噪訊中主機開著 rescan 認碟（PCIe link 速度／寬度、SMART）→ 關注入 → 下一個頻點
-  對原始 FFT：Case 00 Initial（Idle）各路在本輪每個注入頻率處的振幅 → 注入後增量 dB（只記錄）
+  對原始 FFT（0.150 同 All in Test id7base）：第一個頻點前，沒注入、沒跑 Workload 各路 FFT 連抓 3 次平均 → 注入後增量 dB（只記錄）
 報告用 vinsv.id7_official_tables／_id7_fft_table（results 結構同 All in Test _id7_run）。
 """
 from __future__ import annotations
@@ -220,6 +222,11 @@ def wl_on(p):
     return str((p or {}).get("wl", "1")).strip().lower() not in ("0", "off", "no", "n", "否", "不跑", "")
 
 
+def scope_fft_on(p):
+    """0.150：1（預設）= 示波器 F1–F8 開 FFT（同 All in Test 預設）；0 = 只用本機 FFT"""
+    return str((p or {}).get("fft", "1")).strip().lower() not in ("0", "off", "no", "n", "否", "本機", "pc")
+
+
 def atten_limit(p):
     v = num((p or {}).get("att"), None)
     return v if v and v > 0 else None
@@ -336,10 +343,11 @@ def stats(t, y):
             "ripple_hz": analyze(sp).get("f_peak") if sp is not None else None}
 
 
-def measure(sigs, f_inj, skip=(), limit_db=None, base=None):
+def measure(sigs, f_inj, skip=(), limit_db=None, base=None, scope=None):
     """一次擷取（一段 Idle／Workload）→ {"ffts": [...], "vpp": {電源軌: mVpp}, "stats": {訊號: {...}}}；
     ffts 結構同 id7fft.measure_plan 本機分析模式（給 vinsv 報告表）＋ 相對 VIN 衰減（atten_db／limit_db／verdict）
-    ＋ 對原始 FFT（base = {訊號: {Hz: 振幅}}，Case 00 Initial 那次量的）"""
+    ＋ 對原始 FFT（base = id7base.average 的結果）
+    scope（0.150）= read_scope() 的結果 {訊號: {"slot", "spec": (f, a) or None, "unit", "err"}}；None = 只用本機 FFT"""
     ffts, vpp, st, specs = [], {}, {}, {}
     for s in FFT_SIGS:
         if s in (skip or ()):
@@ -357,6 +365,15 @@ def measure(sigs, f_inj, skip=(), limit_db=None, base=None):
              "pc": analyze(sp, f_inj) if sp is not None else {}}
         if sp is None:
             f["err"] = f"讀回示波器 {sid} C{ch} 波形不足（點數 < 16）→ 本機 FFT N/A"
+        if scope is not None:                               # 0.150：示波器 FFT 為主（結構同 id7fft._measure_one）
+            f.pop("mode", None)
+            x = scope.get(s) or {"err": "示波器 FFT 沒有這個訊號"}
+            f["slot"], f["unit"] = x.get("slot"), x.get("unit") or ""
+            if x.get("spec") is not None:
+                f["scope"] = analyze(x["spec"], f_inj)
+                f.pop("err", None)
+            else:
+                f["err"] = x.get("err") or "示波器 FFT 沒有讀值"
         ffts.append(f)
         x = stats(t, y)
         if x:
@@ -370,22 +387,27 @@ def measure(sigs, f_inj, skip=(), limit_db=None, base=None):
 
 
 def atten(ffts, limit_db=None):
-    """相對 VIN 衰減（本機 FFT）：20·log10(A_VIN ÷ A_rail)；limit_db 有設 → PASS／FAIL，沒設 → 只算不判（verdict ""）"""
+    """相對 VIN 衰減：20·log10(A_VIN ÷ A_rail)；limit_db 有設 → PASS／FAIL，沒設 → 只算不判（verdict ""）。
+    0.150：VIN 和這一路都有示波器 FFT（單位相同）→ 用示波器的；缺一邊 → 兩邊都用本機 FFT（不混比）"""
     import math
     vin = next((f for f in ffts if f.get("src") == ATTEN_REF), None)
-    v = (vin or {}).get("pc", {}).get("amp_at_inj") if vin else None
+    v_pc = ((vin or {}).get("pc") or {}).get("amp_at_inj")
+    v_sc, v_u = ((vin or {}).get("scope") or {}).get("amp_at_inj"), (vin or {}).get("unit") or ""
     bad = []
     for f in ffts:
         f["limit_db"], f["atten_db"], f["verdict"] = limit_db, None, ""
         if f.get("skip") or f.get("src") == ATTEN_REF or not f.get("f_inj"):
             continue
-        a = (f.get("pc") or {}).get("amp_at_inj")
-        if a is None or v is None or a <= 0 or v <= 0:
+        a, v = (f.get("scope") or {}).get("amp_at_inj"), v_sc
+        db = "db" in v_u.lower()
+        if a is None or v is None or (f.get("unit") or "") != v_u or (not db and (a <= 0 or v <= 0)):
+            a, v, db = (f.get("pc") or {}).get("amp_at_inj"), v_pc, False
+        if a is None or v is None or (not db and (a <= 0 or v <= 0)):
             if limit_db is not None:
                 f["verdict"] = NA
                 f["why"] = f"沒有 {ATTEN_REF} FFT 讀值，無法算衰減" if v is None else "沒有讀值"
             continue
-        f["atten_db"] = 20.0 * math.log10(v / a)
+        f["atten_db"] = float(v - a) if db else 20.0 * math.log10(v / a)
         if limit_db is not None:
             f["verdict"] = "PASS" if f["atten_db"] >= limit_db else "FAIL"
             if f["verdict"] == "FAIL":
@@ -393,38 +415,176 @@ def atten(ffts, limit_db=None):
     return bad
 
 
-def base_amps(sigs, freqs):
-    """Case 00 Initial（沒注入）：各訊號在本輪每個注入頻率處的振幅 → {訊號: {Hz: V}}（只存數字，不留整段頻譜）"""
-    out = {}
-    for s, (t, y, _sid, _ch) in (sigs or {}).items():
-        sp = spectrum(t, y)
-        if sp is None:
-            continue
-        out[s] = {float(f): amp_at(sp, f)[1] for f in freqs if f}
-    return out
+def _BS():
+    """All in Test u2core.id7base（原始 FFT 平均／比對／CSV）；中控的 All in Test 太舊沒有 → None"""
+    _u2()
+    try:
+        from u2core import id7base
+        return id7base
+    except ImportError:
+        return None
 
 
 def compare(ffts, base):
-    """每根 fft 填 f["base"]（同 All in Test id7base.compare 的欄位）：原始＝Case 00 Initial（Idle，沒注入、沒跑 Workload）"""
-    import math
-    for f in ffts:
-        f_i = f.get("f_inj")
-        if not f_i or f.get("skip"):
+    """每根 fft 填 f["base"]（All in Test id7base.compare：示波器 FFT 對示波器 FFT、本機對本機，缺一邊 → N/A）"""
+    B = _BS()
+    if B is not None:
+        B.compare(ffts, base)
+    return ffts
+
+
+# ------------------------------------------------------------------ 0.150 示波器 FFT（F1–F8；指令共用 u2core.id7fft）
+class _Dev:
+    """Link → id7fft 要的裝置介面（write／query／screen_png(path)）"""
+
+    def __init__(self, ln):
+        self.ln, self.write, self.query = ln, ln.w, ln.q
+
+    def screen_png(self, path):
+        with open(path, "wb") as fh:
+            fh.write(self.ln.call(lambda d: d.screen_png()))
+
+
+_MKEYS = ("MathMode", "Operator1", "Source1", "Source2", "View")
+
+
+def fft_setup(cap, st):
+    """兩台示波器 F 槽位設成 FFT(通道)、讀回確認；原本的 F 設定記下來，結束還原（fft_restore）。
+    P 量測功率用的 F（Operator1 = Product）有空位就避開"""
+    st["fft"] = None
+    if not scope_fft_on(st["p"]):
+        cap.log("FFT：只用本機 FFT（參數「FFT」填 0）")
+        return
+    _u2()
+    from u2core import id7fft as F
+    ms, ss = cap.links["master"], cap.links["slave"]
+    rows = [[{"en": True, "ch": ch, "sig": nm} for ch, nm in (cap.cfg.get("chans") or {}).get(ln.model, [])] for ln in (ms, ss)]
+    skip = set(st.get("skip") or ())
+    items, _miss = F.plan(rows[0], rows[1], sigs=[x for x in FFT_SIGS if x not in skip])
+    devs = {"A": _Dev(ms), "B": _Dev(ss)}
+    old = {}
+    for sid, d in devs.items():
+        its = [it for it in items if it["scope"] == sid]
+        for k in range(1, F.MAX_SLOTS + 1):
+            try:
+                old[(sid, f"F{k}")] = {m: F._vq(d.query, f"app.Math.F{k}.{m}") for m in _MKEYS}
+            except Exception as e:  # noqa: BLE001
+                cap.log(f"⚠ {d.ln.model} F{k} 原設定讀不到：{e}")
+        free = [f"F{k}" for k in range(1, F.MAX_SLOTS + 1)
+                if (old.get((sid, f"F{k}")) or {}).get("Operator1", "").upper() != "PRODUCT"]
+        if len(free) >= len(its):
+            for it, slot in zip(its, free):
+                it["slot"] = slot
+    for m in F.setup_plan(devs, items):
+        cap.log("FFT " + m)
+    st["fft"] = {"items": items, "devs": devs, "old": old, "F": F}
+
+
+def fft_restore(cap, st):
+    """F 槽位還原成開始前的設定（原本沒顯示的關掉）"""
+    c = st.get("fft")
+    if not c:
+        return
+    for it in c["items"]:
+        d, slot = c["devs"][it["scope"]], it["slot"]
+        o = c["old"].get((it["scope"], slot)) or {}
+        try:
+            c["F"].view_off(d.write, slot)
+            for k in _MKEYS:
+                v = str(o.get(k) or "").strip()
+                if not v:
+                    continue
+                if k == "View":
+                    on = v.lower() in ("true", "-1", "1", "on", "yes")
+                    d.write(f"VBS 'app.Math.{slot}.View = {on}'")
+                else:
+                    d.write(f"VBS 'app.Math.{slot}.{k} = \"{v}\"'")
+        except Exception as e:  # noqa: BLE001
+            cap.log(f"⚠ {d.ln.model} {slot} 還原失敗：{e}")
+    st["fft"] = None
+
+
+def read_scope(cap, st, s_ok=True):
+    """剛擷取完 → 讀回示波器算好的 FFT → measure 的 scope（沒開示波器 FFT → None）。
+    某一根讀不到 → 之後不再讀那一根（免得每個頻點都等逾時），改用本機 FFT，log 寫原因"""
+    from .lecroy import first_block, parse_wavedesc
+    c = st.get("fft")
+    if not c:
+        return None
+    out = {}
+    for it in c["items"]:
+        x = out[it["sig"]] = {"slot": it["slot"], "spec": None, "unit": "", "err": it.get("err") or ""}
+        ln = c["devs"][it["scope"]].ln
+        if x["err"]:
             continue
-        r = {"amp": None, "now": None, "unit": "V", "by": "本機 FFT", "delta_db": None, "delta_mv": None, "why": ""}
-        f["base"] = r
-        b = (base or {}).get(f.get("src"))
-        now = (f.get("pc") or {}).get("amp_at_inj")
-        amp = None if b is None else b.get(float(f_i))
-        if b is None:
-            r["why"] = "沒有原始 FFT（Case 00 Initial 沒跑或沒讀到）"
+        if it["scope"] == "B" and not s_ok:
+            x["err"] = "輔示波器這次沒擷取到"
             continue
-        if now is None or amp is None:
-            r["why"] = "缺注入時讀值" if now is None else "原始 FFT 沒有這個頻率（超出頻譜範圍）"
+        try:
+            f, a, meta = parse_wavedesc(first_block(ln.call(lambda d, sl=it["slot"]: d.read_raw_wave(sl))))
+            if len(f) < 4:
+                raise RuntimeError("頻譜點數不足")
+            x["spec"], x["unit"] = (f, a), meta.get("vunit") or ""
+        except Exception as e:  # noqa: BLE001
+            if cap.stop_evt.is_set():
+                raise
+            it["err"] = x["err"] = f"示波器 {it['scope']} {it['slot']} FFT 讀回失敗：{e}"
+            cap.log(f"⚠ Test ID 7 {it['sig']}：{it['err']} → 這一路之後改用本機 FFT")
+            ln.wait_up(30.0, cap.stop_evt)
+    return out
+
+
+def spectra(sigs, scope):
+    """一次擷取 → id7base 的頻譜格式 {訊號: {"scope", "unit", "pc", "err"}}"""
+    out = {}
+    for s in FFT_SIGS:
+        w, x = (sigs or {}).get(s), (scope or {}).get(s) or {}
+        if w is None and not x:
             continue
-        r.update(amp=amp, now=float(now), delta_mv=(float(now) - amp) * 1e3)
-        if now > 0 and amp > 0:
-            r["delta_db"] = 20.0 * math.log10(float(now) / amp)
+        out[s] = {"scope": x.get("spec"), "unit": x.get("unit") or "", "err": x.get("err") or "",
+                  "pc": spectrum(w[0], w[1]) if w is not None else None}
+    return out
+
+
+def baseline(cap, st, seq, prog):
+    """0.150（同 All in Test id7base）：第一個頻點前，T3AFG／ripple board OFF、VIN 只有 DC、沒跑 Workload → 各路 FFT 連抓 3 次平均；
+    存 run 資料夾「原始FFT」（每路一個 CSV、第一次兩台實圖）。抓不到 → 比對 N/A，測試照跑"""
+    import os
+    from .capture import Stopped
+    if st.get("base") is not None:
+        return
+    st["base"] = {}
+    B = _BS()
+    if B is None:
+        cap.log("⚠ 這台的 All in Test 太舊（沒有 u2core/id7base）→ 原始 FFT 比對 N/A；請更新 All in Test")
+        return
+    folder = os.path.join(cap.run_dir, "原始FFT")
+    os.makedirs(folder, exist_ok=True)
+    prog("waiting", msg=f"原始 FFT：沒注入、沒跑 Workload，停留 {st['dwell']:g} s")
+    if cap.stop_evt.wait(st["dwell"]):
+        raise Stopped()
+    ms, ss = cap.links["master"], cap.links["slave"]
+    shots = []
+    for k in range(B.SHOTS):
+        try:
+            waves, _f, _p, _s, _t, s_ok = _shot(cap, seq, f"原始 FFT {k + 1}／{B.SHOTS}", folder, "ID07_Baseline_", prog,
+                                                main=True, save=k == 0)
+            shots.append(spectra(named(waves, cap.cfg["chans"], ms.model, ss.model), read_scope(cap, st, s_ok)))
+        except Stopped:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if cap.stop_evt.is_set():
+                raise
+            cap.log(f"⚠ 原始 FFT 第 {k + 1} 次擷取失敗：{type(e).__name__}: {e}")
+            for ln in (ms, ss):
+                ln.wait_up(30.0, cap.stop_evt)
+    st["base"] = B.average(shots)
+    ok = [s for s, d in st["base"].items() if d["scope"] is not None or d["pc"] is not None]
+    cap.log(f"原始 FFT：沒注入、沒跑 Workload，{len(shots)} 次平均，讀到 {len(ok)} 路（{'、'.join(ok) or '無'}）")
+    try:
+        B.save_spectra(folder, st["base"])
+    except OSError as e:
+        cap.log(f"⚠ 原始 FFT CSV 存檔失敗：{e}")
 
 
 def vin_vpp(sigs):
@@ -452,6 +612,14 @@ def phase_text(ph, d):
         return f"{ph}：{d.get('note') or 'N/A'}"
     parts = []
     v = (d.get("vpp") or {})
+    if any(f.get("slot") for f in d["ffts"]):
+        n_ = sum(1 for f in d["ffts"] if (f.get("scope") or {}).get("amp_peak") is not None)
+        parts.append(f"示波器 FFT {n_} 路")
+    B = _BS()
+    if B is not None and any(f.get("base") for f in d["ffts"]):
+        x = B.worst(d["ffts"])
+        if x:
+            parts.append(f"對原始 FFT 增量最大 {x[0]} {x[1]:+.1f} dB")
     w = worst_atten(d["ffts"])
     if w:
         parts.append(f"相對 VIN 衰減最小 {w[1]} {w[0]:.1f} dB")
@@ -910,7 +1078,7 @@ def run_begin(cap):
     ch = ch or ch0
     st = {"p": p, "ch": ch, "vin": vin, "mb": sup == "mb", "tb": {}, "base": None, "skip": tuple(), "lim": atten_limit(p),
           "freqs": [f for _n, f, _l in cases(p) if f], "dwell": dwell_s(p), "wl": wl_on(p), "fg_on": False, "n6705_sin": False,
-          "brd": board_ch(p), "brd_gap": board_gap(p), "brd_on": None}
+          "brd": board_ch(p), "brd_gap": board_gap(p), "brd_on": None, "fft": None, "results": []}
     cap._n7 = st
     sel = [int(i) for i in ((cap.cfg.get("arb") or {}).get("cases") or [])]
     cs = tid_cases(p)
@@ -949,6 +1117,7 @@ def run_begin(cap):
             cap.log(f"⚠ {ln.model} 時基設定失敗：{e}")
     cap.log(f"兩台示波器時基 {TDIV_S * 1e3:g} ms/div（同 All in Test Test ID 7；畫面 {TDIV_S * 10 * 1e3:g} ms；"
             "要看到 20 MHz 取樣率要 ≥ 40 MS/s）")
+    fft_setup(cap, st)
     _run_info_fix(cap)
     if st["mb"]:                                       # 12-16「驗證 m2 時，還是 vin 要來自主機板」
         if cap.psu is not None and cap.psu.up:          # N6705 不供 VIN：② 輸出通道關掉（不跟主機板搶；轉接板沒切到主機板供電會認不到碟）
@@ -996,6 +1165,7 @@ def run_end(cap):
     _inject_off(cap, st, why="結束")
     if st.get("brd") is not None and st.get("brd_on") is not False:   # 狀態不確定（開始前關失敗等）→ 結束再關一次
         _board(cap, st, False, why="結束確認 OFF")
+    fft_restore(cap, st)
     for ln in (cap.links["master"], cap.links["slave"]):
         tb = (st.get("tb") or {}).get(ln.model)
         if not tb:
@@ -1112,8 +1282,9 @@ def _inject_on(cap, st, case, res):
     return True
 
 
-def _shot(cap, seq, phase, folder, wpre, prog, main=False):
-    """兩台 arm → 主強制擷取（AUX OUT 帶輔）→ 讀各通道 → 實圖存檔 → (waves, files, pngs, stack, t_trig, s_ok)"""
+def _shot(cap, seq, phase, folder, wpre, prog, main=False, save=True):
+    """兩台 arm → 主強制擷取（AUX OUT 帶輔）→ 讀各通道 → 實圖存檔 → (waves, files, pngs, stack, t_trig, s_ok)；
+    save=False → 只讀波形（原始 FFT 第 2 次起）"""
     import datetime as _dt
     import os
     from . import composite as CPS
@@ -1150,6 +1321,8 @@ def _shot(cap, seq, phase, folder, wpre, prog, main=False):
             t, y, meta, raw = cap._read_wave(ln, ch, nm, seq)
             waves[(ln.model, ch)] = (t, y)
             raws[(ln.model, ch)] = (raw, meta, nm)
+    if not save:
+        return waves, files, pngs, None, t_trig, s_ok
     tag = "" if main else f"{phase}_"
     for role, ln in (("輔", ss), ("主", ms)):
         pth = os.path.join(folder, f"{wpre}{tag}{role}_{ln.model}_實圖.png")
@@ -1232,6 +1405,7 @@ def run_case(cap, seq, n_tot):
     host, nvme_res = None, None
     try:
         _vin_back(cap, st, seq)
+        baseline(cap, st, seq, prog)                        # 0.150：第一個頻點前抓原始 FFT（之後直接回）
         injected = _inject_on(cap, st, case, res)
         if res.get("na"):
             cap.log(f"〰 第 {seq} 次 {tag}：{res['na']}")
@@ -1264,10 +1438,12 @@ def run_case(cap, seq, n_tot):
             waves, fl, pngs, stack, t_trig, s_ok = _shot(cap, seq, ph, folder, wpre, prog, main=main)
             files += fl
             sigs = named(waves, c["chans"], ms.model, ss.model)
-            if case["freq_hz"] is None and ph == "Idle":
-                st["base"] = base_amps(sigs, st["freqs"])            # 原始 FFT：Case 00 Initial（沒注入、沒跑 Workload）
             d = measure(sigs, case["freq_hz"] if injected else None, skip=st.get("skip"), limit_db=st.get("lim"),
-                        base=st.get("base") if injected else None)
+                        base=st.get("base") if injected else None, scope=read_scope(cap, st, s_ok))
+            if st.get("fft"):                                         # 示波器 FFT 疊圖（Zoom 到注入頻率；All in Test 同一張）
+                c_ = st["fft"]
+                files += [x for _c, x in c_["F"].shot_plan(c_["devs"], c_["items"], d["ffts"], case["freq_hz"] if injected else None,
+                                                           folder, f"{wpre}{ph}", log=cap.log)]
             spng = spectrum_png(os.path.join(folder, f"{wpre}FFT_{ph}.png"), sigs, case["freq_hz"] if injected else None,
                                 title=f"#{seq} Test ID 7 {tag} · {ph}（本機 FFT）", ffts=d["ffts"])
             if spng:
@@ -1352,6 +1528,13 @@ def run_case(cap, seq, n_tot):
     # 同 All in Test 這一列標 ERROR）；All in Test 正式表照 rec（噪訊中 link）
     res["verdict"] = "ERROR" if res.get("env") and rec == "PASS" else rec
     res["why"] = "；".join(fails) if rec == "FAIL" else (res.get("env") or "")
+    st.setdefault("results", []).append(res)                # 0.150：跟原始 FFT 比對明細 CSV，每個頻點後更新
+    B = _BS()
+    if B is not None:
+        try:
+            B.save_detail(cap.run_dir, st["results"])
+        except OSError as e:
+            cap.log(f"⚠ ID07_FFT_compare.csv 存檔失敗：{e}")
     # ---- 存檔（info.json noise7 = All in Test result 結構）、summary、TestID_結果.csv
     info = {"seq": seq, "time": (t0 or __import__("datetime").datetime.now()).isoformat(timespec="milliseconds"),
             "slave_triggered": s_ok0, "idn": {ln.model: getattr(ln.dev, "idn", "") if ln.dev is not None else "" for ln in (ms, ss)},

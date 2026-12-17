@@ -1898,7 +1898,7 @@ _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝
              "BUSPG ↓ = RSTn ↑ 後 BUSPG 拉低的時間、H = BUSPG 拉高到被 UVLO 拉低維持多久（UVLO PG，只記錄不判）；"
              "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（BUSPG > 1 V、RSTn 過 VIH 算 H，只記錄不判）。",
          7: "Noise on VIN（同 All in Test Test ID 7）：DUT VIN 一直有電、主機開著；每個頻點注入正弦（M.2 全頻 T3AFG；"
-            "U.2 ≤ 150 kHz N6705 ARB 正弦、以上 T3AFG）→ 停留 → Idle／Workload 各強制擷取一次（本機 FFT）→ 噪訊中主機開著 rescan："
+            "U.2 ≤ 150 kHz N6705 ARB 正弦、以上 T3AFG）→ 停留 → Idle／Workload 各強制擷取一次（示波器 FFT，本機 FFT 對照；跟打 noise 前的原始 FFT 比對）→ 噪訊中主機開著 rescan："
             "認到碟、link 不低於開始前＝PASS；掉碟／降速／要 link reset 才認到＝FAIL；"
             "VIN 實測 Vpp（波形 max − min）在注入目標 0.5–1.5 倍外＝注入不到位，測試環境 ERROR（不計入 DUT）；"
             "有填 FFT 衰減下限才判 FFT（各 rail 相對 VIN 衰減 < 下限＝FAIL），沒填只記錄；> 20 MHz 不注入＝N/A。"
