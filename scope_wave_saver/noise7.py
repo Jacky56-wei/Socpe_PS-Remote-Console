@@ -1089,8 +1089,10 @@ def _base_shots(cap, st, seq, prog, B, folder, name, wpre):
             fs_check(cap, st, waves)
             sigs = named(waves, cap.cfg["chans"], ms.model, ss.model)
             if st.get("rb"):
-                vm = rb_vin_check(st, sigs)
-                if k == 0:
+                vm = rb_vin_check(st, sigs, wl="Workload" in name)
+                if vin_low(st, vm):
+                    cap.log(f"⚠ {name}：{vin_low(st, vm)} → 只警告，不停")
+                elif k == 0:
                     cap.log(f"ripple board 供電（{name}）：VIN 平均 {vm:.3f} V（{st['vin']:g} V ±{RB_TOL * 100:g} % 內）")
             sigs = drop_bad(cap, sigs, ph=f"{name} {k + 1}")
             lv.append(levels(sigs))
@@ -1564,6 +1566,10 @@ def conclusion_notes(results):
     if low:
         t = next(iter(low))[1]
         out.append(f"VIN 注入不到 {t:g} mVpp 的有 {len(low)} 個頻點（" + "、".join(f"{f} {min(v):.0f}" for (f, _t), v in low.items()) + " mVpp）")
+    lows = [r for r in res if r.get("vin_low")]
+    if lows:
+        v = min((r.get("vin_dc") or {}).get("Workload", {}).get("mean") or 99 for r in lows)
+        out.append(f"Workload 時 VIN 平均低於 −5 % 的有 {len(lows)} 點（最低 {v:.3f} V，供電線壓降）")
     if not any(r.get("wl_perf") for r in res):
         why = next((str(r["wl_note"]).split("：", 1)[-1] for r in res if r.get("wl_note")), "")
         out.append("只驗證 Idle，Workload 沒有跑" + (f"（{why}）" if why else ""))
@@ -1946,14 +1952,25 @@ RB_CHECK_S = 1.0
 RB_TOL = 0.05            # VIN 平均超出標稱 ±5 % → 停止（M.2 3.3 V ±5 %；ripple board 帶不動或設錯電壓）
 
 
-def rb_vin_check(st, waves_named):
+RB_LOW_WL = 0.10         # 0.165（12-17 使用者同意）：Workload 時低邊放寬到 −10 % 才停，−5～−10 % 只警告、記在結果；高邊照舊 +5 %
+
+
+def vin_low(st, m):
+    """Workload 時 VIN 平均低於標稱 −5 %（還沒到停止線）→ 說明；沒有 → None"""
+    if m is None or m >= st["vin"] * (1 - RB_TOL):
+        return None
+    return f"VIN 平均 {m:.3f} V 低於 {st['vin']:g} V −{RB_TOL * 100:g} %（{st['vin'] * (1 - RB_TOL):.3f} V）：ripple board 到 DUT 的線壓降，供電低於規格"
+
+
+def rb_vin_check(st, waves_named, wl=False):
     """ripple board 供電：這次擷取的 VIN 平均在標稱 ±5 % 內？→ 說明；不合 → RuntimeError（停止，保護 DUT）；量不到 VIN → RuntimeError"""
     w = (waves_named or {}).get("VIN")
     if w is None:
         raise RuntimeError("Test ID 7：VIN 由 ripple board 供電，但 6104B C1 VIN 沒開 → 看不到電壓，停止")
     m = float(np.mean(w[1]))
-    if abs(m - st["vin"]) > RB_TOL * st["vin"]:
-        raise RuntimeError(f"Test ID 7：ripple board 供的 VIN 平均 {m:.3f} V，超出 {st['vin']:g} V ±{RB_TOL * 100:g} % → 停止"
+    low = RB_LOW_WL if wl else RB_TOL
+    if m > st["vin"] * (1 + RB_TOL) or m < st["vin"] * (1 - low):
+        raise RuntimeError(f"Test ID 7：ripple board 供的 VIN 平均 {m:.3f} V，超出 {st['vin']:g} V +{RB_TOL * 100:g}／−{low * 100:g} % → 停止"
                            "（板子帶不動 DUT 電流，或輸出電壓不對）")
     return m
 
@@ -2322,7 +2339,10 @@ def run_case(cap, seq, n_tot):
                 res.setdefault("vin_dc", {})[ph] = vdc
                 cap.log(f"第 {seq} 次 {tag} · {ph}：DUT VIN 平均 {vdc['mean']:.3f} V（{vdc['min']:.3f}–{vdc['max']:.3f} V）")
             if st.get("rb"):
-                rb_vin_check(st, sigs)
+                low_ = vin_low(st, rb_vin_check(st, sigs, wl=ph == "Workload"))
+                if low_:
+                    res["vin_low"] = low_
+                    cap.log(f"⚠ 第 {seq} 次 {tag} · {ph}：{low_} → 只警告，不停")
             pf = p_freq(cap, sigs, s_ok)
             d = measure(sigs, case["freq_hz"] if injected else None, skip=st.get("skip"), limit_db=st.get("lim"),
                         base=(st.get("base_wl") if ph == "Workload" else st.get("base")) if injected else None,
@@ -2438,6 +2458,8 @@ def run_case(cap, seq, n_tot):
         fails.append(f"FFT 衰減 < {st['lim']:g} dB（" + "；".join(bad) + "）")
     if res.get("wl_note") and not res.get("wl_perf"):
         notes.append(f"Workload：{res['wl_note']}")
+    if res.get("vin_low"):
+        notes.append(f"Workload {res['vin_low']}")
     for ph, b_ in (res.get("bad_wave") or {}).items():
         notes.append(f"{ph} {'、'.join(b_)} 讀值無效（探棒／示波器），這次 N/A")
     res["rec"], res["notes"] = rec, "；".join(n for n in notes if n)

@@ -1405,6 +1405,18 @@ class ZoomTest(unittest.TestCase):
         self.assertNotIn("rw=write", c)
         self.assertIn("--rw=write", NZ.wl_cmd("/dev/nvme0n1"))
 
+    def test_workload_low_vin_only_warns(self):
+        """0.165（12-17 使用者同意）：全速讀 VIN 平均 3.140 V，離 −5 % 只差 5 mV → Workload 低邊 −10 % 才停"""
+        st, t = {"vin": 3.3}, np.arange(100) / 1e6
+        w = lambda v: {"VIN": (t, np.full(100, v), "B", 1)}   # noqa: E731
+        self.assertIsNone(NZ.vin_low(st, NZ.rb_vin_check(st, w(3.140), wl=True)))
+        self.assertIn("3.120 V 低於", NZ.vin_low(st, NZ.rb_vin_check(st, w(3.120), wl=True)))
+        for v, wl in ((3.120, False), (2.96, True), (3.47, True), (3.47, False)):            # Idle 低邊、Workload −10 %、高邊都照停
+            with self.assertRaises(RuntimeError):
+                NZ.rb_vin_check(st, w(v), wl=wl)
+        r = {"rec": "PASS", "vin_low": "x", "vin_dc": {"Workload": {"mean": 3.121}}, "wl_perf": {"read": 1.0}}
+        self.assertIn("最低 3.121 V", NZ.conclusion_notes([r])[0])
+
     def test_live_judge(self):
         """0.164（12-17 使用者：「Disk lose 上方資訊沒跟著同步更新」「要同步」）"""
         ok = "S=live\nV=32.0 GT/s PCIe\nW=4\nB=937703088\n"
