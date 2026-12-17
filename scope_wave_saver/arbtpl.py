@@ -101,6 +101,9 @@ FIELDS["SV7"] = [("vin", "VIN 標稱", VIN_DEF, "V", False),
                  ("n_mv", "N6705 Vpp mV（≤150k）", "", "", False),
                  ("gain", "注入增益", "1", "", False),
                  ("dwell", "每頻點停留", "5s", "s", False),
+                 # 0.159（12-17 使用者：「波形要放大」「200mV/1ms?」→「改100mv」）
+                 ("vdiv", "VIN／VBUS mV/div（空白＝不動）", "100", "", False),
+                 ("tdiv", "時基 ms/div", "1", "", False),
                  ("wl", "Workload（1 跑 fio／0 只 Idle）", "1", "", False),
                  # 0.150（12-17 使用者：「Scopewave 同步 all in test」）：示波器 F1–F8 開 FFT（預設，同 All in Test）
                  ("fft", "FFT（1 示波器 F1–F8／0 本機）", "1", "", False),

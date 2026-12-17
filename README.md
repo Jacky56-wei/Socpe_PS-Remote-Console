@@ -11,6 +11,30 @@
 
 ## 更新紀錄
 
+## 0.159 Test ID 7：VIN／VBUS 波形放大、頻率顯示在示波器 P7／P8（2026-12-17）
+
+以前 VIN、VBUS 是 1 V/div，120 mVpp ripple 只有 0.12 格。
+
+- 新欄位「VIN／VBUS mV/div」預設 100：兩路錯開 2.5 格，裝得下 3.05–3.42 V（Workload 最低到 Idle 最高）。示波器上已經調成同一個值、範圍也裝得下 → 不動。波形碰到畫面邊緣 → 下一張自動放寬一檔。跑完還原。空白 = 不動。
+- 新欄位「時基 ms/div」預設 1（兩台；以前固定 2）：取樣率 50 → 100 MS/s。空白 = 2。
+- 6104B P4／P5（原本 Rise）、P6（原本 VIN→VBUS Δt）改成 VIN／VBUS／BUSPG Vp-p（整體，含底噪）；只有 Test ID 7 改，其他 Test ID 照舊。
+- 6104B P7 = VIN Frequency、P8 = VBUS Frequency；每張 log 寫示波器值和 PC 值，存 info.json。PC 的 Frequency 加 ±22 % 遲滯（沒有遲滯時，1 kHz ripple 會被底噪算成 417 kHz）。
+- 每個頻點多存一張「VIN_VBUS放大」實圖：6104B Zoom 展開約 5 個週期。
+- 示波器的 Frequency 在小 ripple（高頻注入不到、Workload）會受底噪影響，只記錄、不判定。
+
+## 0.158 認碟：節點還在、PCIe 讀不到 → 判掉碟；Test ID 7 記錄 Workload 時的 VIN（2026-12-17）
+
+12-17 實機：ripple board 供電跑 Workload，沒打 ripple 碟就掉了，`/dev/nvme0n1` 還在，link 讀回「Unknown x63」，**工具判成 PASS**。
+
+- `nvmecheck.judge`（所有 Test ID 共用）：link 寬度 > x32、速度 Unknown，或之前讀得到 link、現在 link 和容量都空白 → 一律判「掉盤」（只有 link 偶爾讀不到不算），照原流程 link reset／重開主機。
+- Test ID 7 每段（Idle／Workload）在 log 和 info.json 記 DUT VIN 平均、最低、最高。
+
+## 0.157 Test ID 7 報告文字修正（2026-12-17）
+
+- 「注入」寫 T3AFG 實際輸出（不再一律 120 mVpp）；「VIN 實測」「關鍵實測」改用注入頻率成分，整體 Vpp（含底噪）放括號。
+- 結論補兩句：哪些頻點 VIN 注入不到目標、Workload 有沒有跑；有這些情況時結論框用提醒色。
+- 測試目的改成 Noise on VIN 的說明；T3AFG 列為「訊號產生器」；N6705 沒輸出時照實寫。
+
 ## 0.156 Test ID 7：自動補償加「打到最大」，失真只記錄（2026-12-17）
 
 使用者 12-17：「Ripple board 硬體不動，之前在其他 M.2 案子有打過 160 mV each freq」「先試最大打到多少」。

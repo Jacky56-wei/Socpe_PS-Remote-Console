@@ -84,6 +84,19 @@ class Baseline:
         return next(iter(self.link.values()), (None, None))
 
 
+def dead_link(d, want_link=False):
+    """0.158（12-17 實機：Workload 中掉碟，/dev/nvme0n1 節點還在、link 讀回「Unknown x63」→ 判成 OK）：
+    節點還在、PCIe 已經讀不到 → 原因字串；正常 → ""。x63／Unknown = 設定空間全 1（裝置不在了）；
+    want_link（之前讀得到 link）現在 link 和容量都空白 → 也是掉了（只有 link 偶爾讀不到不算）"""
+    s = str((d or {}).get("link") or "").strip()
+    gt, wd = parse_link(s)
+    if (wd or 0) > 32 or (gt is None and "unknown" in s.lower()):
+        return f"link 讀回「{s}」"
+    if want_link and gt is None and wd is None and "capacity_b" in (d or {}) and not d["capacity_b"]:
+        return "link、容量都讀不到（之前讀得到）"
+    return ""
+
+
 def _smart_cw(d):
     v = d.get("smart_cw")
     try:
@@ -101,6 +114,9 @@ def judge(drives, baseline=None, expected="", update_baseline=True):
     baseline = baseline if baseline is not None else Baseline()
     drives = [d for d in (drives or []) if isinstance(d, dict)]
     exp_gt, exp_w = parse_link(expected)
+    want = baseline.ready and any(g is not None for g, _w in baseline.link.values())
+    dead = [(d, w) for d, w in ((d, dead_link(d, want)) for d in drives) if w]
+    drives = [d for d in drives if not any(d is x for x, _w in dead)]
     res = {"result": OK, "ok": True, "found": len(drives), "drives": drives, "detail": "",
            "speed": "", "width": "", "link": "", "smart": "", "missing": [], "baseline": ""}
     if drives:
@@ -121,14 +137,16 @@ def judge(drives, baseline=None, expected="", update_baseline=True):
     if not drives:
         issues.append(DROP)
         res["missing"] = list(baseline.keys)
-        res["detail"] = "rescan 後沒有任何 /dev/nvme*（未認到碟）"
+        res["detail"] = ("rescan 後沒有任何 /dev/nvme*（未認到碟）" if not dead else
+                         "裝置節點還在、PCIe 已經讀不到（掉碟）：" + "、".join(f"{d.get('dev') or '?'} {w}" for d, w in dead))
     elif baseline.ready:
         got = {drive_key(d) for d in drives}
         miss = [k for k in baseline.keys if k not in got]
         if miss:
             issues.append(DROP)
             res["missing"] = miss
-            res["detail"] = f"比基準少 {len(miss)} 顆：{'、'.join(miss)}"
+            res["detail"] = f"比基準少 {len(miss)} 顆：{'、'.join(miss)}" + (
+                "（節點還在、PCIe 讀不到：" + "、".join(w for _d, w in dead) + "）" if dead else "")
     # 2) link 降速／降寬（沒掉盤的碟才比）
     if drives and DROP not in issues:
         slow = narrow = False

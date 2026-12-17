@@ -77,7 +77,12 @@ FIXED_DT = (9, 10, "90,90")           # Δ Time：CH9 → CH10
 # → Test ID 3／4／10 輔跟著主 RSTn 觸發（主 AUX OUT → 輔 EXT）→ P7 = BUSPG 第一個 50 % 穿越相對 RSTn 觸發的時間
 #   （上電 BUSPG 比 RSTn 早拉高；觸發前的穿越示波器顯示正負號手冊沒寫，實機確認）。PC 的 BUSPG↑→RSTn↑ Δt（> 1 V）照算。
 #   Test ID 5 階梯第一個穿越是 BUSPG ↓（不是 L→H）→ 不加
-TPL_EXTRA = {"SV11": [(9, "WIDN")], "SV3": [(11, "DELAY")], "SV4": [(11, "DELAY")], "SV10": [(11, "DELAY")]}
+# 0.159（12-17 使用者：「noise on，可以把vin/vbus clk 呈現在示波器p 上嗎?」）：Test ID 7 → P7 VIN、P8 VBUS Frequency
+# 同日「把vin vbus rise 拿來抓p vp-p」→ Test ID 7 的 P4／P5 不量 Rise（VIN 一直有電，沒有上升緣），改 VIN／VBUS Vp-p
+TPL_RISE = {"SV7": "PKPK"}
+# 同日「最後一個p 給BUSPG Vp-p」→ Test ID 7 的 P6 不量 VIN→VBUS Δ Time（沒有上升緣，一直是 ---），改 CH11 BUSPG Vp-p
+TPL_DT = {"SV7": (11, "PKPK")}
+TPL_EXTRA = {"SV7": [(9, "FREQ"), (10, "FREQ")], "SV11": [(9, "WIDN")], "SV3": [(11, "DELAY")], "SV4": [(11, "DELAY")], "SV10": [(11, "DELAY")]}
 
 
 def fixed_rows(model, nch=None, tpl=None):
@@ -88,10 +93,14 @@ def fixed_rows(model, nch=None, tpl=None):
     loc = lambda g: g - base if 1 <= g - base <= n else None   # noqa: E731
     rows = [{"on": True, "src1": f"C{loc(g)}", "src2": NONE, "level": "", "param": "MEAN"}
             for g in FIXED_MEAN_CH if loc(g)]
-    rows += [{"on": True, "src1": f"C{loc(g)}", "src2": NONE, "level": "", "param": "RISE"}
+    rows += [{"on": True, "src1": f"C{loc(g)}", "src2": NONE, "level": "", "param": TPL_RISE.get(tpl or "", "RISE")}
              for g in FIXED_RISE_CH if loc(g)]
     a, b, lv = FIXED_DT
-    if loc(a) and loc(b):
+    alt = TPL_DT.get(tpl or "")
+    if alt:
+        if loc(alt[0]):
+            rows.append({"on": True, "src1": f"C{loc(alt[0])}", "src2": NONE, "level": "", "param": alt[1]})
+    elif loc(a) and loc(b):
         rows.append({"on": True, "src1": f"C{loc(a)}", "src2": f"C{loc(b)}", "level": lv, "param": "DTLEV"})
     rows += [{"on": True, "src1": f"C{loc(g)}", "src2": NONE, "level": "", "param": prm}
              for g, prm in TPL_EXTRA.get(tpl or "", []) if loc(g)]
@@ -165,6 +174,24 @@ def apply_gate(slots, gate):
             sl["gate"] = (gate[0], gate[1]) if gate else None
             sl["tgate"] = gate[2] if gate else None
     return slots
+
+
+FREQ_HYST = 0.22      # 0.159：50 % 穿越加 ±22 % 遲滯；沒有遲滯時 12-17 實測 1 kHz 120 mVpp ripple 會被底噪算成 417 kHz
+
+
+def freq_of(t, y, hyst=FREQ_HYST):
+    """波形頻率 Hz：中間準位加遲滯後的上升次數 ÷ 時間；不到 2 個上升 → None"""
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    if len(y) < 4:
+        return None
+    lo, hi = float(y.min()), float(y.max())
+    mid, b = (lo + hi) / 2.0, hyst * (hi - lo)
+    if not b > 0:
+        return None
+    s = np.where(y > mid + b, 1, np.where(y < mid - b, -1, 0))
+    i = np.nonzero(s)[0]
+    up = i[1:][(s[i][:-1] == -1) & (s[i][1:] == 1)]
+    return float((len(up) - 1) / (t[up[-1]] - t[up[0]])) if len(up) >= 2 and t[up[-1]] > t[up[0]] else None
 
 
 def global_ch(model, ch):
@@ -342,12 +369,7 @@ def local(sl, waves):
         tb = _cross(t, y, lvl(50), not up, max(0, int(np.searchsorted(t, ta)) - 1))
         return None if tb is None else tb - ta
     if p == "FREQ":
-        mid = lvl(50)
-        idx = np.nonzero((y[:-1] < mid) & (y[1:] >= mid))[0]
-        if len(idx) < 2:
-            return None
-        per = (t[idx[-1]] - t[idx[0]]) / (len(idx) - 1)
-        return 1.0 / per if per > 0 else None
+        return freq_of(t, y)
     if p == "DELAY":
         # 0.135：MAUI 手冊「觸發 → 第一個 50 % 穿越」→ 往上、往下取先到的那個（以前只找頭尾比較出來的方向，
         # Test ID 10 BUSPG 先拉高又被 UVLO 拉低、頭尾都 L → 方向猜錯會量到後面的 ↓）

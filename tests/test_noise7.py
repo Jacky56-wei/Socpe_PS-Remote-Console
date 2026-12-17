@@ -6,6 +6,7 @@ PCIe link 判定、T3AFG 指令、Workload 指令、報告表、接線圖、示�
 """
 from __future__ import annotations
 
+import re
 import os
 import sys
 import unittest
@@ -1207,8 +1208,112 @@ class ReportTest(unittest.TestCase):
         self.assertEqual([r[0] for r in rows], ["00", "07"])        # 照 case 編號排
         self.assertEqual(rows[1][8], "PASS")
 
+    def test_report_wording(self):
+        """0.157：注入寫實際輸出、VIN 寫注入成分、結論寫注入不足與 Workload 沒跑"""
+        r = dict(self._res(13, 100e3, "100K")["noise7"], inj_target_mv=120.0, vin_inj_mv=40.6, vin_vpp_mv=84.0,
+                 comp={"out_v": 2.0, "max": True}, wl_note="/dev/nvme0n1：這顆碟有分割區")
+        self.assertEqual(NZ.inj_desc(r), "T3AFG 正弦 2000 mVpp → VIN 打到最大")
+        self.assertEqual(NZ.inj_desc(dict(r, comp={"out_v": 0.24})), "T3AFG 正弦 240 mVpp → VIN 目標 120 mVpp")
+        self.assertEqual(NZ.inj_desc({"inj_text": "不注入（基準）"}), "不注入（基準）")
+        self.assertEqual(NZ.vin_desc(r), "40.6 mVpp（整體含底噪 84）")
+        self.assertEqual(NZ.vin_desc({"vin_vpp_mv": 120.0}), "120.0 mVpp")
+        n = NZ.conclusion_notes([r])
+        self.assertIn("100K 41 mVpp", n[0])
+        self.assertIn("Workload 沒有跑（這顆碟有分割區）", n[1])
+        self.assertEqual(NZ.conclusion_notes([dict(r, vin_inj_mv=119.0, wl_perf={"write": 1600.0})]), [])
+        from scope_wave_saver import report as RP
+        k = RP._key_of_base(7, "100K", [{"noise7": r}])
+        self.assertTrue(k.startswith("VIN 41 mVpp（打到最大）"), k)
+
     def test_no_results_no_tables(self):
         self.assertEqual(NZ.report_tables([{"seq": 1}]), [])
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class ZoomTest(unittest.TestCase):
+    """0.159（12-17 使用者）：「noise on，可以把vin/vbus clk 呈現在示波器p 上嗎?」「波形要放大」「改100mv」"""
+
+    def _cap(self, rows):
+        from types import SimpleNamespace as NS
+        sent = []
+        cur = {r["ch"]: dict(r) for r in rows}
+
+        def w(c):
+            sent.append(c)
+            m = re.match(r"C(\d):(VOLT_DIV|OFFSET) (\S+)V", c)
+            if m:
+                cur[int(m.group(1))]["vdiv" if m.group(2) == "VOLT_DIV" else "offset"] = float(m.group(3))
+        ln = NS(model="6104B", call=lambda fn: fn(NS(w=w, q=None)))
+        cap = NS(links={"slave": ln}, log=lambda s: logs.append(s), stop_evt=NS(is_set=lambda: False),
+                 cfg={"chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG")]}})
+        logs = []
+        return cap, sent, cur, logs
+
+    def _run(self, rows, p=None, fn=None):
+        from unittest import mock
+        from scope_wave_saver import settings as ST
+        cap, sent, cur, logs = self._cap(rows)
+        st = {"p": p or {}, "vin": 3.3}
+        with mock.patch.object(ST, "read_vdiv", lambda q, m, u: [dict(r) for r in cur.values()]):
+            NZ.v_setup(cap, st)
+            if fn:
+                fn(cap, st)
+        return st, sent, cur, logs
+
+    def test_plan_fits_measured_range(self):
+        for sig in ("VIN", "VBUS"):
+            vd, off = NZ.v_plan(sig, 3.3, 0.1)
+            self.assertEqual(vd, 0.1)
+            self.assertTrue(NZ.v_fits(vd, off, 3.053, 3.415), (sig, off))
+            self.assertTrue(NZ.v_fits(*NZ.v_plan(sig, 12.0, 0.1), 11.1, 12.4))        # U.2：自動換大檔位
+        a, b = NZ.v_plan("VIN", 3.3, 0.1)[1], NZ.v_plan("VBUS", 3.3, 0.1)[1]
+        self.assertAlmostEqual((a - b) / 0.1, 2.5)                                     # 兩路錯開
+
+    def test_setup_from_1v(self):
+        old = [{"ch": 1, "vdiv": 1.0, "offset": -1.02}, {"ch": 2, "vdiv": 1.0, "offset": -2.035}, {"ch": 3, "vdiv": 1.0, "offset": -1.475}]
+        st, sent, cur, logs = self._run(old)
+        self.assertEqual((cur[1]["vdiv"], cur[2]["vdiv"], cur[3]["vdiv"]), (0.1, 0.1, 1.0))          # BUSPG 不動
+        self.assertFalse(any(c.startswith("C3") for c in sent))
+        _st, _s, cur, _l = self._run(old, fn=NZ.v_restore)
+        self.assertEqual([cur[1], cur[2]], old[:2])                                                   # 跑完還原
+
+    def test_user_setting_kept(self):
+        """使用者在示波器上已經調好 100 mV/div → 不動、結束也不改"""
+        st, sent, _cur, logs = self._run([{"ch": 1, "vdiv": 0.1, "offset": -3.1}, {"ch": 2, "vdiv": 0.1, "offset": -3.35}], fn=NZ.v_restore)
+        self.assertEqual(sent, [])
+        self.assertTrue(all("不動" in x for x in logs), logs)
+        self.assertEqual(self._run([{"ch": 1, "vdiv": 1.0, "offset": 0.0}], p={"vdiv": ""})[1], [])    # 欄位空白 = 不管
+
+    def test_clipped_goes_wider(self):
+        t = np.arange(100) / 1e6
+        cap_rows = [{"ch": 1, "vdiv": 0.1, "offset": -3.1}]
+        st, sent, cur, logs = self._run(cap_rows, fn=lambda c, s: NZ.v_fix(c, s, {"VIN": (t, np.linspace(2.70, 3.3, 100))}))
+        self.assertEqual(cur[1]["vdiv"], 0.2)
+        self.assertTrue(any("碰到畫面邊緣" in x for x in logs), logs)
+
+    def test_freq(self):
+        from scope_wave_saver import pmeas as PM
+        rng = np.random.default_rng(7)
+        t = np.arange(500000) / 50e6
+        for f in (1e3, 10e3, 100e3):
+            y = 3.3 + 0.06 * np.sin(2 * np.pi * f * t) + rng.normal(0, 0.005, len(t))
+            self.assertAlmostEqual(PM.freq_of(t, y) / f, 1.0, delta=0.01)
+        self.assertIsNone(PM.freq_of(t, np.full(len(t), 3.3)))
+        r = PM.fixed_rows("6104B", tpl="SV7")
+        self.assertEqual([(x["src1"], x["param"]) for x in r[6:]], [("C1", "FREQ"), ("C2", "FREQ")])   # P7、P8，沒超過 6104B 的 8 個
+        self.assertEqual([(x["src1"], x["param"]) for x in r[3:6]], [("C1", "PKPK"), ("C2", "PKPK"), ("C3", "PKPK")])   # 「把vin vbus rise 拿來抓p vp-p」「最後一個p 給BUSPG Vp-p」
+        self.assertEqual(len(r), 8)
+        self.assertEqual(PM.fixed_rows("6104B", tpl="SV4")[5]["param"], "DTLEV")
+        self.assertEqual(PM.fixed_rows("8208HD", tpl="SV7"), PM.fixed_rows("8208HD"))                  # 主機不變
+        self.assertEqual([x["param"] for x in PM.fixed_rows("6104B", tpl="SV4")[3:5]], ["RISE", "RISE"])   # 其他 Test ID 照舊
+        self.assertEqual(NZ.freq_text({"VIN": {"vpp_p": 4, "vpp_scope": 0.146, "vpp_pc": 0.1462, "p": 7, "scope": 1e3, "pc": 1e3}}),
+                         "P4 VIN Vp-p 146.0 mV（PC 146.2 mV）、P7 VIN 1 kHz（PC 1 kHz）")
+        self.assertEqual(NZ.freq_text({"VIN": {"p": 7, "scope": 1000.0, "pc": 1000.2}, "VBUS": {"p": 8, "scope": None, "pc": 2.2e6}}),
+                         "P7 VIN 1 kHz（PC 1 kHz）、P8 VBUS —（PC 2.2 MHz）")
+
+    def test_fields(self):
+        self.assertEqual((NZ.tdiv_s({}), NZ.tdiv_s({"tdiv": "2"}), NZ.tdiv_s({"tdiv": ""})), (1e-3, 2e-3, 2e-3))
+        self.assertEqual((NZ.zoom_vdiv({}), NZ.zoom_vdiv({"vdiv": "200"}), NZ.zoom_vdiv({"vdiv": "0"})), (0.1, 0.2, None))
 
 
 @unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")

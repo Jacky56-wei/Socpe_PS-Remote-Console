@@ -26,7 +26,7 @@ import numpy as np
 
 TPL = "SV7"
 NA = "N/A"
-TDIV_S = 2e-3                     # 同 All in Test _force_shot：TIME_DIV 0.002（20 ms 一張）
+TDIV_S = 2e-3                     # 時基欄位空白時用（同 All in Test _force_shot：TIME_DIV 0.002，20 ms 一張）；0.159 起預設 1 ms/div
 DWELL_DEF = "5s"
 WARMUP_S = 2.0                    # fio 啟動後等這麼久才擷取：工具預設，非規範值（同 vinsv.ID7_WL_WARMUP_S）
 NEAR_PCT = 5.0                    # 注入頻率 ±5 %（至少 ±2 格）找峰（同 id7fft.NEAR_PCT）
@@ -149,6 +149,41 @@ COMP_THD = 0.10          # 2、3 次諧波合計 > 10 % → 說明裡寫失真�
 COMP_N = 14
 COMP_SETTLE_S = 0.5
 VIN_CH = 1               # 輔 6104B C1 VIN
+
+
+def tdiv_s(p):
+    """0.159：兩台時基（欄位 ms/div，預設 1）；空白／填錯 → 2 ms/div（All in Test 的值）"""
+    try:
+        v = float(str((p or {}).get("tdiv", "1")).strip()) * 1e-3
+    except ValueError:
+        return TDIV_S
+    return v if 1e-6 <= v <= 0.1 else TDIV_S
+
+
+def zoom_vdiv(p):
+    """0.159：VIN／VBUS 放大到幾 V/div（欄位 mV/div，預設 100）；空白／0 → None（示波器現在多少就多少）"""
+    try:
+        v = float(str((p or {}).get("vdiv", "100")).strip()) * 1e-3
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
+V_SLOT = {"VIN": 1.0, "VBUS": -1.5}          # 兩路錯開 2.5 格，Idle 時 120 mVpp（1.2 格）不會疊在一起
+V_LO, V_HI = 0.925, 1.035                   # 要裝得進畫面的範圍（× 標稱）：12-17 實機 Workload 最低 3.108 V、Idle 最高 3.40 V
+V_STEPS = [m * 10 ** e for e in range(-3, 2) for m in (1, 2, 5)]
+
+
+def v_plan(sig, vin, want):
+    """→ (V/div, Offset)：從 want 起，第一個裝得下 V_LO–V_HI 的 1-2-5 檔位；畫面中心 = −Offset"""
+    mid, half, slot = vin * (V_LO + V_HI) / 2, vin * (V_HI - V_LO) / 2, V_SLOT[sig]
+    vd = next((s for s in [want] + [x for x in V_STEPS if x > want * 1.001] if (3.95 - abs(slot)) * s >= half), V_STEPS[-1])
+    return vd, round(slot * vd - mid, 6)
+
+
+def v_fits(vdiv, offset, lo, hi):
+    """lo–hi 在畫面內（上下各留 0.05 格）"""
+    return -offset - 3.95 * vdiv <= lo and hi <= -offset + 3.95 * vdiv
 
 
 def comp_on(p):
@@ -665,6 +700,137 @@ def mem_restore(cap, st):
     st["mem"] = []
 
 
+def v_setup(cap, st):
+    """0.159：輔 6104B 的 VIN、VBUS 放大（1 V/div 時 120 mVpp 只有 0.12 格）。使用者已經調到同一個 V/div、範圍也裝得下 → 完全不動；
+    改過的記下來，結束還原（v_restore）"""
+    from . import settings as ST
+    st["vz"], st["vz_old"] = {}, []
+    want = zoom_vdiv(st["p"])
+    if want is None:
+        return
+    ln = cap.links["slave"]
+    chs = {nm: ch for ch, nm in (cap.cfg.get("chans") or {}).get(ln.model, []) if nm in V_SLOT}
+    units = (cap.cfg.get("units") or {}).get(ln.model) or {}
+    try:
+        cur = {int(r["ch"]): r for r in ln.call(lambda d: ST.read_vdiv(d.q, ln.model, units))}
+        rows = []
+        for nm, ch in chs.items():
+            c = cur.get(ch) or {}
+            vd, off = c.get("vdiv"), c.get("offset")
+            if vd and off is not None and abs(vd - want) <= 0.02 * want and v_fits(vd, off, st["vin"] * V_LO, st["vin"] * V_HI):
+                st["vz"][nm] = {"ch": ch, "vdiv": vd, "offset": off}
+                cap.log(f"{ln.model} C{ch} {nm}：已是 {vd * 1e3:g} mV/div、Offset {off:g} V → 不動")
+                continue
+            nvd, noff = v_plan(nm, st["vin"], want)
+            if vd and off is not None:
+                st["vz_old"].append({"ch": ch, "vdiv": vd, "offset": off})
+            st["vz"][nm] = {"ch": ch, "vdiv": nvd, "offset": noff}
+            rows.append(dict(st["vz"][nm]))
+            cap.log(f"{ln.model} C{ch} {nm}：{'?' if not vd else f'{vd * 1e3:g}'} → {nvd * 1e3:g} mV/div、Offset {noff:g} V（跑完還原）")
+        if rows:
+            bad = ln.call(lambda d: ST.write_vdiv(d.w, d.q, ln.model, rows, units))
+            if bad:
+                cap.log(f"⚠ {ln.model} V/div 讀回不符：{'；'.join(bad)}")
+    except Exception as e:  # noqa: BLE001
+        if cap.stop_evt.is_set():
+            raise
+        cap.log(f"⚠ {ln.model} VIN／VBUS 放大失敗（照原刻度跑）：{type(e).__name__}: {e}")
+
+
+def v_fix(cap, st, sigs):
+    """這一張 VIN／VBUS 碰到畫面上下緣（讀值會被切平）→ 下一張前把刻度放寬一檔、重新擺位置"""
+    from . import settings as ST
+    ln, rows = cap.links["slave"], []
+    for nm, z in (st.get("vz") or {}).items():
+        w = (sigs or {}).get(nm)
+        if w is None:
+            continue
+        lo, hi = float(np.min(w[1])), float(np.max(w[1]))
+        if v_fits(z["vdiv"], z["offset"], lo, hi):
+            continue
+        z["vdiv"], z["offset"] = v_plan(nm, st["vin"], next(x for x in V_STEPS + [1e9] if x > z["vdiv"] * 1.001))
+        rows.append(dict(z))
+        cap.log(f"⚠ {nm} {lo:.3f}–{hi:.3f} V 碰到畫面邊緣（這張的峰值可能被切掉）→ 下一張改 {z['vdiv'] * 1e3:g} mV/div")
+    if rows:
+        units = (cap.cfg.get("units") or {}).get(ln.model) or {}
+        ln.call(lambda d: ST.write_vdiv(d.w, d.q, ln.model, rows, units))
+    return [r["ch"] for r in rows]
+
+
+def v_restore(cap, st):
+    from . import settings as ST
+    rows, ln = st.get("vz_old") or [], cap.links["slave"]
+    if rows:
+        try:
+            units = (cap.cfg.get("units") or {}).get(ln.model) or {}
+            ln.call(lambda d: ST.write_vdiv(d.w, d.q, ln.model, rows, units))
+            cap.log(f"{ln.model} VIN／VBUS V/div 已還原")
+        except Exception as e:  # noqa: BLE001
+            cap.log(f"⚠ {ln.model} V/div 還原失敗：{e}")
+    st["vz_old"] = []
+
+
+ZOOM_CYC = 5
+
+
+def zoom_shot(cap, st, sigs, f, folder, stem):
+    """0.159：頻率一高 1 ms/div 會擠成一條帶子 → 輔 6104B 用 Zoom 把 VIN、VBUS 展開約 5 個週期再截一張
+    （擷取不重做、時基不改；u2core.scopeext.dump_zoom 截完自己關 Zoom）→ [png]"""
+    import os
+    w = (sigs or {}).get("VIN")
+    if w is None or not f:
+        return []
+    t0, t1 = float(w[0][0]), float(w[0][-1])
+    half = ZOOM_CYC / f / 2.0
+    if half >= (t1 - t0) / 2.0:
+        return []
+    try:
+        _u2()
+        from u2core import scopeext as SX
+        ln, mid = cap.links["slave"], (t0 + t1) / 2.0
+        chs = [ch for ch, nm in (cap.cfg.get("chans") or {}).get(ln.model, []) if nm in V_SLOT]
+        return SX.dump_zoom(_Dev(ln), os.path.join(folder, stem), chs, mid - half, mid + half)
+    except Exception as e:  # noqa: BLE001
+        cap.log(f"⚠ Zoom 截圖失敗（不影響測試）：{type(e).__name__}: {e}")
+        return []
+
+
+def p_freq(cap, sigs, s_ok=True):
+    """0.159：P7／P8 = VIN／VBUS Frequency（Hz）、P4／P5 = Vp-p（V）→ {訊號: {"p", "scope", "pc", "vpp_p", "vpp_scope", "vpp_pc"}}；讀不到 → None"""
+    from . import pmeas as PM
+    ln = cap.links["slave"]
+    nm = {ch: n for ch, n in (cap.cfg.get("chans") or {}).get(ln.model, [])}
+    slots = [s for s in (getattr(cap, "_pm_slots", None) or {}).get(ln.model) or [] if s["param"] in ("FREQ", "PKPK")]
+    if not slots:
+        return {}
+    try:
+        v = ln.call(lambda d: PM.read(d.q, slots, PM.inst_max(ln.model))) if s_ok else {}
+    except Exception as e:  # noqa: BLE001
+        if cap.stop_evt.is_set():
+            raise
+        cap.log(f"⚠ 讀 {ln.model} P Vp-p／Frequency 失敗：{e}")
+        v = {}
+    out = {}
+    for s in slots:
+        w = (sigs or {}).get(nm.get(s["ch1"]))
+        if w is None:
+            continue
+        x = out.setdefault(nm[s["ch1"]], {})
+        if s["param"] == "FREQ":
+            x.update(p=s["p"], scope=v.get(s["p"]), pc=PM.freq_of(w[0], w[1]))
+        else:
+            x.update(vpp_p=s["p"], vpp_scope=v.get(s["p"]), vpp_pc=float(np.max(w[1]) - np.min(w[1])))
+    return out
+
+
+def freq_text(d):
+    """「P4 VIN Vp-p 146 mV（PC 146 mV）、P7 VIN 1 kHz（PC 1 kHz）、…」"""
+    mv = lambda x: "—" if x is None else f"{x * 1e3:.1f} mV"   # noqa: E731
+    h = lambda x: "—" if x is None else f"{x / 1e6:.4g} MHz" if x >= 1e6 else f"{x / 1e3:.4g} kHz" if x >= 1e3 else f"{x:.4g} Hz"  # noqa: E731
+    return "、".join([f"P{x['vpp_p']} {s} Vp-p {mv(x['vpp_scope'])}（PC {mv(x['vpp_pc'])}）" for s, x in (d or {}).items() if "vpp_p" in x]
+                    + [f"P{x['p']} {s} {h(x['scope'])}（PC {h(x['pc'])}）" for s, x in (d or {}).items() if "p" in x])
+
+
 def fs_check(cap, st, waves):
     """擷取後用波形的時間間隔算實際取樣率；低於最高注入頻率的 2 倍 → log 講清楚（每台只講一次）"""
     fs = st.setdefault("fs", {})
@@ -1026,6 +1192,42 @@ SUM_HEAD = ["Case", "Frequency", "注入", "VIN 實測 Vpp", "注入到位", "�
             "Workload", "判定", "說明"]
 
 
+def inj_desc(r):
+    """報告「注入」：自動補償過的寫 T3AFG 實際輸出（不是寫目標 120 mVpp）"""
+    c = (r or {}).get("comp") or {}
+    if not c.get("out_v"):
+        return (r or {}).get("inj_text") or NA
+    return f"T3AFG 正弦 {c['out_v'] * 1e3:.0f} mVpp → VIN " + ("打到最大" if c.get("max") else f"目標 {r.get('inj_target_mv') or 0:g} mVpp")
+
+
+def vin_desc(r):
+    """報告「VIN 實測」：注入頻率成分（不含底噪）＋整體 max−min；舊資料沒有成分 → 只有整體"""
+    inj, vpp = (r or {}).get("vin_inj_mv"), (r or {}).get("vin_vpp_mv")
+    if inj is None:
+        return NA if vpp is None else f"{vpp:.1f} mVpp"
+    return f"{inj:.1f} mVpp" + ("" if vpp is None else f"（整體含底噪 {vpp:.0f}）")
+
+
+def conclusion_notes(results):
+    """報告結論要補的話（PASS 只代表 link／認碟沒掉，不代表注入量夠、也不代表跑過 Workload）→ [句子]"""
+    res = [r for r in results or [] if r.get("rec") != NA or r.get("comp")]
+    if not res:
+        return []
+    out = []
+    low = {}
+    for r in res:
+        v, t = r.get("vin_inj_mv"), r.get("inj_target_mv")
+        if v is not None and t and v < 0.9 * t:
+            low.setdefault((r.get("freq_label"), t), []).append(v)
+    if low:
+        t = next(iter(low))[1]
+        out.append(f"VIN 注入不到 {t:g} mVpp 的有 {len(low)} 個頻點（" + "、".join(f"{f} {min(v):.0f}" for (f, _t), v in low.items()) + " mVpp）")
+    if not any(r.get("wl_perf") for r in res):
+        why = next((str(r["wl_note"]).split("：", 1)[-1] for r in res if r.get("wl_note")), "")
+        out.append("只驗證 Idle，Workload 沒有跑" + (f"（{why}）" if why else ""))
+    return out
+
+
 def summary_rows(results):
     """本工具的一頁總表：每個 case 一列（注入、VIN 實測、link、最差衰減、Workload 效能、判定）"""
     SV = _SV()
@@ -1037,8 +1239,7 @@ def summary_rows(results):
         wl = (f"Write {p['write']:.0f} MB/s" if p.get("write") else "") or (r.get("wl_note") or NA)
         rows.append([f"{int(r['case']):02d}" if r.get("case") is not None else NA,
                      SV.id7_freq_text(r.get("freq_hz"), r.get("freq_label")),
-                     r.get("inj_text") or NA,
-                     NA if r.get("vin_vpp_mv") is None else f"{r['vin_vpp_mv']:.1f} mVpp",
+                     inj_desc(r), vin_desc(r),
                      r.get("inj_ok") or NA, r.get("link_disp") or NA,
                      NA if w is None else f"{w[1]} {w[0]:.1f} dB", wl, r.get("rec") or NA, r.get("notes") or ""])
     return rows
@@ -1343,13 +1544,14 @@ def run_begin(cap):
     for ln in (cap.links["master"], cap.links["slave"]):
         try:
             st["tb"][ln.model] = (ln.q("TIME_DIV?"), ln.q("TRIG_DELAY?"))
-            ln.w(f"TIME_DIV {TDIV_S:g}")
+            ln.w(f"TIME_DIV {tdiv_s(p):g}")
         except Exception as e:  # noqa: BLE001
             cap.log(f"⚠ {ln.model} 時基設定失敗：{e}")
-    cap.log(f"兩台示波器時基 {TDIV_S * 1e3:g} ms/div（同 All in Test Test ID 7；畫面 {TDIV_S * 10 * 1e3:g} ms；"
+    cap.log(f"兩台示波器時基 {tdiv_s(p) * 1e3:g} ms/div（畫面 {tdiv_s(p) * 10 * 1e3:g} ms；"
             "要看到 20 MHz 取樣率要 ≥ 40 MS/s）")
     mem_setup(cap, st)
     if not st["cal"]:
+        v_setup(cap, st)
         fft_setup(cap, st)
     _run_info_fix(cap)
     if st["rb"]:
@@ -1420,7 +1622,7 @@ def _run_info_fix(cap):
         with open(p, encoding="utf-8") as f:
             ri = json.load(f)
         ri["trig"] = "不等觸發：每個頻點注入中兩台 arm → 主強制擷取（FRTR，AUX OUT 帶輔一起）"
-        ri["timebase"] = f"{TDIV_S * 1e3:g} ms/div（兩台；Test ID 7 固定，跑完還原）"
+        ri["timebase"] = f"{tdiv_s(cap._n7['p']) * 1e3:g} ms/div（兩台；Test ID 7 欄位「時基」，跑完還原）"
         with open(p, "w", encoding="utf-8") as f:
             json.dump(ri, f, ensure_ascii=False, indent=1)
     except Exception:  # noqa: BLE001
@@ -1443,6 +1645,7 @@ def run_end(cap):
         _board(cap, st, False, why="結束確認 OFF")
     fft_restore(cap, st)
     mem_restore(cap, st)
+    v_restore(cap, st)
     for ln in (cap.links["master"], cap.links["slave"]):
         tb = (st.get("tb") or {}).get(ln.model)
         if not tb:
@@ -1758,8 +1961,16 @@ def run_case(cap, seq, n_tot):
             fs_check(cap, st, waves)
             files += fl
             sigs = named(waves, c["chans"], ms.model, ss.model)
+            if sigs.get("VIN") is not None:                     # 0.158：DUT 寫入時 VIN 會被拉低，記下來才看得出餘量
+                y_ = np.asarray(sigs["VIN"][1], float)
+                vdc = {"mean": round(float(y_.mean()), 4), "min": round(float(y_.min()), 4), "max": round(float(y_.max()), 4)}
+                res.setdefault("vin_dc", {})[ph] = vdc
+                cap.log(f"第 {seq} 次 {tag} · {ph}：DUT VIN 平均 {vdc['mean']:.3f} V（{vdc['min']:.3f}–{vdc['max']:.3f} V）")
             if st.get("rb"):
                 rb_vin_check(st, sigs)
+            pf = p_freq(cap, sigs, s_ok)
+            if injected:
+                files += zoom_shot(cap, st, sigs, case["freq_hz"], folder, f"{wpre}{ph}_VIN_VBUS放大")
             d = measure(sigs, case["freq_hz"] if injected else None, skip=st.get("skip"), limit_db=st.get("lim"),
                         base=st.get("base") if injected else None, scope=read_scope(cap, st, s_ok))
             if st.get("fft"):                                         # 示波器 FFT 疊圖（Zoom 到注入頻率；All in Test 同一張）
@@ -1771,6 +1982,10 @@ def run_case(cap, seq, n_tot):
             if spng:
                 files.append(spng)
             d["sync"] = getattr(cap, "_n7_sync", "")
+            d["freq"] = pf
+            if pf:
+                cap.log(f"第 {seq} 次 {tag} · {ph}：{freq_text(pf)}")
+            v_fix(cap, st, sigs)
             res["phases"][ph] = d
             cap.log(f"〰 第 {seq} 次 {tag} · " + phase_text(ph, d))
             if main:
