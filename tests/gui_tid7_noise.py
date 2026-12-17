@@ -178,6 +178,13 @@ class Tid7NoiseGuiTest(unittest.TestCase):
             self.assertNotIn("comp", n7["22K"])
             self.assertIn("空載校正 120 mVpp", n7["22K"]["inj_ok"])
             self.assertEqual(n7["22K"]["verdict"], n7["22K"]["rec"])          # 空載校正的頻點不會因 VIN 量少變 ERROR
+            a.v["arb_SV7_comp"].set("2")                                      # 0.156 打到最大：只記錄，不因為跟 120 差很多變 ERROR
+            a.v["arb_SV7_freq"].set("15K")
+            self._spin(0.6)
+            n7 = self._run(1)[0]
+            self.assertTrue(n7["inj_ok"].startswith("最大 "), n7["inj_ok"])
+            self.assertGreater(n7["vin_inj_mv"], 200)
+            self.assertNotEqual(n7["verdict"], "ERROR")
 
     def test_demo_run_report(self):
         from scope_wave_saver import report as RP

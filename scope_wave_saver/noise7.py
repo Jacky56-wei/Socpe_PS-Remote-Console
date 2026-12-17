@@ -142,11 +142,11 @@ CAL_SETTLE_S = 0.5
 
 
 # ---- 0.155（12-17 使用者：「用補償電壓方式修改」「之前高頻會衰減 也是補償vp-p」）：DUT 接著，每個頻點自動調 T3AFG Vpp 把 VIN 補到目標
-COMP_MAX_V = 2.0         # T3AFG 上限（同 fg_out_vpp 安全上限）；J2 是 50 Ω 對地 → 實際一半
+COMP_MAX_V = 2.0         # T3AFG 上限（同 fg_out_vpp 安全上限）；J2 是 50 Ω 對地 → 實際一半，ripple out 峰值最高約 3.26＋0.5 V
 COMP_TOL = 0.03          # 補到目標 ±3 % 就停
 COMP_STEP = 1.6          # 每次最多加大 1.6 倍：每一級都先量 VIN 再往上
-COMP_THD = 0.10          # 2、3 次諧波合計 > 10 % = ripple board 拉不動 DUT 電容、波形失真 → 退回前一級（工具預設，非規範值）
-COMP_N = 9
+COMP_THD = 0.10          # 2、3 次諧波合計 > 10 % → 說明裡寫失真多少；0.156 起只記錄、不停（12-17 使用者：「先試最大打到多少」）
+COMP_N = 14
 COMP_SETTLE_S = 0.5
 VIN_CH = 1               # 輔 6104B C1 VIN
 
@@ -156,16 +156,31 @@ def comp_on(p):
     return rb_vin(p) and not cal_mode(p) and str((p or {}).get("comp", "1")).strip() not in ("0", "", "off", "關", "否")
 
 
+def comp_max(p):
+    """「振幅自動補償」填 2：不管目標，每個頻點打到最大（VIN 碰到 ±5 % 或 T3AFG 上限），只記錄"""
+    return comp_on(p) and str((p or {}).get("comp", "1")).strip() == "2"
+
+
 def distortion(t, y, f, m1):
     """2、3 次諧波合計 ÷ 基本波（超過取樣率一半的不算）；算不出來 → None"""
     hs = [h for h in (inj_vpp(t, y, f * k) for k in (2, 3)) if h is not None]
     return float(np.sqrt(sum(h * h for h in hs))) / m1 if hs and m1 else None
 
 
-def comp_next(out, meas_mv, tgt_mv):
-    """這一級量到 meas → 下一級 T3AFG Vpp（按比例，一次最多 ×1.6、最多降一半，不超過上限）"""
+def comp_room(lo, hi, base, vin):
+    """VIN 現在擺幅 lo–hi（中心 base）→ 再放大幾倍會碰到標稱 ±5 %（按比例估；失真時只會更小，所以每級都重量）"""
+    up = (vin * (1 + RB_TOL) - base) / max(hi - base, 1e-6)
+    dn = (base - vin * (1 - RB_TOL)) / max(base - lo, 1e-6)
+    return min(up, dn)
+
+
+def comp_next(out, meas_mv, tgt_mv, room=None):
+    """這一級量到 meas → 下一級 T3AFG Vpp（按比例，一次最多 ×1.6、最多降一半，不超過上限；room = VIN 還能放大幾倍）"""
     r = tgt_mv / meas_mv if meas_mv and meas_mv > 0 else COMP_STEP
-    return min(COMP_MAX_V, float(out) * min(COMP_STEP, max(0.5, r)))
+    r = min(COMP_STEP, max(0.5, r))
+    if room is not None and r > 1:
+        r = max(1.0, min(r, room))
+    return min(COMP_MAX_V, float(out) * r)
 
 
 def cal_mode(p):
@@ -316,8 +331,9 @@ def freq_line(p):
         if rb_vin(p):
             f0 = cal_from(p)
             if comp_on(p):
-                return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；T3AFG 每個頻點自動補償 Vpp，把 DUT VIN 補到 "
-                        f"{f_mv:g} mVpp（上限 {COMP_MAX_V:g} Vpp；VIN 超出 ±5 % 或失真 > {COMP_THD * 100:g} % 就停在前一級、記錄實際值）"
+                return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；T3AFG 每個頻點"
+                        + (f"打到最大，記錄 DUT VIN 最多能到幾 mVpp（到 VIN ±5 % 或 T3AFG {COMP_MAX_V:g} Vpp 為止，不看 {f_mv:g} mVpp 目標）" if comp_max(p) else
+                           f"自動補償 Vpp，把 DUT VIN 補到 {f_mv:g} mVpp（上限 T3AFG {COMP_MAX_V:g} Vpp、VIN ±5 %；失真只記錄）")
                         + (f"；{_canon_label(f0)} 以上改用空載校正值" if f0 else "") + f"；{tail}")
             if f0 is None:
                 return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；1 kHz – {fmax:g} MHz 全頻由 T3AFG 打 "
@@ -1692,7 +1708,7 @@ def run_case(cap, seq, n_tot):
     res = {"case": int(case["case"]), "freq_hz": case["freq_hz"], "freq_label": case["freq_label"], "point": case["point"],
            "rec": NA, "notes": "", "phases": {}, "skip": list(st.get("skip") or ()), "inj_src": case["src"],
            "inj_target_mv": tgt, "inj_text": "不注入（基準）" if case["freq_hz"] is None else src_text(case["src"], case["vpp_v"] or 0)
-           + ("（空載校正）" if st.get("cal") or cal_point(case["freq_hz"], p) else ""),
+           + ("（自動補償到最大）" if comp_max(p) and case["src"] == "fgen" else "") + ("（空載校正）" if st.get("cal") or cal_point(case["freq_hz"], p) else ""),
            "vin_src": ("DUT 拔開（空載校正，只量 ripple out）" if st.get("cal") else "AC ripple board 單獨供電（N6705 不輸出）" if st.get("rb") else f"N6705 CH{st['ch']} DC {st['vin']:g} V"),
            "wl_name": WL_NAME if st["wl"] else "Idle"}
     folder = os.path.join(cap.run_dir, cap._seq_folder(seq))
@@ -1819,6 +1835,9 @@ def run_case(cap, seq, n_tot):
         elif res.get("cal"):                               # 0.154：空載校正的頻點，VIN 上剩多少由 DUT 電容決定 → 只記錄
             res["inj_ok"] = f"空載校正 {res['cal']['meas_mv']:.0f} mVpp（接 DUT 後 VIN 注入成分 {vmv:.1f} mVpp，只記錄）"
             notes.append(res["inj_ok"])
+        elif (res.get("comp") or {}).get("max"):            # 0.156 打到最大：沒有目標，只記錄
+            res["inj_ok"] = f"最大 {vmv:.1f} mVpp（整體 {res.get('vin_vpp_mv') or 0:.0f} mVpp；{res['comp']['text']}）"
+            notes.append(res["inj_ok"])
         else:
             ok_i, why = inject_check(vmv, tgt)
             cm = res.get("comp")
@@ -1879,11 +1898,14 @@ def run_case(cap, seq, n_tot):
 
 
 def compensate(cap, st, case, res, prog, seq, tag):
-    """0.155 振幅自動補償：DUT 接著，量 VIN（6104B C1）注入成分 → 按比例調 T3AFG → 再量，到目標 ±3 % 為止。
-    每一級先檢查再往上：VIN 峰值超出標稱 ±5 %、失真 > 10 % → 退回前一級（第一級就超出 → 減半再量）"""
+    """0.155 振幅自動補償：DUT 接著，量 VIN（6104B C1）注入成分 → 按比例調 T3AFG → 再量，到目標 ±3 % 為止（0.156 填 2 → 一直加到最大）。
+    每一級先檢查再往上：VIN 峰值超出標稱 ±5 % → 退回前一級（第一級就超出 → 減半再量）；失真只記錄"""
     from .capture import Stopped
     f, tgt, vin = case["freq_hz"], case["vpp_v"] * 1e3, st["vin"]
     out, tr, stop, good = float(res["fg_out_v"]), [], "", None
+    mx, base = comp_max(st["p"]), None
+    if mx:
+        tgt = float("inf")
 
     def drive(v):
         cap.fg.call(lambda d: d.program(f, v))
@@ -1900,12 +1922,12 @@ def compensate(cap, st, case, res, prog, seq, tag):
             stop = "這個頻率算不出 VIN 注入成分（取樣率不夠或讀值無效）"
             break
         d, lo, hi = distortion(t, y, f, m), float(y.min()), float(y.max())
-        x = {"out_v": round(out, 4), "meas_mv": round(m, 2), "thd": None if d is None else round(d, 4), "min_v": round(lo, 4), "max_v": round(hi, 4)}
+        base = float(np.mean(y)) if base is None else base
+        x = {"out_v": round(out, 4), "meas_mv": round(m, 2), "vpp_mv": round((hi - lo) * 1e3, 1), "thd": None if d is None else round(d, 4), "min_v": round(lo, 4), "max_v": round(hi, 4)}
         tr.append(x)
-        cap.log(f"補償 {case['freq_label']} 第 {k + 1} 級：T3AFG {out * 1e3:.0f} mVpp → VIN {m:.1f} mVpp"
+        cap.log(f"補償 {case['freq_label']} 第 {k + 1} 級：T3AFG {out * 1e3:.0f} mVpp → VIN 注入成分 {m:.1f} mVpp、整體 {(hi - lo) * 1e3:.0f} mVpp"
                 + (f"、失真 {d * 100:.1f} %" if d is not None else "") + f"、{lo:.3f}–{hi:.3f} V")
-        bad = (f"VIN {lo:.3f}–{hi:.3f} V 超出 {vin:g} V ±{RB_TOL * 100:g} %" if hi > vin * (1 + RB_TOL) or lo < vin * (1 - RB_TOL) else
-               f"波形失真 {d * 100:.0f} %（ripple board 拉不動 DUT 電容）" if d is not None and d > COMP_THD and m > 0.25 * tgt else "")
+        bad = (f"VIN {lo:.3f}–{hi:.3f} V 超出 {vin:g} V ±{RB_TOL * 100:g} %" if hi > vin * (1 + RB_TOL) or lo < vin * (1 - RB_TOL) else "")
         if bad:
             if good is None and out > 0.02:                 # 第一級就超出 → 減半再量
                 out /= 2
@@ -1923,7 +1945,11 @@ def compensate(cap, st, case, res, prog, seq, tag):
         good = x
         if abs(m / tgt - 1) <= COMP_TOL:
             break
-        new = comp_next(out, m, tgt)
+        room = comp_room(lo, hi, base, vin)
+        if m < tgt and room < 1.03:
+            stop = f"VIN {lo:.3f}–{hi:.3f} V，已到 {vin:g} V ±{RB_TOL * 100:g} % 邊界"
+            break
+        new = comp_next(out, m, tgt, room)
         if new <= out * 1.001 and m < tgt:
             stop = f"T3AFG 已到上限 {COMP_MAX_V:g} Vpp"
             break
@@ -1935,8 +1961,10 @@ def compensate(cap, st, case, res, prog, seq, tag):
     res["fg_out_v"] = out
     if good is not None:
         st.setdefault("comp_out", {})[f] = out
-    res["comp"] = {"steps": tr, "out_v": round(out, 4), "stop": stop,
-                   "text": f"T3AFG 補償到 {out * 1e3:.0f} mVpp" + (f"，{stop}" if stop else "")}
+    thd = (good or {}).get("thd")
+    dist = f"，失真 {thd * 100:.0f} %" if thd is not None and thd > COMP_THD else ""
+    res["comp"] = {"steps": tr, "out_v": round(out, 4), "stop": stop, "max": mx, "thd": thd,
+                   "text": f"T3AFG 補償到 {out * 1e3:.0f} mVpp{dist}" + (f"，{stop}" if stop else "")}
     cap.log(f"補償 {case['freq_label']} 完成：T3AFG {out * 1e3:.0f} mVpp" + (f"（{stop}）" if stop else ""))
 
 

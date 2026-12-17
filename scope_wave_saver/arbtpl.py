@@ -110,7 +110,7 @@ FIELDS["SV7"] = [("vin", "VIN 標稱", VIN_DEF, "V", False),
                  ("brd", "AC ripple board relay CH（0＝不控制）", "2", "", False),
                  ("brd_gap", "ripple board ↔ T3AFG 間隔", "0.5s", "s", False),
                  # 0.155（12-17 使用者：「用補償電壓方式修改」）：只有 VIN 供電 = 2 才用；每個頻點自動調 T3AFG Vpp 把 VIN 補到目標
-                 ("comp", "振幅自動補償（1 開／0 關）", "1", "", False),
+                 ("comp", "自動補償（1 到目標／2 最大／0 關）", "1", "", False),
                  # 0.154：22 kHz 以上另一種做法（拔 DUT 校正）；0.155 起預設不用
                  ("cal", "空載校正（0 測試／1 拔 DUT 校正）", "0", "", False),
                  ("cal_from", "空載校正起點（空白＝不用）", "", "", False)]

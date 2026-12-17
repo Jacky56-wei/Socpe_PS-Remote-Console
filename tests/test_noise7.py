@@ -736,10 +736,10 @@ class BoardCalTest(VinSupplyTest):
 
 
     # ---- 0.155（12-17 使用者：「用補償電壓方式修改」）：DUT 接著，自動補 T3AFG Vpp
-    def _comp(self, freq, vin_of, start=0.24):
+    def _comp(self, freq, vin_of, start=0.24, **kw):
         """假的 DUT：VIN 波形 = vin_of(T3AFG Vpp) → (基本波 Vpp, 2 次諧波比例)"""
         from unittest import mock
-        cap, p = self._rb(freq=freq)
+        cap, p = self._rb(freq=freq, **kw)
         case = NZ.tid_cases(p)[0]
         sent = []
         cap.fg.call = lambda fn: fn(mock.Mock(program=lambda f, v: sent.append(v)))
@@ -772,13 +772,26 @@ class BoardCalTest(VinSupplyTest):
         res, sent, _st = self._comp("100K", lambda v: (v * 0.026, 0.0))      # 12-17 實機 100K：0.026 倍 → 到 T3AFG 上限
         self.assertAlmostEqual(max(sent), NZ.COMP_MAX_V)
         self.assertIn("上限 2 Vpp", res["comp"]["stop"])
-        res, sent, _st = self._comp("22K", lambda v: (v * 0.26, 0.02 if v < 0.4 else 0.2))
-        self.assertIn("失真", res["comp"]["stop"])
-        self.assertLess(sent[-1], 0.4)                                       # 退回前一級
+        res, sent, _st = self._comp("22K", lambda v: (v * 0.26, 0.02 if v < 0.4 else 0.2))      # 0.156：失真只記錄、照補到目標
+        self.assertEqual(res["comp"]["stop"], "")
+        self.assertIn("失真 20 %", res["comp"]["text"])
         self.assertEqual(res["fg_out_v"], sent[-1])
         res, sent, _st = self._comp("1K", lambda v: (v * 2.5, 0.0))          # 第一級就超出 ±5 % → 減半，不再加
         self.assertIn("超出 3.3 V", res["comp"]["stop"])
         self.assertLess(sent[-1], sent[0])
+
+    def test_comp_max(self):
+        """0.156（12-17 使用者：「先試最大打到多少」）：填 2 → 加到 VIN ±5 % 邊界或 T3AFG 2 Vpp"""
+        res, sent, _st = self._comp("1K", lambda v: (v * 0.5, 0.0), comp="2")
+        self.assertIn("±5 % 邊界", res["comp"]["stop"])
+        x = res["comp"]["steps"]
+        self.assertTrue(all(3.135 <= s["min_v"] and s["max_v"] <= 3.465 for s in x), x)      # 過程中也不超出 ±5 %
+        self.assertGreater(x[-1]["meas_mv"], 235)                            # 中心 3.26 V → 往下只剩 125 mV
+        self.assertTrue(res["comp"]["max"])
+        res, sent, _st = self._comp("100K", lambda v: (v * 0.026, 0.0), comp="2")
+        self.assertAlmostEqual(sent[-1], 2.0)
+        self.assertFalse(NZ.comp_max(_p(vin="3.3", sup="2")))
+        self.assertIn("打到最大", NZ.freq_line(_p(vin="3.3", sup="2", comp="2")))
 
     def test_comp_only_for_ripple_board(self):
         self.assertTrue(NZ.comp_on(_p(vin="3.3", sup="2")))
