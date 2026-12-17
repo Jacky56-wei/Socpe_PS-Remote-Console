@@ -1348,6 +1348,53 @@ class ZoomTest(unittest.TestCase):
         self.assertEqual(NZ.freq_text({"VIN": {"p": 7, "scope": 1000.0, "pc": 1000.2}, "VBUS": {"p": 8, "scope": None, "pc": 2.2e6}}),
                          "P7 VIN 1 kHz（PC 1 kHz）、P8 VBUS —（PC 2.2 MHz）")
 
+    def test_view_tdiv(self):
+        """0.162（12-17 使用者：「要把時間軸再調小 頻率越高越密不好確認」）：每個頻點畫面 5–12.5 個週期"""
+        for lab in ("1.5K", "3.3K", "10K", "22K", "68K", "150K", "470K", "1M", "4.7M", "13M", "20M"):
+            f = float(lab[:-1]) * {"K": 1e3, "M": 1e6}[lab[-1]]
+            n = NZ.view_tdiv(f, 1e-3) * 10 * f
+            self.assertTrue(4.9 <= n <= 12.6, (lab, n))
+        self.assertEqual(NZ.view_tdiv(1e3, 1e-3), 5e-4)
+        self.assertEqual(NZ.view_tdiv(20e6, 1e-3), 5e-8)
+        self.assertIsNone(NZ.view_tdiv(None, 1e-3))
+        self.assertIsNone(NZ.view_tdiv(100.0, 1e-3))                                     # 原時基就看得清楚 → 不多抓
+        self.assertEqual([NZ.fmt_t(x) for x in (5e-8, 2e-5, 1e-3)], ["50 ns", "20 µs", "1 ms"])
+
+    def _view(self, f, fail=False):
+        import tempfile
+        from types import SimpleNamespace as NS
+        sent, logs, t = [], [], np.arange(500) / 1e9
+        ans = {"TIME_DIV?": "1E-3", "TRIG_DELAY?": "-84E-3", "TRIG_MODE?": "SINGLE", "INR?": "0"}
+
+        def q(c):
+            return ans.get(c) or ("VBS FixedSampleRate" if "Maximize" in c else "VBS 50000000" if "SampleRate" in c else "VBS -1")
+        ln = NS(model="6104B", w=sent.append, q=q, call=lambda fn: fn(NS(q=q, w=sent.append, screen_png=lambda: b"png")))
+        st = {"p": {}, "fft": {"items": [{"scope": "A", "slot": "F1"}, {"scope": "B", "slot": "F1"}, {"scope": "B", "slot": "F2"}]}}
+        cap = NS(links={"slave": ln}, log=logs.append, cfg={"chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG")]}}, _n7=st, _pm_slots={},
+                 stop_evt=NS(is_set=lambda: False, wait=lambda _s: False), _force=lambda _l, _w: not fail,
+                 _read_wave=lambda _l, _c, _n, _s: (t, 3.3 + 0.06 * np.sin(2 * np.pi * f * t), {}, b""))
+        out = NZ.view_shot(cap, st, f, tempfile.mkdtemp(), "x")
+        n0 = len(sent)
+        NZ.view_end(cap, st)
+        NZ.view_end(cap, st)                                                              # 第二次不動
+        return out, sent[:n0], sent[n0:], logs
+
+    def test_view_shot_and_restore(self):
+        (pngs, _pf), a, b, logs = self._view(20e6)
+        self.assertEqual(len(pngs), 1)
+        self.assertTrue(os.path.isfile(pngs[0]))
+        self.assertLess(a.index("TRIG_DELAY 0"), a.index("TIME_DIV 5e-08"))
+        self.assertIn("VBS 'app.Acquisition.Horizontal.SampleRate = 1e+09'", a)
+        self.assertEqual(b, ["VBS 'app.Acquisition.Horizontal.SampleRate = 5e+07'", "TIME_DIV 0.001", "TRIG_DELAY -0.084",
+                             "VBS 'app.Math.F1.View = True'", "VBS 'app.Math.F2.View = True'"])
+        self.assertTrue(any("50 ns/div（10 個週期" in x for x in logs), logs)
+        _o, a, b, _l = self._view(10e3)                                                   # 1 MHz 以下：50 MS/s 就夠，取樣率不動
+        self.assertFalse(any("SampleRate" in x for x in a + b))
+        (pngs, pf), _a, b, logs = self._view(10e3, fail=True)                             # 抓不到 → 測試照跑、設定一樣還原
+        self.assertEqual((pngs, pf), ([], {}))
+        self.assertIn("TIME_DIV 0.001", b)
+        self.assertTrue(any("小時基擷取失敗" in x for x in logs), logs)
+
     def test_mean_gate_offscreen(self):
         """0.160（12-17 使用者：「6104 mean 卻量不到」）：1 ms/div、Delay −84 ms → 觸發點不在畫面內 → 不設 Gate（整個畫面）"""
         from scope_wave_saver import pmeas as PM

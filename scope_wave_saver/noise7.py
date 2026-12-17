@@ -799,29 +799,89 @@ def v_restore(cap, st):
     st["vz_old"] = []
 
 
-ZOOM_CYC = 5
+VIEW_CYC = 5                                # 小時基那張至少幾個週期（1-2-5 檔位往上取 → 實際 5–12.5 個）
+VIEW_RATE = 1e9                             # 1 MHz 以上：固定取樣率模式拉到這個取樣率（50 MS/s 在 20 MHz 一個週期只有 2.5 點）
+TDIV_STEPS = [m * 10 ** e for e in range(-9, 0) for m in (1, 2, 5)]
 
 
-def zoom_shot(cap, st, sigs, f, folder, stem):
-    """0.159：頻率一高 1 ms/div 會擠成一條帶子 → 輔 6104B 用 Zoom 把 VIN、VBUS 展開約 5 個週期再截一張
-    （擷取不重做、時基不改；u2core.scopeext.dump_zoom 截完自己關 Zoom）→ [png]"""
+def view_tdiv(f, tdiv):
+    """這個頻率要用的 T/div：畫面（10 格）≥ VIEW_CYC 個週期的最小 1-2-5 檔位；不比原時基小 → None（原本那張就看得清楚）"""
+    if not f:
+        return None
+    td = next((x for x in TDIV_STEPS if x * 10 >= VIEW_CYC / f * 0.999), None)
+    return td if td is not None and td < tdiv * 0.999 else None
+
+
+def view_shot(cap, st, f, folder, stem, seq=0, tag=""):
+    """0.162（12-17 使用者：「要把時間軸再調小 頻率越高越密不好確認」）：1 ms/div 那張抓完、FFT 讀完後，輔 6104B 再用小時基強制擷取一次，
+    畫面固定 5–12 個週期 → 截圖、讀 P4–P8。示波器停在這張給人看，下一次擷取前 view_end 才還原 → ([png], p_freq 的 dict 或 {})"""
     import os
-    w = (sigs or {}).get("VIN")
-    if w is None or not f:
-        return []
-    t0, t1 = float(w[0][0]), float(w[0][-1])
-    half = ZOOM_CYC / f / 2.0
-    if half >= (t1 - t0) / 2.0:
-        return []
+    from . import settings as ST
+    from .capture import SLAVE_WAIT_S, Stopped, arm_single, wait_idle
+    td = view_tdiv(f, tdiv_s(st["p"]))
+    if td is None:
+        return [], {}
+    ln = cap.links["slave"]
     try:
-        _u2()
-        from u2core import scopeext as SX
-        ln, mid = cap.links["slave"], (t0 + t1) / 2.0
-        chs = [ch for ch, nm in (cap.cfg.get("chans") or {}).get(ln.model, []) if nm in V_SLOT]
-        return SX.dump_zoom(_Dev(ln), os.path.join(folder, stem), chs, mid - half, mid + half)
+        old = {"td": ST._num(ln.q("TIME_DIV?")), "dl": ST._num(ln.q("TRIG_DELAY?")), "sr": None, "fft": []}
+        st["view"] = old
+        for it in ((st.get("fft") or {}).get("items") or []):      # FFT 疊在上面會擋住波形 → 先收起來
+            if it["scope"] == "B" and it.get("slot"):
+                ln.w(f"VBS 'app.Math.{it['slot']}.View = False'")
+                old["fft"].append(it["slot"])
+        ln.w("TRIG_DELAY 0")                                       # Delay −84 ms 在小時基超出範圍；強制擷取不看觸發位置
+        ln.w(f"TIME_DIV {td:g}")
+        if f > 1e6 and "FIXED" in str(ln.q("VBS? 'return=app.Acquisition.Horizontal.Maximize'")).upper():
+            old["sr"] = ST._num(re.sub(r"^\s*VBS\s*", "", str(ln.q("VBS? 'return=app.Acquisition.Horizontal.SampleRate'"))))
+            if old["sr"]:
+                ln.w(f"VBS 'app.Acquisition.Horizontal.SampleRate = {VIEW_RATE:g}'")
+        arm_single(ln, cap.stop_evt)
+        if cap.stop_evt.wait(0.2):
+            raise Stopped()
+        if not cap._force(ln, SLAVE_WAIT_S):
+            raise RuntimeError("強制擷取沒完成")
+        wait_idle(ln)
+        sigs = {}
+        for ch, nm in (cap.cfg.get("chans") or {}).get(ln.model, []):
+            if nm in V_SLOT:
+                t, y, _m, _r = cap._read_wave(ln, ch, nm, seq)
+                sigs[nm] = (t, y, "B", ch)
+        pf = p_freq(cap, sigs)
+        pth = os.path.join(folder, f"{stem}.png")
+        with open(pth, "wb") as fh:
+            fh.write(ln.call(lambda d: d.screen_png()))
+        n, dt = len(sigs["VIN"][0]) if "VIN" in sigs else 0, 0.0
+        if n > 1:
+            dt = float(sigs["VIN"][0][-1] - sigs["VIN"][0][0]) / (n - 1)
+        cap.log(f"{tag}小時基 {fmt_t(td)}/div（{td * 10 * f:.3g} 個週期" + (f"，{1 / dt / 1e6:.4g} MS/s" if dt > 0 else "") + f"）：{freq_text(pf)}")
+        return [pth], pf
+    except Stopped:
+        raise
     except Exception as e:  # noqa: BLE001
-        cap.log(f"⚠ Zoom 截圖失敗（不影響測試）：{type(e).__name__}: {e}")
-        return []
+        if cap.stop_evt.is_set():
+            raise
+        cap.log(f"⚠ 小時基擷取失敗（不影響測試，FFT 用 {fmt_t(tdiv_s(st['p']))}/div 那張）：{type(e).__name__}: {e}")
+        return [], {}
+
+
+def view_end(cap, st):
+    """小時基 → 還原時基、Delay、取樣率、FFT 顯示（下一次擷取前、整輪結束都會叫；沒切過就不動）"""
+    old = (st or {}).pop("view", None)
+    if not old:
+        return
+    ln = cap.links["slave"]
+    if old["sr"]:
+        ln.w(f"VBS 'app.Acquisition.Horizontal.SampleRate = {old['sr']:g}'")
+    if old["td"]:
+        ln.w(f"TIME_DIV {old['td']:g}")                            # 先時基再 Delay：小時基放不下 −84 ms
+    if old["dl"] is not None:
+        ln.w(f"TRIG_DELAY {old['dl']:g}")
+    for slot in old["fft"]:
+        ln.w(f"VBS 'app.Math.{slot}.View = True'")
+
+
+def fmt_t(x):
+    return next(f"{x * k:.4g} {u}" for k, u in ((1, "s"), (1e3, "ms"), (1e6, "µs"), (1e9, "ns")) if x * k >= 0.999 or u == "ns")
 
 
 def p_freq(cap, sigs, s_ok=True):
@@ -1776,6 +1836,10 @@ def run_end(cap):
             cap.log(f"AC ripple board relay CH{st['brd']} 保持吸合：DUT 繼續有電（要斷電或改線前，請先關主機、再關 ripple board）")
     elif st.get("brd") is not None and st.get("brd_on") is not False:   # 狀態不確定（開始前關失敗等）→ 結束再關一次
         _board(cap, st, False, why="結束確認 OFF")
+    try:
+        view_end(cap, st)
+    except Exception as e:  # noqa: BLE001
+        cap.log(f"⚠ 6104B 小時基還原失敗：{e}")
     fft_restore(cap, st)
     mem_restore(cap, st)
     v_restore(cap, st)
@@ -1941,6 +2005,7 @@ def _shot(cap, seq, phase, folder, wpre, prog, main=False, save=True):
     from .capture import SLAVE_WAIT_S, Stopped, TriggerTimeout, arm_single, pretrig_s, wait_idle, wait_trig
     c = cap.cfg
     ms, ss = cap.links["master"], cap.links["slave"]
+    view_end(cap, getattr(cap, "_n7", None))
     prog("arming", msg=f"{phase}：兩台 arm → 強制擷取")
     arm_single(ss, cap.stop_evt)
     arm_single(ms, cap.stop_evt)
@@ -2094,8 +2159,6 @@ def run_case(cap, seq, n_tot):
             if st.get("rb"):
                 rb_vin_check(st, sigs)
             pf = p_freq(cap, sigs, s_ok)
-            if injected:
-                files += zoom_shot(cap, st, sigs, case["freq_hz"], folder, f"{wpre}{ph}_VIN_VBUS放大")
             d = measure(sigs, case["freq_hz"] if injected else None, skip=st.get("skip"), limit_db=st.get("lim"),
                         base=(st.get("base_wl") if ph == "Workload" else st.get("base")) if injected else None,
                         scope=read_scope(cap, st, s_ok))
@@ -2104,6 +2167,10 @@ def run_case(cap, seq, n_tot):
                 c_ = st["fft"]
                 files += [x for _c, x in c_["F"].shot_plan(c_["devs"], c_["items"], d["ffts"], case["freq_hz"] if injected else None,
                                                            folder, f"{wpre}{ph}", log=cap.log)]
+            if injected:                                              # FFT 都讀完了才切小時基（示波器停在這張給人看）
+                vp, vf = view_shot(cap, st, case["freq_hz"], folder, f"{wpre}{ph}_VIN_VBUS放大", seq, f"第 {seq} 次 {tag} · {ph}：")
+                files += vp
+                d["freq_view"] = vf
             spng = spectrum_png(os.path.join(folder, f"{wpre}FFT_{ph}.png"), sigs, case["freq_hz"] if injected else None,
                                 title=f"#{seq} Test ID 7 {tag} · {ph}（本機 FFT）", ffts=d["ffts"])
             if spng:
@@ -2317,6 +2384,7 @@ def _cal_shot(cap, seq, ch=CAL_CH, name="ripple out"):
     """空載校正／自動補償：只用輔 6104B，強制擷取、只讀一個通道 → (t, y)"""
     from .capture import SLAVE_WAIT_S, TriggerTimeout, Stopped, arm_single, pretrig_s, wait_idle
     ss = cap.links["slave"]
+    view_end(cap, getattr(cap, "_n7", None))
     arm_single(ss, cap.stop_evt)
     if cap.stop_evt.wait(pretrig_s(ss) + 0.2):
         raise Stopped()

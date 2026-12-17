@@ -254,6 +254,9 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
                                                                             "下電_fall_time.png"),
                                                                            ("各通道波形（PC 繪圖）", "波形.png"),
                                                                            # 0.144 Test ID 7（Noise on VIN）
+                                                                           # 0.162（12-17 使用者：「要把時間軸再調小 頻率越高越密不好確認」）
+                                                                           ("VIN／VBUS 小時基 · Idle（輔 6104B 實圖，約 5–12 個週期）", "Idle_VIN_VBUS放大.png"),
+                                                                           ("VIN／VBUS 小時基 · Workload（輔 6104B 實圖）", "Workload_VIN_VBUS放大.png"),
                                                                            ("各路 FFT · Idle（本機 Hann 窗 FFT，PC 繪圖；紅虛線 = 注入頻率）",
                                                                             "FFT_Idle.png"),
                                                                            # 0.150（12-17 使用者「加入」）：示波器 FFT 疊圖，同 All in Test
