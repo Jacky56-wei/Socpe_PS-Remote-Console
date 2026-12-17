@@ -105,6 +105,9 @@ FIELDS["SV7"] = [("vin", "VIN 標稱", VIN_DEF, "V", False),
                  ("vdiv", "VIN／VBUS mV/div（空白＝不動）", "100", "", False),
                  ("tdiv", "時基 ms/div", "1", "", False),
                  ("wl", "Workload（1 跑 fio／0 只 Idle）", "1", "", False),
+                 # 0.164（12-17 使用者：「用seq 128K read 極速測noise on 5分鐘」）
+                 ("wl_rw", "Workload 種類（R 讀／W 寫）", "R", "", False),
+                 ("wl_s", "每頻點 Workload 秒數（noise 全程）", "300", "", False),
                  # 0.150（12-17 使用者：「Scopewave 同步 all in test」）：示波器 F1–F8 開 FFT（預設，同 All in Test）
                  ("fft", "FFT（1 示波器 F1–F8／0 本機）", "1", "", False),
                  ("att", "FFT 衰減下限 dB（空白＝只記錄）", "", "", False),

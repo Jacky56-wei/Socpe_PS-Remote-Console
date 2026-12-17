@@ -1395,6 +1395,52 @@ class ZoomTest(unittest.TestCase):
         self.assertIn("TIME_DIV 0.001", b)
         self.assertTrue(any("小時基擷取失敗" in x for x in logs), logs)
 
+    def test_read_workload_300s(self):
+        """0.164（12-17 使用者：「用seq 128K read 極速測noise on 5分鐘」）"""
+        self.assertEqual((NZ.wl_read({}), NZ.wl_secs({}), NZ.wl_name({})), (True, 300.0, "Seq Read 128K QD64"))
+        self.assertEqual((NZ.wl_read({"wl_rw": "W"}), NZ.wl_secs({"wl_s": ""}), NZ.wl_name({"wl_rw": "w"})), (False, 0.0, NZ.WL_NAME))
+        c = NZ.wl_cmd("/dev/nvme0n1", True)
+        self.assertIn("--rw=read --bs=128k", c)
+        self.assertIn("u2_id7_wl", c)                                                     # 停 fio 靠這個字認
+        self.assertNotIn("rw=write", c)
+        self.assertIn("--rw=write", NZ.wl_cmd("/dev/nvme0n1"))
+
+    def test_live_judge(self):
+        """0.164（12-17 使用者：「Disk lose 上方資訊沒跟著同步更新」「要同步」）"""
+        ok = "S=live\nV=32.0 GT/s PCIe\nW=4\nB=937703088\n"
+        self.assertEqual(NZ.live_judge(ok), "")
+        self.assertIn("不見了", NZ.live_judge("S=\nV=\nW=\nB=\n"))
+        self.assertIn("PCIe 讀不到", NZ.live_judge("S=live\nV=Unknown\nW=63\nB=937703088\n"))
+        self.assertIn("dead", NZ.live_judge("S=dead\nV=32.0 GT/s PCIe\nW=4\nB=937703088\n"))
+        self.assertIn("容量", NZ.live_judge("S=live\nV=32.0 GT/s PCIe\nW=4\nB=0\n"))
+        self.assertIsNone(NZ.live_judge("AGENT: busy"))                                   # 主機沒回 → 不判
+        self.assertIn("/sys/class/nvme/nvme1/state", NZ.live_cmd("/dev/nvme1n1"))
+
+    def test_watch_emits_on_change_and_hold_ends_early(self):
+        import threading
+        import time
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        good, bad = "S=live\nV=32.0 GT/s PCIe\nW=4\nB=9\n", "S=live\nV=Unknown\nW=63\nB=9\n"
+        seq, ev, logs = [good, good, bad, bad, "AGENT: x", good], [], []
+        host = NS(run=lambda _c, _t: (0, seq.pop(0) if len(seq) > 1 else seq[0], ""))
+        cap = NS(log=logs.append, emit=lambda k, d: ev.append((k, d["ok"])), stop_evt=threading.Event(),
+                 _n7_nv={"drives": [{"dev": "/dev/nvme0n1"}]})
+        st = {"p": {"wl_s": "5"}}
+        with mock.patch.object(NZ, "_host", return_value=(host, "")), mock.patch.object(NZ, "WATCH_S", 0.03):
+            NZ.watch_start(cap, st)
+            time.sleep(0.6)
+            NZ.watch_stop(st)
+            st["watch"].join(2)
+        self.assertEqual(ev, [("nvme_live", False), ("nvme_live", True)])                 # 只在變化時更新
+        self.assertTrue(any("掉碟（即時）" in x for x in logs), logs)
+        st["live_bad"] = "PCIe 讀不到"
+        t0 = time.monotonic()
+        NZ.wl_hold(cap, st, t0, lambda *_a, **_k: None, "Case 01")
+        self.assertLess(time.monotonic() - t0, 1.0)                                       # 掉碟 → 不等滿
+        st["live_bad"], st["p"] = "", {"wl_s": "0.3"}
+        self.assertGreaterEqual(NZ.wl_hold(cap, st, time.monotonic(), lambda *_a, **_k: None, "Case 01"), 0.3)
+
     def test_mean_gate_offscreen(self):
         """0.160（12-17 使用者：「6104 mean 卻量不到」）：1 ms/div、Delay −84 ms → 觸發點不在畫面內 → 不設 Gate（整個畫面）"""
         from scope_wave_saver import pmeas as PM

@@ -3353,6 +3353,16 @@ class WaveSaverUI(tk.Tk):
         self.nvme_tab = None
         self.tv_nvme = None
 
+    def _nvme_live(self, d):
+        """0.164（12-17 使用者：「Disk lose 上方資訊沒跟著同步更新」「要同步」）：掉碟 → 立刻紅；回來 → 換回上一次認碟結果"""
+        if not d.get("ok"):
+            self._banner_live_bad = True
+            self._banner_set(f"掉碟：{d.get('dev')} · {d.get('why')}", verdict="FAIL")
+        elif getattr(self, "_banner_live_bad", False):
+            self._banner_live_bad = False
+            t, tip, vd = getattr(self, "_banner_last", None) or (f"{d.get('dev')} 回來了", "", "PASS")
+            self._banner_set(t, tip, vd)
+
     def _nvme_fill(self, drives):
         """drives = list（手動 rescan）／{"error":..}／自動 rescan 結果 dict（有 "result" 與 "drives"）"""
         from . import nvmehost as NH
@@ -3366,6 +3376,7 @@ class WaveSaverUI(tk.Tk):
                 env.show_smart({"health": h})
         self._nvme_info_show(rows, res if res is not None else ({} if not err else None), err)
         text, tip, vd = NH.homepage_line(rows, err, res)
+        self._banner_last, self._banner_live_bad = (text, tip, vd), False
         self._banner_set(text, tip, vd)                          # 0.117：頂列大字橫幅（右半部拿掉了）
         if self.nvme_tab is None:
             if err:
@@ -5258,6 +5269,8 @@ class WaveSaverUI(tk.Tk):
             self._nvme_fill(d["nvme"])
         elif kind == "nvme_pre":
             self._nvme_fill(d["nvme"])
+        elif kind == "nvme_live":                          # 0.164：測試中即時看碟（noise7.watch_start）→ 橫幅馬上變
+            self._nvme_live(d)
         elif kind == "host_hang":
             self._hang_popup(d)
         elif kind == "host_back":

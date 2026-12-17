@@ -1040,8 +1040,8 @@ def spectra(sigs, scope):
     return out
 
 
-def wl_begin(cap):
-    """找碟＋啟動 fio → (host, ok, 說明)"""
+def wl_begin(cap, fill=False):
+    """找碟（fill：讀的話先寫一段）＋啟動 fio → (host, ok, 說明)"""
     host, why = _host(cap)
     if host is None:
         return None, False, why
@@ -1052,7 +1052,9 @@ def wl_begin(cap):
             devs = wl_devs({"drives": NH.list_drives(host)})
         except Exception as e:  # noqa: BLE001
             cap.log(f"⚠ Workload 找碟失敗：{e}")
-    ok, why = wl_start(host, devs, log=cap.log)
+    if fill and not wl_fill(cap, host, devs):
+        pass                                               # 寫不成 → 已提醒，讀照跑
+    ok, why = wl_start(host, devs, log=cap.log, p=(getattr(cap, "_n7", None) or {}).get("p"))
     return host, ok, why
 
 
@@ -1132,7 +1134,7 @@ def baseline(cap, st, seq, prog):
     st["base"], st["ref"]["Idle"] = _base_shots(cap, st, seq, prog, B, folder, "原始 FFT（Idle，沒打 noise）", "ID07_Baseline_")
     if not st.get("wl"):
         return
-    host, ok, why = wl_begin(cap)
+    host, ok, why = wl_begin(cap, fill=wl_read(st.get("p")))
     if not ok:
         cap.log(f"⚠ 原始 FFT（Workload，沒打 noise）抓不到：{why} → Workload 段比對 N/A")
         return
@@ -1157,7 +1159,7 @@ def ref_text(ph, lv, ref):
     return f"{ph} 有／無 noise：" + "；".join(a + (["Vp-p mV " + "、".join(b)] if b else []))
 
 
-REF_HEAD = ["Case", "Frequency", "狀態", "VIN 平均 V", "VIN 最低 V", "VIN Vp-p"] + [f"{s} Vp-p" for s in RAILS] + ["寫入 MB/s"]
+REF_HEAD = ["Case", "Frequency", "狀態", "VIN 平均 V", "VIN 最低 V", "VIN Vp-p"] + [f"{s} Vp-p" for s in RAILS] + ["Workload MB/s"]
 
 
 def ref_rows(results):
@@ -1174,7 +1176,8 @@ def ref_rows(results):
             def c(sig, k, fmt, lv=lv, ref=ref):
                 a, b = (ref.get(sig) or {}).get(k), (lv.get(sig) or {}).get(k)
                 return f"{'—' if a is None else format(a, fmt)} → {'—' if b is None else format(b, fmt)}"
-            p0, p1 = (r.get("wl_perf0") or {}).get("write"), (r.get("wl_perf") or {}).get("write")
+            k_ = "write" if (r.get("wl_perf") or {}).get("write") else "read"
+            p0, p1 = (r.get("wl_perf0") or {}).get(k_), (r.get("wl_perf") or {}).get(k_)
             rows.append([f"{int(r['case']):02d}" if r.get("case") is not None else NA, SV.id7_freq_text(r["freq_hz"], r.get("freq_label")), ph,
                          c("VIN", "mean", ".3f"), c("VIN", "min", ".3f"), c("VIN", "vpp_mv", ".0f")]
                         + [c(s, "vpp_mv", ".0f") for s in RAILS]
@@ -1289,19 +1292,155 @@ WL_FALLBACK_CMD = ("sudo -n mkdir -p /var/lib/u2agent && cd /var/lib/u2agent && 
                    "--bs=128k --ioengine=libaio --iodepth=32 --direct=1 --time_based --runtime=3600 --output=/tmp/plp_wl.log")
 
 
-def wl_cmd(dev):
-    """Workload 指令：All in Test 共用 Workload 清單（u2core.scripts.workloads）的「Seq Write 128K QD32」（同 All in Test
-    Test ID 7 的 Sequential Write script）代入 {dev}，再加 JSON 輸出（vinsv.id7_wl_cmd → /tmp/u2_id7_wl.json）"""
+WL_READ_NAME = "Seq Read 128K QD64"
+WL_FILL_GB = 40          # 讀之前先寫這麼多：沒寫過的區域，SSD 直接回 0、不讀 NAND，速度和耗電都不是真的
+WL_READ_CMD = ("sudo -n mkdir -p /var/lib/u2agent && cd /var/lib/u2agent && sudo -n fio --name=wl --filename={dev} --rw=read "
+               f"--bs=128k --ioengine=libaio --iodepth=64 --direct=1 --size={WL_FILL_GB}G --time_based --runtime=7200 --output=/tmp/plp_wl.log")
+WL_FILL_CMD = ("cd /tmp && sudo -n fio --name=fill --filename={dev} --rw=write --bs=128k --ioengine=libaio --iodepth=32 --direct=1 "
+               f"--size={WL_FILL_GB}G --output=/tmp/u2_id7_fill.log; echo RC=$?")
+
+
+def wl_read(p):
+    """Workload 種類：R（預設）= Seq Read 128K 全速；W = 以前的 Seq Write 128K QD32"""
+    return not str((p or {}).get("wl_rw", "R")).strip().upper().startswith(("W", "寫"))
+
+
+def wl_name(p):
+    return WL_READ_NAME if wl_read(p) else WL_NAME
+
+
+def wl_secs(p):
+    """每個頻點 Workload 跑幾秒（noise 全程蓋住）；空白／0 → 擷取＋FFT＋查 link 做完就停（以前的做法，約 35 s）"""
+    try:
+        return min(max(float(str((p or {}).get("wl_s", "300")).strip() or 0), 0.0), 7000.0)
+    except ValueError:
+        return 0.0
+
+
+def wl_cmd(dev, read=False):
+    """Workload 指令 ＋ JSON 輸出（vinsv.id7_wl_cmd → /tmp/u2_id7_wl.json）。寫：All in Test 共用清單的「Seq Write 128K QD32」；
+    讀（0.164）：Seq Read 128K QD64，只讀開頭 WL_FILL_GB（wl_fill 先寫過），time_based 一直繞"""
     if not re.fullmatch(r"/dev/nvme\d+n\d+", str(dev or "")):
         raise ValueError(f"Workload 碟要是 /dev/nvmeXnY：{dev}")
     SV = _SV()
     from u2core import scripts as SC
-    try:
-        cmd = dict(SC.workloads()).get(WL_NAME) or WL_FALLBACK_CMD
-    except Exception:  # noqa: BLE001
-        cmd = WL_FALLBACK_CMD
+    if read:
+        cmd = WL_READ_CMD
+    else:
+        try:
+            cmd = dict(SC.workloads()).get(WL_NAME) or WL_FALLBACK_CMD
+        except Exception:  # noqa: BLE001
+            cmd = WL_FALLBACK_CMD
     c = SC.fmt(cmd, {"dev": dev})
     return SV.id7_wl_cmd(c) or c
+
+
+def wl_pick(host, devs):
+    """→ (碟, 略過的原因 list)；系統碟保護：有分割區或掛載點不碰（cdm.guard_cmd）"""
+    from . import cdm as CD
+    why_all = []
+    for dev in [devs] if isinstance(devs, str) else [d for d in (devs or []) if d]:
+        try:
+            _rc, out, _e = host.run(CD.guard_cmd(dev), 20)
+            ok, why = CD.guard_ok(out)
+        except Exception as e:  # noqa: BLE001
+            ok, why = False, f"系統碟檢查失敗：{e}"
+        if ok:
+            return dev, why_all
+        why_all.append(f"{dev}：{why}")
+    return None, why_all
+
+
+def wl_fill(cap, host, devs):
+    """讀 Workload 開跑前：先把要讀的區域寫一次（約 30 s）→ 成功?"""
+    dev, why = wl_pick(host, devs)
+    if dev is None:
+        cap.log(f"⚠ 讀之前要先寫 {WL_FILL_GB} GB，沒有可寫的碟：{'；'.join(why) or '沒認到碟'}")
+        return False
+    cap.log(f"先寫 {WL_FILL_GB} GB 到 {dev} 開頭（之後 {WL_READ_NAME} 讀這一段，才會真的讀 NAND）")
+    try:
+        _rc, out, _e = host.run(WL_FILL_CMD.format(dev=dev), 300)
+    except Exception as e:  # noqa: BLE001
+        cap.log(f"⚠ 寫入失敗：{e}")
+        return False
+    ok = "RC=0" in str(out)
+    cap.log("寫完，開始抓基準" if ok else f"⚠ 寫入沒有成功（{str(out).strip()[-160:]}）→ 讀取速度可能不是真的")
+    return ok
+
+
+# ------------------------------------------------------------------ 0.164 掉碟即時同步（12-17 使用者：「Disk lose 上方資訊沒跟著同步更新」「要同步」）
+WATCH_S = 3.0
+
+
+def live_cmd(dev):
+    c = re.sub(r"n\d+$", "", str(dev).rsplit("/", 1)[-1])
+    n = str(dev).rsplit("/", 1)[-1]
+    return (f"echo S=$(cat /sys/class/nvme/{c}/state 2>/dev/null); echo V=$(cat /sys/class/nvme/{c}/device/current_link_speed 2>/dev/null); "
+            f"echo W=$(cat /sys/class/nvme/{c}/device/current_link_width 2>/dev/null); echo B=$(cat /sys/class/block/{n}/size 2>/dev/null)")
+
+
+def live_judge(out):
+    """live_cmd 的輸出 → 掉碟原因；正常 → ""；看不懂（agent 沒回完整）→ None"""
+    v = dict(m.groups() for m in re.finditer(r"^([SVWB])=(.*)$", str(out or ""), re.M))
+    if set(v) != set("SVWB"):
+        return None
+    v = {k: x.strip() for k, x in v.items()}
+    if not v["S"] and not v["B"]:
+        return "裝置不見了（/sys/class/nvme 沒有）"
+    if v["W"].lstrip("x").isdigit() and int(v["W"].lstrip("x")) > 32 or "unknown" in v["V"].lower():
+        return f"PCIe 讀不到（link {v['V'] or '?'} x{v['W'].lstrip('x') or '?'}）"
+    if v["S"] and v["S"] != "live":
+        return f"控制器狀態 {v['S']}"
+    if v["B"] in ("", "0"):
+        return "容量變 0"
+    return ""
+
+
+def watch_start(cap, st):
+    """整輪測試背景每 WATCH_S 秒看一次碟（只讀 sysfs，不 rescan）→ 掉了／回來就 emit("nvme_live")，上方橫幅馬上更新"""
+    import threading
+    st["live_bad"], st["watch_stop"] = "", threading.Event()
+    if _host(cap)[0] is None:
+        return
+    stop = st["watch_stop"]
+
+    def work():
+        while not stop.wait(WATCH_S):
+            dev = next(iter(wl_devs(getattr(cap, "_n7_nv", None) or getattr(cap, "_pre_nvme", None))), None)
+            if dev is None:
+                continue
+            try:
+                h = _host(cap)[0]
+                why = live_judge(h.run(live_cmd(dev), 8)[1]) if h is not None else None
+            except Exception:  # noqa: BLE001      測試主機斷線／忙 → 這次不判
+                why = None
+            if why is None or why == st["live_bad"] or stop.is_set():
+                continue
+            if bool(why) != bool(st["live_bad"]):
+                cap.log(f"✗ 掉碟（即時）：{dev} {why}" if why else f"✓ 碟回來了（即時）：{dev}")
+            st["live_bad"] = why
+            cap.emit("nvme_live", {"ok": not why, "dev": dev, "why": why})
+    st["watch"] = threading.Thread(target=work, name="id7-watch", daemon=True)
+    st["watch"].start()
+
+
+def watch_stop(st):
+    if (st or {}).get("watch_stop") is not None:
+        st["watch_stop"].set()
+
+
+def wl_hold(cap, st, t0, prog, tag):
+    """Workload 從 t0 起跑滿 wl_secs（noise 一直開著）；掉碟 → 提早結束，讓後面的認碟去判 → 實際秒數"""
+    from .capture import Stopped
+    want = wl_secs(st["p"])
+    while time.monotonic() - t0 < want:
+        if st.get("live_bad"):
+            cap.log(f"⚠ {tag}：Workload 第 {time.monotonic() - t0:.0f} s 掉碟（{st['live_bad']}）→ 不等滿 {want:g} s")
+            break
+        prog("waiting", msg=f"{tag}：noise ＋ Workload {time.monotonic() - t0:.0f}／{want:g} s")
+        if cap.stop_evt.wait(min(1.0, max(0.05, want - (time.monotonic() - t0)))):
+            raise Stopped()
+    return time.monotonic() - t0
 
 
 def wl_dev(nv):
@@ -1323,10 +1462,11 @@ def wl_devs(nv):
     return out
 
 
-def wl_start(host, devs, log=None):
-    """→ (True, 名稱（碟）) 已在背景跑；(False, 原因)。devs 照順序試，系統碟保護（有分割區或掛載點不寫，同 cdm.guard_cmd）
-    沒過就試下一顆（測試主機的系統碟也是 NVMe 時不會挑到它）"""
-    from . import cdm as CD
+def wl_start(host, devs, log=None, p=None):
+    """→ (True, 名稱（碟）) 已在背景跑；(False, 原因)。devs 照順序試，系統碟保護沒過就試下一顆
+    （測試主機的系統碟也是 NVMe 時不會挑到它）"""
+    rd = p is not None and wl_read(p)
+    name = WL_READ_NAME if rd else WL_NAME
     if host is None:
         return False, "沒有測試主機連線"
     if getattr(host, "is_windows", False):
@@ -1334,27 +1474,18 @@ def wl_start(host, devs, log=None):
     h = getattr(host, "h", None)
     if h is None or not hasattr(h, "start_bg"):
         return False, "測試主機 agent 不支援背景工作（模擬／舊版）"
-    devs = [devs] if isinstance(devs, str) else [d for d in (devs or []) if d]
-    if not devs:
+    if not ([devs] if isinstance(devs, str) else [d for d in (devs or []) if d]):
         return False, "沒認到 DUT 碟（/dev/nvmeXnY）"
-    why_all = []
-    for dev in devs:
-        try:
-            _rc, out, _e = host.run(CD.guard_cmd(dev), 20)
-            ok, why = CD.guard_ok(out)
-        except Exception as e:  # noqa: BLE001
-            ok, why = False, f"系統碟檢查失敗：{e}"
-        if not ok:
-            why_all.append(f"{dev}：{why}")
-            continue
-        try:
-            h.start_bg(wl_cmd(dev), 7200)
-        except Exception as e:  # noqa: BLE001
-            return False, f"Workload 啟動失敗（{dev}）：{e}"
-        if log:
-            log(f"Workload「{WL_NAME}」背景開始：{dev}" + (f"（略過 {'；'.join(why_all)}）" if why_all else ""))
-        return True, f"{WL_NAME}（{dev}）"
-    return False, "；".join(why_all)
+    dev, why_all = wl_pick(host, devs)
+    if dev is None:
+        return False, "；".join(why_all)
+    try:
+        h.start_bg(wl_cmd(dev, rd), 7200)
+    except Exception as e:  # noqa: BLE001
+        return False, f"Workload 啟動失敗（{dev}）：{e}"
+    if log:
+        log(f"Workload「{name}」背景開始：{dev}" + (f"（略過 {'；'.join(why_all)}）" if why_all else ""))
+    return True, f"{name}（{dev}）"
 
 
 def wl_stop(host):
@@ -1367,6 +1498,10 @@ def wl_stop(host):
         note = "fio 停止逾時（已強制終止）" if r is not None and getattr(r, "rc", 0) == -1 else ""
         _rc, out, _e = host.run(SV.ID7_WL_READ, 20)
         perf = SV.id7_fio_parse(out)
+        if perf:                                           # 只讀／只寫：另一邊是 0 → 當成沒有（報告才不會拿 0 去比）
+            perf = {k: (v or None) for k, v in perf.items()}
+            if not (perf.get("write") or perf.get("read")):
+                perf = None
     except Exception as e:  # noqa: BLE001
         return None, f"讀 fio 結果失敗：{e}"
     if perf is None:
@@ -1443,7 +1578,9 @@ def summary_rows(results):
         idle = (r.get("phases") or {}).get("Idle") or {}
         w = worst_atten(idle.get("ffts"))
         p = r.get("wl_perf") or {}
-        wl = (f"Write {p['write']:.0f} MB/s" if p.get("write") else "") or (r.get("wl_note") or NA)
+        wl = (f"Write {p['write']:.0f} MB/s" if p.get("write") else f"Read {p['read']:.0f} MB/s" if p.get("read") else "") or (r.get("wl_note") or NA)
+        if r.get("wl_s") and (p.get("write") or p.get("read")):
+            wl += f"（{r['wl_s']:.0f} s）"
         rows.append([f"{int(r['case']):02d}" if r.get("case") is not None else NA,
                      SV.id7_freq_text(r.get("freq_hz"), r.get("freq_label")),
                      inj_desc(r), vin_desc(r),
@@ -1468,6 +1605,8 @@ def report_tables(caps, log=None):
         out += [(t, h, rr, {}) for t, h, rr in SV.id7_official_tables(res)]
         out += [tuple(x) if len(x) == 4 else tuple(x) + ({},) for x in SV.id7_report_tables(res)[:2]]
         out += [tuple(x) if len(x) == 4 else tuple(x) + ({},) for x in SV._id7_fft_table(res)]
+        if any("Read" in str(r.get("wl_name")) for r in res):  # 0.164：Workload 是讀 → 「Sequential Write script」標題照實寫
+            out = [(t.replace("Sequential Write script", WL_READ_NAME), h, rr, o) for t, h, rr, o in out]
         if any(r.get("base_wl") for r in res):                # 0.161：Workload 段的基準不再是「沒跑 Workload」那一份 → 標題照實寫
             fix = (("打 noise 前、沒跑 Workload；", "打 noise 前、Idle；"),
                    ("Workload 段含 Workload 本身的漣波", "Workload 段跟「有跑 Workload、沒打 noise」的原始 FFT 比"))
@@ -1728,7 +1867,7 @@ def run_begin(cap):
     srcs = {c["src"] for c in use} - {None}
     cap.log(f"〰 Test ID 7 Noise on VIN：{len(use)} 個頻點（{'、'.join(c['freq_label'] for c in use[:8])}"
             f"{'…' if len(use) > 8 else ''}）；{freq_line(p)}；每頻點停留 {st['dwell']:g} s；"
-            f"{'每個頻點 Idle 後再跑 Workload（fio ' + WL_NAME + '）' if st['wl'] else '只量 Idle（不跑 Workload）'}；"
+            f"{'每個頻點 Idle 後再跑 Workload（fio ' + wl_name(p) + (f'，noise 全程 {wl_secs(p):g} s' if wl_secs(p) else '') + '）' if st['wl'] else '只量 Idle（不跑 Workload）'}；"
             + (f"FFT 相對 VIN 衰減下限 {st['lim']:g} dB" if st['lim'] else "FFT 只記錄不判定"))
     fg = getattr(cap, "fg", None)
     if "fgen" in srcs:
@@ -1786,6 +1925,8 @@ def run_begin(cap):
     bus = sim_bus(cap)
     if bus is not None:
         bus.steady = {"vin": vin, "noise": None, "ripple_out": st["cal"]}
+    if not st["cal"]:
+        watch_start(cap, st)
 
 
 def _rb_on(cap, st, ch):
@@ -1848,6 +1989,7 @@ def run_end(cap):
     """結束（含停止／錯誤）：T3AFG 輸出 OFF、（0.153 ripple board 供電：relay 保持吸合，DUT 繼續有電）N6705 停正弦回 VIN DC、時基還原、示範 SimBus 回一般模式"""
     from .capture import _num
     st = getattr(cap, "_n7", None) or {}
+    watch_stop(st)
     _inject_off(cap, st, why="結束")
     if st.get("cal"):                                     # 空載校正完 → 關 ripple board，才可以把線接回 DUT
         time.sleep(st.get("brd_gap", BRD_GAP_DEF))
@@ -2135,7 +2277,7 @@ def run_case(cap, seq, n_tot):
            "inj_target_mv": tgt, "inj_text": "不注入（基準）" if case["freq_hz"] is None else src_text(case["src"], case["vpp_v"] or 0)
            + ("（自動補償到最大）" if comp_max(p) and case["src"] == "fgen" else "") + ("（空載校正）" if st.get("cal") or cal_point(case["freq_hz"], p) else ""),
            "vin_src": ("DUT 拔開（空載校正，只量 ripple out）" if st.get("cal") else "AC ripple board 單獨供電（N6705 不輸出）" if st.get("rb") else f"N6705 CH{st['ch']} DC {st['vin']:g} V"),
-           "wl_name": WL_NAME if st["wl"] else "Idle"}
+           "wl_name": wl_name(p) if st["wl"] else "Idle"}
     folder = os.path.join(cap.run_dir, cap._seq_folder(seq))
     os.makedirs(folder, exist_ok=True)
     if st.get("cal"):
@@ -2166,7 +2308,7 @@ def run_case(cap, seq, n_tot):
                     res["phases"][ph] = {"note": why}
                     cap.log(f"〰 第 {seq} 次 {tag} · Workload：{why} → Workload 段 N/A")
                     continue
-                res["wl_started"] = True
+                res["wl_started"], res["_t_wl"] = True, time.monotonic()
                 if cap.stop_evt.wait(WARMUP_S):
                     raise Stopped()
             waves, fl, pngs, stack, t_trig, s_ok = _shot(cap, seq, ph, folder, wpre, prog, main=main)
@@ -2220,6 +2362,8 @@ def run_case(cap, seq, n_tot):
                     files.append(wp)
                 except Exception as e:  # noqa: BLE001
                     cap.log(f"⚠ 第 {seq} 次波形圖失敗：{type(e).__name__}: {e}")
+        if res.get("wl_started"):                          # 0.164：noise 開著把 Workload 跑滿，最後才查 link
+            res["wl_s"] = round(wl_hold(cap, st, res["_t_wl"], prog, tag), 1)
         # 噪訊中（關注入前）主機開著 rescan 認碟：PCIe link、SMART——只看、不救（0.149：同 All in Test 噪訊中查 link）
         cap._env_snap(seq)
         if cap._nv is not None and cap._nv.enabled:
@@ -2234,7 +2378,8 @@ def run_case(cap, seq, n_tot):
             res["wl_perf"], res["wl_note"] = perf, note
             res["wl_perf0"] = st.get("wl_perf0")
             res.pop("wl_started", None)
-            cap.log(f"〰 第 {seq} 次 {tag} · Workload 結束 → {perf if perf else note}")
+            sec = time.monotonic() - res.pop("_t_wl", time.monotonic())
+            cap.log(f"〰 第 {seq} 次 {tag} · Workload 結束（跑了 {sec:.0f} s{'，noise 全程開著' if st.get('fg_on') else ''}）→ {perf if perf else note}")
         _inject_off(cap, st, why=f"第 {seq} 次", res=res)
     # ---- 0.149（12-17 使用者：「其他流程統一」，同 All in Test 0.334）：注入關掉後主機開著 rescan 認碟；
     # 認不到 → link reset → 還是認不到 → 照「認不到時」：PWR_SW 重開主機（OS 關機 → PWR_SW 開機）跑下一個頻點／停止
