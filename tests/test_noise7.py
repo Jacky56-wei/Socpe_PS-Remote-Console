@@ -648,6 +648,53 @@ class ScopeFftTest(unittest.TestCase):
         self.assertEqual(len(FFT.rows_multi([{"case": 7, "freq_hz": 10e3, "ffts": d["ffts"]}])), 11)
         self.assertIn("示波器 FFT 11 路", NZ.phase_text("Idle", d))
 
+    def test_zoom_restored_after_overlay(self):
+        """12-17 實機：疊圖 Zoom 沒還原 → 下一個頻點「頻譜點數不足」、讀不到注入頻率"""
+        cap, st, logs, bus = self._cap()
+        NZ.fft_setup(cap, st)
+        self._base(cap, st)
+        for hz in (1e3, 10e3, 50e3):
+            bus.steady["noise"] = (hz, 0.12)
+            d = NZ.measure(self._sigs(cap), hz, base=st["base"], scope=NZ.read_scope(cap, st))
+            for f in d["ffts"]:
+                self.assertFalse(f.get("err"), (hz, f["src"], f.get("err")))
+                self.assertIsNotNone(f["scope"]["amp_at_inj"], (hz, f["src"]))
+            c = st["fft"]
+            c["F"].shot_plan(c["devs"], c["items"], d["ffts"], hz, cap.run_dir, f"z{hz:g}")
+        self.assertFalse([x for x in logs if "讀回失敗" in x])
+
+    def test_zoomed_segment_is_never_used(self):
+        cap, st, logs, _bus = self._cap()
+        NZ.fft_setup(cap, st)
+        st["freqs"] = [1e3]
+        NZ.fs_check(cap, st, {(ln.model, 1): __import__("scope_wave_saver.lecroy", fromlist=["x"]).parse_wavedesc(
+            ln.read_raw_wave("C1"))[:2] for ln in cap.links.values()})
+        it = next(i for i in st["fft"]["items"] if i["sig"] == "VIN")
+        b = cap.links["slave"]
+        b.w(f"VBS 'app.Math.{it['slot']}.Zoom.HorScale = 400'")
+        b.w(f"VBS 'app.Math.{it['slot']}.Zoom.HorCenter = 10000'")
+        x = NZ.read_scope(cap, st)["VIN"]
+        self.assertIsNone(x["spec"])
+        self.assertIn("不是全頻", x["err"])
+
+    def test_memory_depth_raised_and_restored(self):
+        cap, st, logs, _bus = self._cap()
+        a, b = cap.links["master"].dev, cap.links["slave"].dev
+        b.mem = 20e3
+        NZ.mem_setup(cap, st)
+        self.assertEqual((a.mem, b.mem), (1e6, 1e6))
+        self.assertEqual(len([x for x in logs if "記憶體深度" in x]), 1)                 # 本來就夠的那台不動
+        NZ.mem_restore(cap, st)
+        self.assertEqual((a.mem, b.mem), (1e6, 20e3))
+
+    def test_low_sample_rate_is_reported(self):
+        cap, st, logs, _bus = self._cap()
+        st["freqs"] = [1e3, 20e6]
+        t = [i * 1e-6 for i in range(100)]
+        NZ.fs_check(cap, st, {("6104B", 1): (t, t), ("6104B", 2): (t, t)})
+        self.assertEqual(len(logs), 1)
+        self.assertIn("⚠ 6104B 實際取樣率 1 MS/s", logs[0])
+
     def test_one_slot_unreadable_falls_back_to_pc(self):
         cap, st, logs, bus = self._cap()
         NZ.fft_setup(cap, st)

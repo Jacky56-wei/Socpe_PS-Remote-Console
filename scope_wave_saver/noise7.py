@@ -480,6 +480,41 @@ def fft_setup(cap, st):
     st["fft"] = {"items": items, "devs": devs, "old": old, "F": F}
 
 
+def mem_setup(cap, st):
+    """0.151：兩台記憶體深度不到 1 M 點就加大（2 ms/div → 50 MS/s；All in Test id7fft.mem_begin），結束 mem_restore 還原。
+    12-17 實機：6104B 留在 20 kS → 只有 1 MS/s，500 kHz 以上的 VIN 看不到"""
+    st["mem"], st["fs"] = [], {}
+    _u2()
+    try:
+        from u2core import id7fft as F
+        begin = F.mem_begin
+    except (ImportError, AttributeError):
+        cap.log("⚠ 這台的 All in Test 太舊（id7fft 沒有 mem_begin）→ 記憶體深度不改；請更新 All in Test")
+        return
+    devs = {ln.model: _Dev(ln) for ln in (cap.links["master"], cap.links["slave"])}
+    st["mem"] = begin(devs, cap.log)
+
+
+def mem_restore(cap, st):
+    if st.get("mem"):
+        from u2core import id7fft as F
+        F.mem_end(st["mem"], cap.log)
+    st["mem"] = []
+
+
+def fs_check(cap, st, waves):
+    """擷取後用波形的時間間隔算實際取樣率；低於最高注入頻率的 2 倍 → log 講清楚（每台只講一次）"""
+    fs = st.setdefault("fs", {})
+    fmax = max(st.get("freqs") or [0])
+    for (m, _ch), (t, _y) in (waves or {}).items():
+        if m in fs or len(t) < 2:
+            continue
+        fs[m] = (len(t) - 1) / (float(t[-1]) - float(t[0]))
+        ok = fs[m] >= 2 * fmax
+        cap.log(f"{'' if ok else '⚠ '}{m} 實際取樣率 {fs[m] / 1e6:.4g} MS/s（看得到 {fs[m] / 2e6:.4g} MHz）"
+                + ("" if ok else f"：不到最高注入頻率 {fmax / 1e6:g} MHz 的 2 倍 → 超過的頻點這台頻譜不能用"))
+
+
 def fft_restore(cap, st):
     """F 槽位還原成開始前的設定（原本沒顯示的關掉）"""
     c = st.get("fft")
@@ -490,6 +525,7 @@ def fft_restore(cap, st):
         o = c["old"].get((it["scope"], slot)) or {}
         try:
             c["F"].view_off(d.write, slot)
+            getattr(c["F"], "zoom_reset", lambda *_a: None)(d.write, slot)
             for k in _MKEYS:
                 v = str(o.get(k) or "").strip()
                 if not v:
@@ -524,10 +560,14 @@ def read_scope(cap, st, s_ok=True):
             f, a, meta = parse_wavedesc(first_block(ln.call(lambda d, sl=it["slot"]: d.read_raw_wave(sl))))
             if len(f) < 4:
                 raise RuntimeError("頻譜點數不足")
+            fs = (st.get("fs") or {}).get(ln.model)
+            if fs and float(f[-1]) - float(f[0]) < 0.25 * fs:      # 0.151：Zoom 沒還原 → 讀回只有一小段，不能拿來比
+                raise RuntimeError(f"只讀回 {float(f[0]):.4g}–{float(f[-1]):.4g} Hz 一段（不是全頻）")
             x["spec"], x["unit"] = (f, a), meta.get("vunit") or ""
         except Exception as e:  # noqa: BLE001
             if cap.stop_evt.is_set():
                 raise
+            x["spec"] = None
             it["err"] = x["err"] = f"示波器 {it['scope']} {it['slot']} FFT 讀回失敗：{e}"
             cap.log(f"⚠ Test ID 7 {it['sig']}：{it['err']} → 這一路之後改用本機 FFT")
             ln.wait_up(30.0, cap.stop_evt)
@@ -569,6 +609,7 @@ def baseline(cap, st, seq, prog):
         try:
             waves, _f, _p, _s, _t, s_ok = _shot(cap, seq, f"原始 FFT {k + 1}／{B.SHOTS}", folder, "ID07_Baseline_", prog,
                                                 main=True, save=k == 0)
+            fs_check(cap, st, waves)
             shots.append(spectra(named(waves, cap.cfg["chans"], ms.model, ss.model), read_scope(cap, st, s_ok)))
         except Stopped:
             raise
@@ -1117,6 +1158,7 @@ def run_begin(cap):
             cap.log(f"⚠ {ln.model} 時基設定失敗：{e}")
     cap.log(f"兩台示波器時基 {TDIV_S * 1e3:g} ms/div（同 All in Test Test ID 7；畫面 {TDIV_S * 10 * 1e3:g} ms；"
             "要看到 20 MHz 取樣率要 ≥ 40 MS/s）")
+    mem_setup(cap, st)
     fft_setup(cap, st)
     _run_info_fix(cap)
     if st["mb"]:                                       # 12-16「驗證 m2 時，還是 vin 要來自主機板」
@@ -1166,6 +1208,7 @@ def run_end(cap):
     if st.get("brd") is not None and st.get("brd_on") is not False:   # 狀態不確定（開始前關失敗等）→ 結束再關一次
         _board(cap, st, False, why="結束確認 OFF")
     fft_restore(cap, st)
+    mem_restore(cap, st)
     for ln in (cap.links["master"], cap.links["slave"]):
         tb = (st.get("tb") or {}).get(ln.model)
         if not tb:
@@ -1436,6 +1479,7 @@ def run_case(cap, seq, n_tot):
                 if cap.stop_evt.wait(WARMUP_S):
                     raise Stopped()
             waves, fl, pngs, stack, t_trig, s_ok = _shot(cap, seq, ph, folder, wpre, prog, main=main)
+            fs_check(cap, st, waves)
             files += fl
             sigs = named(waves, c["chans"], ms.model, ss.model)
             d = measure(sigs, case["freq_hz"] if injected else None, skip=st.get("skip"), limit_db=st.get("lim"),

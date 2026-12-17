@@ -11,6 +11,15 @@
 
 ## 更新紀錄
 
+## 0.151 Test ID 7 實機修正：FFT 疊圖後 Zoom 還原、6104B 取樣率不足（2026-12-17）
+
+12-17 實機第一輪（PJ2 480GB，跑到第 5 次停止）看到的問題：
+
+- **示波器 FFT 讀回只剩一小段**：疊圖把 FFT Zoom 到注入頻率 ±20 % 後沒還原，下一個頻點 `WAVEFORM?` 只回 Zoom 後那一段 → VBUS／BUSPG／DDRVPP「頻譜點數不足」、其他路讀不到注入頻率。改成設定後與每次疊圖截完都還原全頻（All in Test `u2core/id7fft.zoom_reset`，**All in Test 要一起更新**）；另外讀回不到 1/4 取樣頻寬 → 不採用，改用本機 FFT 並寫原因。
+- **6104B 取樣率只有 1 MS/s**（記憶體 20 kS），500 kHz 以上的 VIN 看不到。開始時兩台記憶體深度不到 1 M 點就加大到 1 M（2 ms/div → 50 MS/s），讀回確認、跑完還原；log 寫每台實際取樣率，不足最高注入頻率 2 倍會警告。
+- 未改：VIN 注入量只有 37–41 mVpp（目標 120）是注入路徑的問題，先查接線／ripple board 增益。
+- 測試：`tests/test_noise7.py` 多 4 個。**未實機**：Zoom 還原指令（HorZoom／HorPos）與記憶體深度要在機台上確認。
+
 ## 0.150 Test ID 7：示波器開 FFT（F1–F8）、打 noise 前先抓原始 FFT，跟 All in Test 同步（2026-12-17）
 
 使用者 12-17：「Scopewave 同步 all in test」（前一題：TID7 測試示波器會不會開 FFT）。

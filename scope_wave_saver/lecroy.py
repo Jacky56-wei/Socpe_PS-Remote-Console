@@ -633,6 +633,7 @@ class SimScope(LeCroyScope):
         self.mode, self.inr, self.jit, self.t_trig, self.t_arm = "STOP", 0, {}, None, None
         self.sent = []
         self.math = {}                                    # 模擬：app.Math.Fn.<屬性>（0.150 Test ID 7 示波器 FFT）
+        self.mem = 1e6                                    # 模擬：MEMORY_SIZE（0.151 Test ID 7 加大／還原）
         self.vdiv, self.voff = {}, {}                     # 模擬：記住寫進來的 V/div、Offset（讀回用）
 
     def _chk(self):
@@ -670,9 +671,14 @@ class SimScope(LeCroyScope):
              or re.match(r"VBS\s+'APP\.ACQUISITION\.C(\d+)\.(VERSCALE|VEROFFSET)\s*=\s*([-+0-9.E]+)", c))
         if m:
             (self.vdiv if m.group(2) in ("VOLT_DIV", "VDIV", "VERSCALE") else self.voff)[int(m.group(1))] = float(m.group(3))
-        m = re.match(r"VBS\s+'app\.Math\.(F\d+)\.(\w+)\s*=\s*\"?([^'\"]*)", cmd.strip(), re.I)
+        if c.startswith("MEMORY_SIZE "):
+            self.mem = float(c.split()[1])
+        m = re.match(r"VBS\s+'app\.Math\.(F\d+)\.((?:Zoom\.)?\w+)\s*=\s*\"?([^'\"]*)", cmd.strip(), re.I)
         if m:
             self.math[(m.group(1).upper(), m.group(2).upper())] = m.group(3).strip()
+            if m.group(2).upper() == "ZOOM.HORZOOM":       # HorZoom 1 = 全頻
+                for k in ("ZOOM.HORSCALE", "ZOOM.HORCENTER"):
+                    self.math.pop((m.group(1).upper(), k), None)
         if c == "STOP":
             self.mode = "STOP"
         elif c in ("FRTR", "FORCE_TRIGGER"):              # 強制擷取：SINGLE 中 → 立刻擷取（有 ARB 就用 ARB 的波形，沒過門檻也一樣）
@@ -716,6 +722,8 @@ class SimScope(LeCroyScope):
             return "1"
         if c == "TIME_DIV?":
             return "1E-3"
+        if c == "MEMORY_SIZE?":
+            return f"{self.mem:.6G}"
         if c == "TRIG_DELAY?":
             return "-3E-3"
         if c == "TRIG_SELECT?":
@@ -746,7 +754,13 @@ class SimScope(LeCroyScope):
         if str(trace).upper().startswith("F") and self.math.get((str(trace).upper(), "OPERATOR1")) == "FFT":
             t, y, _m = parse_wavedesc(self.read_raw_wave(self.math.get((str(trace).upper(), "SOURCE1"), "C1")))
             a = np.abs(np.fft.rfft((y - y.mean()) * np.hanning(len(y)))) * 4.0 / len(y)
-            return encode_wavedesc(a, 1.0 / (len(y) * float(t[1] - t[0])), 0.0, "V", 0, self.model)
+            df, i0 = 1.0 / (len(y) * float(t[1] - t[0])), 0
+            z = lambda k: self.math.get((str(trace).upper(), f"ZOOM.{k}"))  # noqa: E731
+            if z("HORSCALE"):                              # 同實機：WAVEFORM? 只回 Zoom 後看得到的那一段
+                hs, hc = float(z("HORSCALE")), float(z("HORCENTER") or 0)
+                i0 = max(0, int((hc - 5 * hs) / df))
+                a = a[i0:max(i0 + 1, int((hc + 5 * hs) / df) + 1)]
+            return encode_wavedesc(a, df, i0 * df, "V", 0, self.model)
         k = int(re.sub(r"\D", "", trace) or 1)
         rng = np.random.default_rng(self.bus.n_trig * 100 + k)
         if self.bus.dir == "steady":                       # 0.144 Test ID 7
