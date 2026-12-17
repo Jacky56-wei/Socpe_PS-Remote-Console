@@ -1419,6 +1419,18 @@ class ZoomTest(unittest.TestCase):
         self.assertEqual(len(j), 2, j)
         self.assertIn("10 倍", j[0])
 
+    def test_mean_shift_dropped(self):
+        """0.163（12-17 實機）：CORE 0.745 → 0.081 V，波形不飽和、刻度沒變 → 只有平均看得出來"""
+        from types import SimpleNamespace as NS
+        logs, res, t = [], {}, np.arange(1000) / 1e6
+        ref = {"VIN": {"mean": 3.33}, "CORE": {"mean": 0.742}, "GPIO": {"mean": 1.784}, "X": {"mean": 0.01}}
+        w = lambda v: (t, np.full(1000, v), "A", 1)   # noqa: E731
+        s = NZ.drop_shift(NS(log=logs.append), {"VIN": w(1.0), "CORE": w(0.081), "GPIO": w(1.75), "X": w(0.05)}, ref, res, "Idle")
+        self.assertEqual(sorted(s), ["GPIO", "VIN", "X"])
+        self.assertEqual(res["bad_wave"], {"Idle": ["CORE"]})
+        self.assertIn("CORE 平均 0.081 V（開跑前 0.742 V）", logs[0])
+        self.assertEqual(len(NZ.drop_shift(None, {"CORE": w(0.081)}, {}, {}, "Idle")), 1)                # 沒有基準 → 不判
+
     def test_fields(self):
         self.assertEqual((NZ.tdiv_s({}), NZ.tdiv_s({"tdiv": "2"}), NZ.tdiv_s({"tdiv": ""})), (1e-3, 2e-3, 2e-3))
         self.assertEqual((NZ.zoom_vdiv({}), NZ.zoom_vdiv({"vdiv": "200"}), NZ.zoom_vdiv({"vdiv": "0"})), (0.1, 0.2, None))

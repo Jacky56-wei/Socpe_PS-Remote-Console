@@ -543,6 +543,28 @@ def drop_bad(cap, sigs, res=None, ph=""):
     return {s: w for s, w in (sigs or {}).items() if s not in bad}
 
 
+MEAN_JUMP = 0.5
+
+
+def drop_shift(cap, sigs, ref, res=None, ph=""):
+    """0.163：rail 平均比開跑前（沒打 noise）低或高一半以上 → 這一路這次 N/A、講清楚。12-17 實機：8208HD C1 CORE 0.745 V 跑到一半
+    變 0.081 V（差 10 倍、V/div 沒變、碟照常寫入）= 探棒問題，波形看起來正常，只有平均看得出來。VIN 不在這裡判（rb_vin_check）"""
+    bad = []
+    for s, w in (sigs or {}).items():
+        m0 = ((ref or {}).get(s) or {}).get("mean")
+        if s == "VIN" or m0 is None or abs(m0) < 0.2:
+            continue
+        m = float(np.mean(w[1]))
+        if abs(m / m0 - 1) > MEAN_JUMP:
+            bad.append((s, m, m0))
+    if bad:
+        cap.log(f"⚠ {ph}：" + "、".join(f"{s} 平均 {m:.3f} V（開跑前 {m0:.3f} V）" for s, m, m0 in bad)
+                + " → 這次 N/A，不列入 FFT／Vpp。碟還正常的話，檢查這支探棒（接觸、×1／×10 開關）")
+        if res is not None:
+            res.setdefault("bad_wave", {}).setdefault(ph, []).extend(s for s, _m, _m0 in bad)
+    return {s: w for s, w in (sigs or {}).items() if s not in [b[0] for b in bad]}
+
+
 def gain_jump(cap, model, ch, nm, gain):
     """0.160：沒人改 V/div，波形檔頭的刻度卻差 10／100 倍 → 探棒衰減比辨識在跳（接觸不良／×1×10 開關）→ 說明或 None（同一個方向只講一次）"""
     st = getattr(cap, "_n7", None)
@@ -2151,6 +2173,7 @@ def run_case(cap, seq, n_tot):
             fs_check(cap, st, waves)
             files += fl
             sigs = drop_bad(cap, named(waves, c["chans"], ms.model, ss.model), res, ph)
+            sigs = drop_shift(cap, sigs, (st.get("ref") or {}).get(ph) or (st.get("ref") or {}).get("Idle"), res, ph)
             if sigs.get("VIN") is not None:                     # 0.158：DUT 寫入時 VIN 會被拉低，記下來才看得出餘量
                 y_ = np.asarray(sigs["VIN"][1], float)
                 vdc = {"mean": round(float(y_.mean()), 4), "min": round(float(y_.min()), 4), "max": round(float(y_.max()), 4)}
@@ -2270,6 +2293,8 @@ def run_case(cap, seq, n_tot):
         fails.append(f"FFT 衰減 < {st['lim']:g} dB（" + "；".join(bad) + "）")
     if res.get("wl_note") and not res.get("wl_perf"):
         notes.append(f"Workload：{res['wl_note']}")
+    for ph, b_ in (res.get("bad_wave") or {}).items():
+        notes.append(f"{ph} {'、'.join(b_)} 讀值無效（探棒／示波器），這次 N/A")
     res["rec"], res["notes"] = rec, "；".join(n for n in notes if n)
     # 本工具的 case 判定（TestID_結果.csv、case 表、HTML 一頁總結）：注入不到位又沒 FAIL → ERROR（測試環境，不計入 DUT；
     # 同 All in Test 這一列標 ERROR）；All in Test 正式表照 rec（噪訊中 link）
