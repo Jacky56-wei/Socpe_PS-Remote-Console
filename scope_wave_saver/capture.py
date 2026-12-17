@@ -677,6 +677,8 @@ class Capture:
                                  "看 BUSPG 跟 RSTn 差多少；PC 另算 BUSPG↑→RSTn↑ Δt）")
                 # 12-07：Mean 只算穩定段（觸發 ↑ → 觸發後到右緣；↓ → 左緣到觸發前），用這台目前的 T/div／Delay
                 gate = ln.call(lambda d, s=slope: PM.mean_gate(_tnum(d.q("TIME_DIV?")), _tnum(d.q("TRIG_DELAY?")), s))
+                if tpl == "SV7":                                # 0.160 Test ID 7：整輪一直有電、強制擷取 → Mean 看整個畫面
+                    gate = None
                 PM.apply_gate(slots, gate)
                 self.log(f"{m} P Mean 量測範圍：" + (f"第 {gate[0]:g}–{gate[1]:g} 格（觸發{'後' if not slope.upper().startswith('NEG') else '前'}"
                                                    f"穩定段 {gate[2][0] * 1e3:+.4g}～{gate[2][1] * 1e3:+.4g} ms）" if gate else "整個畫面"))

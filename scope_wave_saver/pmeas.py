@@ -131,6 +131,9 @@ def mean_gate(tdiv, delay, slope="POS", lead_s=0.0):
     if tdiv <= 0:
         return None
     td = td_trig = trig_div(tdiv, delay)
+    if not 0.0 <= td <= 10.0:
+        # 0.160（12-17 實機：輔 1 ms/div、Delay −84 ms → 觸發點在第 −79 格，Gate 設到 −78.9 格，6104B Mean 全部量不到）
+        return None
     if str(slope or "POS").upper().startswith("NEG") and lead_s:
         # 12-08 Ramp down：觸發（RSTn ↓）前 lead_s 秒 VIN 已經開始掉（t1 ＋ PLP 撐住）→ 下電前穩態要在那之前
         td -= float(lead_s) / tdiv

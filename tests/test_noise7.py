@@ -1311,6 +1311,30 @@ class ZoomTest(unittest.TestCase):
         self.assertEqual(NZ.freq_text({"VIN": {"p": 7, "scope": 1000.0, "pc": 1000.2}, "VBUS": {"p": 8, "scope": None, "pc": 2.2e6}}),
                          "P7 VIN 1 kHz（PC 1 kHz）、P8 VBUS —（PC 2.2 MHz）")
 
+    def test_mean_gate_offscreen(self):
+        """0.160（12-17 使用者：「6104 mean 卻量不到」）：1 ms/div、Delay −84 ms → 觸發點不在畫面內 → 不設 Gate（整個畫面）"""
+        from scope_wave_saver import pmeas as PM
+        self.assertIsNone(PM.mean_gate(0.001, -0.084, "EITHER"))
+        self.assertIsNone(PM.mean_gate(0.001, 0.084, "NEG"))
+        self.assertEqual(PM.mean_gate(0.05, -0.084, "EITHER")[:2], (3.62, 5.62))                 # 畫面內照舊
+
+    def test_bad_wave_dropped(self):
+        """0.160（12-17 實機）：8208HD 整段同一個值 → N/A，不能寫成 Vpp 0 mV"""
+        from types import SimpleNamespace as NS
+        logs, t = [], np.arange(4096) / 2e6
+        cap = NS(log=logs.append, _n7={})
+        res = {}
+        s = NZ.drop_bad(cap, {"VIN": (t, 3.3 + 0.06 * np.sin(2e4 * np.pi * t), "B", 1), "CORE": (t, np.full(4096, 3.0), "A", 1)}, res, "Idle")
+        self.assertEqual(list(s), ["VIN"])
+        self.assertEqual(res["bad_wave"], {"Idle": ["CORE"]})
+        d = NZ.measure(s, 1e4)
+        self.assertNotIn("CORE", d["vpp"])
+        for g in (1.4e-4, 1.4e-4, 1.4e-3, 1.4e-3, 1.4e-5):
+            NZ.gain_jump(cap, "8208HD", 1, "CORE", g)
+        j = [x for x in logs if "刻度變成" in x]
+        self.assertEqual(len(j), 2, j)
+        self.assertIn("10 倍", j[0])
+
     def test_fields(self):
         self.assertEqual((NZ.tdiv_s({}), NZ.tdiv_s({"tdiv": "2"}), NZ.tdiv_s({"tdiv": ""})), (1e-3, 2e-3, 2e-3))
         self.assertEqual((NZ.zoom_vdiv({}), NZ.zoom_vdiv({"vdiv": "200"}), NZ.zoom_vdiv({"vdiv": "0"})), (0.1, 0.2, None))

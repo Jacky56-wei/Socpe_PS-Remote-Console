@@ -530,6 +530,34 @@ def named(waves, chans, master, slave):
     return out
 
 
+def drop_bad(cap, sigs, res=None, ph=""):
+    """0.160：示波器回的波形整段飽和（不是真的電壓）→ 這一路這次不算（N/A），不能當成「沒有 noise」。
+    12-17 實機：8208HD C1 探棒衰減比在跳，多個通道讀到整段同一個值，CORE Vpp 被寫成 0 mV、原始 FFT 也被平均進去"""
+    from .lecroy import saturated
+    bad = sorted(s for s, w in (sigs or {}).items() if saturated(w[1]))
+    if bad:
+        cap.log(f"⚠ {ph or '擷取'}：{'、'.join(bad)} 讀到的波形無效 → 這次 N/A，不列入 FFT／Vpp")
+        if res is not None:
+            res.setdefault("bad_wave", {})[ph] = bad
+    return {s: w for s, w in (sigs or {}).items() if s not in bad}
+
+
+def gain_jump(cap, model, ch, nm, gain):
+    """0.160：沒人改 V/div，波形檔頭的刻度卻差 10／100 倍 → 探棒衰減比辨識在跳（接觸不良／×1×10 開關）→ 說明或 None（同一個方向只講一次）"""
+    st = getattr(cap, "_n7", None)
+    if st is None or not gain:
+        return None
+    g0 = st.setdefault("gain0", {}).setdefault((model, ch), gain)
+    r = abs(gain / g0)
+    k = next((x for x in (10.0, 100.0, 0.1, 0.01) if abs(r / x - 1) < 0.02), None)
+    if k is None or (model, ch, k) in st.setdefault("gain_said", set()):
+        return None
+    st["gain_said"].add((model, ch, k))
+    msg = f"{model} C{ch} {nm} 刻度變成開始時的 {k:g} 倍（沒人改 V/div）→ 檢查這支探棒：衰減比辨識接觸、×1／×10 開關；電壓讀值會差 {max(k, 1 / k):g} 倍"
+    cap.log("⚠ " + msg)
+    return msg
+
+
 def stats(t, y):
     """同 vinsv.id7_wave_stats 的一根：{vpp_mv, mean, min, ripple_hz}"""
     y = np.asarray(y, float)
@@ -957,7 +985,7 @@ def baseline(cap, st, seq, prog):
                 vm = rb_vin_check(st, named(waves, cap.cfg["chans"], ms.model, ss.model))
                 if k == 0:
                     cap.log(f"ripple board 供電：VIN 平均 {vm:.3f} V（{st['vin']:g} V ±{RB_TOL * 100:g} % 內）")
-            shots.append(spectra(named(waves, cap.cfg["chans"], ms.model, ss.model), read_scope(cap, st, s_ok)))
+            shots.append(spectra(drop_bad(cap, named(waves, cap.cfg["chans"], ms.model, ss.model), ph=f"原始 FFT {k + 1}"), read_scope(cap, st, s_ok)))
         except Stopped:
             raise
         except Exception as e:  # noqa: BLE001
@@ -1838,6 +1866,8 @@ def _shot(cap, seq, phase, folder, wpre, prog, main=False, save=True):
             t, y, meta, raw = cap._read_wave(ln, ch, nm, seq)
             waves[(ln.model, ch)] = (t, y)
             raws[(ln.model, ch)] = (raw, meta, nm)
+            if not getattr(getattr(ln, "dev", None), "sim", False):
+                gain_jump(cap, ln.model, ch, nm, (meta or {}).get("gain"))
     if not save:
         return waves, files, pngs, None, t_trig, s_ok
     tag = "" if main else f"{phase}_"
@@ -1960,7 +1990,7 @@ def run_case(cap, seq, n_tot):
             waves, fl, pngs, stack, t_trig, s_ok = _shot(cap, seq, ph, folder, wpre, prog, main=main)
             fs_check(cap, st, waves)
             files += fl
-            sigs = named(waves, c["chans"], ms.model, ss.model)
+            sigs = drop_bad(cap, named(waves, c["chans"], ms.model, ss.model), res, ph)
             if sigs.get("VIN") is not None:                     # 0.158：DUT 寫入時 VIN 會被拉低，記下來才看得出餘量
                 y_ = np.asarray(sigs["VIN"][1], float)
                 vdc = {"mean": round(float(y_.mean()), 4), "min": round(float(y_.min()), 4), "max": round(float(y_.max()), 4)}
