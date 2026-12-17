@@ -11,6 +11,19 @@
 
 ## 更新紀錄
 
+## 0.154 Test ID 7：22 kHz 以上改用「空載校正」，注入到位改看 FFT 成分（2026-12-17）
+
+使用者 12-17：「照你建議」（22 kHz 以上先拔開 DUT 校正 120 mVpp，再接回 DUT 測，VIN 實測只記錄）。
+
+- **原因（實測＋線路圖）**：ripple board J5 的線電感和 DUT 輸入電容形成 LC 低通，約 18 kHz 起掉；22K 加大 T3AFG 到 0.38 Vpp，VIN 只有 100 mVpp 而且開始失真。假設 DUT 電容 100 µF，100 kHz 要 120 mVpp 約需 3.8 A 峰值，接著 DUT 不可能打到。
+- 新參數「**空載校正**（0 測試／1 拔 DUT 校正）」、「**空載校正起點**」（預設 22K；空白＝不用）。只有 VIN 供電＝2（ripple board）才有作用。
+- **校正（填 1）**：關主機 → 關 ripple board → 從 J5 拔開 DUT 的線 → 6104B C4／GND 夾 J5 → 開始。每個頻點量 C4 注入成分，自動把 ripple out 調到 120 mVpp ±5 %，存 `%APPDATA%\scope_wave_saver\id7_ripple_board_cal.json`。這一輪不認碟、結果寫 N/A（不是測試結果），跑完自動關 ripple board。
+- **正式測試（填 0）**：起點以下照舊以 DUT VIN 實測 120 mVpp 為準；起點（含）以上打校正過的振幅，VIN 注入成分只記錄，不會因為量少判 ERROR。
+- **保護**：沒有校正值不開始；校正時發現 DUT 還接著（20–200 kHz 增益 < 0.35）、C4 不是 3.3 V → 停止；T3AFG 上限 0.8 Vpp（全部疊上去 VIN 仍在 +5 % 內）。
+- **注入到位判定**（所有供電方式）：改看 VIN 在注入頻率的成分，不再用整體 Vpp。原本底噪 30–50 mVpp 也算進去，22K 實際只有 38 mVpp 卻判到位。All in Test 還是舊算法，要另外更新。
+- ripple board 供電時，參數下面的說明拿掉「> 150 kHz 才用 T3AFG、要串隔直電容」的舊句子。
+- 測試：`tests/test_noise7.py` 多 7 個、`tests/gui_tid7_noise.py` 多 1 個（示範模式：沒校正不准跑 → 校正 → 測試）。
+
 ## 0.153 Test ID 7：新增「AC ripple board 單獨供 VIN」（2026-12-17）
 
 使用者 12-17：「接下來測ripple out 至vin」「ripple board 是self power supply」。N6754A 正弦只到 10 kHz → 10 kHz 以上改由 ripple board 供電＋T3AFG。

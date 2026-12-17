@@ -124,7 +124,9 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
         if not NZ.rb_vin(p):
             notes.append("T3AFG → AC ripple board → 隔直電容 → DUT VIN（只有 > 150 kHz 用）：12-17 實測 ripple board 輸出自帶約 3.3 V DC，"
                      "直接接 VIN 等於跟 N6705 並聯，ripple 會被壓小；只跑 ≤ 150 kHz 時不要接")
-        notes.append("Test ID 7：" + NZ.freq_line(p) + "；輔 6104B C1 VIN 量實際注入量（目標 0.5–1.5 倍外 = 測試環境 ERROR）")
+        notes.append("Test ID 7：" + NZ.freq_line(p) + "；"
+                     + (f"DUT 從 ripple board J5 拔開，輔 6104B C{NZ.CAL_CH} 夾 J5" if NZ.cal_mode(p) else
+                        "輔 6104B C1 VIN 量實際注入成分（目標 0.5–1.5 倍外 = 測試環境 ERROR；空載校正的頻點只記錄）"))
     # ---- 兩台示波器：主 8208HD（MASTER，rail＋RSTn）、輔 6104B（SLAVE，VIN／VBUS／BUSPG／C4）
     chans = cfg.get("chans") or {}
     probe = {"IBUS": "電流探棒", PWRDIS_SIG: "電壓探棒"}

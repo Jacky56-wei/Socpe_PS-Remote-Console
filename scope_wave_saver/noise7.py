@@ -90,7 +90,7 @@ def cases(p):
         if not tok.strip():
             continue
         f, lab = parse_freq(tok)
-        if f in seen:
+        if f in seen or (f is None and cal_mode(p)):      # 0.154：空載校正沒有基準點（不接 DUT）
             continue
         seen.add(f)
         if f in std:
@@ -131,6 +131,107 @@ def rb_vin(p):
     return str((p or {}).get("sup", "1")).strip() == "2" and vin_of(p) < 6.0
 
 
+# ---- 0.154（12-17 使用者：「照你建議」）：22 kHz 以上改「空載校正」
+# 實測：ripple board（J5）→ 線 → DUT VIN 電容 形成 LC 低通（約 18 kHz 起掉），DUT 接著時 100 kHz 以上不可能在 VIN 量到 120 mVpp
+# → 先拔開 DUT，把 ripple out 每個頻點調到 120 mVpp、記下 T3AFG 振幅；接回 DUT 後打同一個振幅，VIN 實測只記錄
+CAL_FROM_DEF = "22K"
+CAL_CH = 4               # 輔 6104B C4 夾在 ripple board J5（12-17 接線；通道名稱是 IBUS，不改）
+CAL_TOL = 0.05           # 校正目標 ±5 %（工具預設）
+CAL_MAX_V = 0.8          # 校正時 T3AFG 上限：J2 是 50 Ω 對地（設高阻 → 實際一半 ±0.2 V），全疊上去 VIN 最高 3.26＋0.2 V < 3.465 V（＋5 %）
+CAL_SETTLE_S = 0.5
+
+
+def cal_mode(p):
+    """這輪是「空載校正」（拔開 DUT，只量 ripple out）？只有 VIN 供電 = ripple board 才有"""
+    return rb_vin(p) and str((p or {}).get("cal", "0")).strip() == "1"
+
+
+def cal_from(p):
+    """這個頻率（含）以上用空載校正值；空白／0 → None（全部以 DUT VIN 實測為準）"""
+    t = str((p or {}).get("cal_from", CAL_FROM_DEF) or "").strip()
+    if t in ("", "0"):
+        return None
+    f, _lab = parse_freq(t)
+    return f
+
+
+def cal_path():
+    import os
+    base = (os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "scope_wave_saver") if os.name == "nt"
+            else os.path.join(os.path.expanduser("~"), ".config", "scope_wave_saver"))
+    return os.environ.get("SCOPE_ID7_CAL", "").strip() or os.path.join(base, "id7_ripple_board_cal.json")
+
+
+def cal_load():
+    import json
+    try:
+        with open(cal_path(), encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) and isinstance(d.get("points"), dict) else {"points": {}}
+    except (OSError, ValueError):
+        return {"points": {}}
+
+
+def cal_save(freq_hz, rec):
+    """一個頻點的校正結果存檔（其他頻點保留）；先寫暫存檔再換，免得中途斷電留下半個檔"""
+    import json
+    import os
+    d = cal_load()
+    d["points"][f"{float(freq_hz):g}"] = rec
+    pth = cal_path()
+    os.makedirs(os.path.dirname(pth) or ".", exist_ok=True)
+    with open(pth + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(d, fh, ensure_ascii=False, indent=1)
+    os.replace(pth + ".tmp", pth)
+
+
+def cal_point(freq_hz, p):
+    """正式測試：這個頻點要不要用空載校正 → None（不用）；{}（要用但沒有合格的校正值）；{"out_v", "meas_mv", "time"…}"""
+    if freq_hz is None or not rb_vin(p) or cal_mode(p) or source(freq_hz, p)[0] is None:
+        return None
+    f0 = cal_from(p)
+    if f0 is None or float(freq_hz) < f0 * 0.999:
+        return None
+    c = cal_load()["points"].get(f"{float(freq_hz):g}") or {}
+    tgt = source(freq_hz, p)[1] * 1e3
+    try:
+        ok = bool(c.get("ok")) and abs(float(c["target_mv"]) - tgt) < 0.5 and 0 < float(c["out_v"]) <= CAL_MAX_V
+    except (KeyError, TypeError, ValueError):
+        ok = False
+    return c if ok else {}
+
+
+def cal_missing(cs, p):
+    """勾選的 case 裡要用空載校正、但沒有校正值的頻點標籤"""
+    return [c["freq_label"] for c in cs if cal_point(c["freq_hz"], p) == {}]
+
+
+def cal_missing_text(labs):
+    return (f"Test ID 7：{'、'.join(labs[:6])}{'…' if len(labs) > 6 else ''} 還沒有空載校正值 → 先拔開 DUT，"
+            "「空載校正」填 1 跑一次（或把「空載校正起點」清空，改以 DUT VIN 實測為準）")
+
+
+def inj_vpp(t, y, f_inj):
+    """波形裡注入頻率的成分 Vpp（mV）：Hann 窗 FFT，峰值左右兩格內插（頻率落在兩格中間也準）；算不出來 → None。
+    不含底噪——12-17 實機 22K 只打進 38 mVpp，整體 Vpp 66 mV 就被判到位"""
+    sp = spectrum(t, y)
+    if sp is None or not f_inj:
+        return None
+    f, a = sp
+    df = f[1] - f[0]
+    if f_inj > f[-1] - 2 * df:
+        return None
+    w = max(2, int(round(abs(f_inj) * 2e-4 / df)))        # 兩台時脈差（≤ 200 ppm）或 ±2 格
+    k0 = int(round(f_inj / df))
+    lo, hi = max(1, k0 - w), min(len(a) - 2, k0 + w)
+    if hi < lo:
+        return None
+    k = lo + int(np.argmax(a[lo:hi + 1]))
+    r = float(max(a[k + 1], a[k - 1]) / a[k]) if a[k] > 0 else 0.0
+    d = min(0.5, max(0.0, (2 * r - 1) / (r + 1)))        # Hann：離格量 0–0.5
+    return float(a[k] * (1 - d * d) / np.sinc(d)) * 2e3
+
+
 def source(freq_hz, p):
     """→ (來源 "n6705"／"fgen"／None, 注入目標 Vpp V)（vinsv.id7_source：≤ 150 kHz N6705、以上 T3AFG）"""
     if rb_vin(p) and freq_hz is not None:                   # 0.153：N6705 沒供電 → ≤ 20 MHz 都由 T3AFG
@@ -160,11 +261,15 @@ def src_text(src, vpp_v):
     return "不注入"
 
 
-def point_text(freq_hz, label, src, vpp_v):
+def point_text(freq_hz, label, src, vpp_v, cal=None):
     if freq_hz is None:
         return "不加干擾（基準）"
     if src is None:
         return f"{label} 超出 {_SV().ID7_FG_MAX_HZ / 1e6:g} MHz → 不注入（N/A）"
+    if cal == "run":
+        return f"空載校正 {label}：ripple out 調到 {vpp_v * 1e3:g} mVpp（DUT 要拔開）"
+    if cal is not None:
+        return f"注入 {label}：T3AFG 正弦，空載校正 {vpp_v * 1e3:g} mVpp" + ("" if cal else "（還沒校正）")
     return f"注入 {label}：{src_text(src, vpp_v)}"
 
 
@@ -178,9 +283,16 @@ def freq_line(p):
         fmax, nmax = S.ID7_FG_MAX_HZ / 1e6, S.ID7_N6705_MAX_HZ / 1e3
         fg = f"由 T3AFG 正弦 {f_mv:g} mVpp 經 AC ripple board 疊到 VIN"
         tail = f"> {fmax:g} MHz 不注入（N/A）"
+        if cal_mode(p):
+            return (f"空載校正（DUT 要拔開）：T3AFG → ripple board J2，輔 6104B C{CAL_CH} 量 ripple out（J5），每個頻點調到 {f_mv:g} mVpp ±"
+                    f"{CAL_TOL * 100:g} %，記下 T3AFG 振幅（上限 {CAL_MAX_V:g} Vpp）給正式測試用")
         if rb_vin(p):
-            return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；1 kHz – {fmax:g} MHz 全頻由 T3AFG 打 "
-                    f"{f_mv:g} mVpp（VIN 上的目標，÷ 注入增益 {gain(p):g}）；{tail}")
+            f0 = cal_from(p)
+            if f0 is None:
+                return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；1 kHz – {fmax:g} MHz 全頻由 T3AFG 打 "
+                        f"{f_mv:g} mVpp（VIN 上的目標，÷ 注入增益 {gain(p):g}）；{tail}")
+            return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；< {_canon_label(f0)} 由 T3AFG 打到 DUT VIN 實測 "
+                    f"{f_mv:g} mVpp（÷ 注入增益 {gain(p):g}）；{_canon_label(f0)} – {fmax:g} MHz 用空載校正的 {f_mv:g} mVpp，VIN 實測只記錄；{tail}")
         ff = "M.2" if vin < 6.0 else "U.2"
         return (f"{ff}（VIN {vin:g} V）：1 kHz – {nmax:g} kHz 由 N6705 ARB 正弦 {n_mv:g} mVpp（VIN 標稱為偏移）；"
                 f"{nmax:g} kHz – {fmax:g} MHz {fg}；{tail}")
@@ -257,7 +369,7 @@ def tid_cases(p):
     for no, f, lab in cases(p):
         src, vpp = source(f, p)
         out.append({"case": f"{int(no):02d}", "label": lab if f is not None else "Initial（不加干擾）",
-                    "point": point_text(f, lab, src, vpp), "freq_hz": f, "freq_label": lab, "src": src, "vpp_v": vpp,
+                    "point": point_text(f, lab, src, vpp, "run" if cal_mode(p) else cal_point(f, p)), "freq_hz": f, "freq_label": lab, "src": src, "vpp_v": vpp,
                     "make": lambda ch, f=f, src=src, vpp=vpp: arb_cfg(ch, p, f, src, vpp)})
     return out
 
@@ -1146,6 +1258,10 @@ def run_begin(cap):
     sel = [int(i) for i in ((cap.cfg.get("arb") or {}).get("cases") or [])]
     cs = tid_cases(p)
     use = [cs[i] for i in sel if 0 <= i < len(cs)] or cs
+    st["cal"] = cal_mode(p)
+    miss = cal_missing(use, p)
+    if miss:
+        raise RuntimeError(cal_missing_text(miss))
     srcs = {c["src"] for c in use} - {None}
     cap.log(f"〰 Test ID 7 Noise on VIN：{len(use)} 個頻點（{'、'.join(c['freq_label'] for c in use[:8])}"
             f"{'…' if len(use) > 8 else ''}）；{freq_line(p)}；每頻點停留 {st['dwell']:g} s；"
@@ -1186,7 +1302,8 @@ def run_begin(cap):
     cap.log(f"兩台示波器時基 {TDIV_S * 1e3:g} ms/div（同 All in Test Test ID 7；畫面 {TDIV_S * 10 * 1e3:g} ms；"
             "要看到 20 MHz 取樣率要 ≥ 40 MS/s）")
     mem_setup(cap, st)
-    fft_setup(cap, st)
+    if not st["cal"]:
+        fft_setup(cap, st)
     _run_info_fix(cap)
     if st["rb"]:
         _rb_on(cap, st, ch0)
@@ -1196,12 +1313,15 @@ def run_begin(cap):
         cap.log(f"N6705 CH{ch} VIN {vin:g} V DC 輸出 ON" + (f"（讀回 {v:.3f} V）" if v is not None else "")
                 + "：Test ID 7 整輪 DUT 一直有電、測試主機開著；T3AFG 經 AC ripple board 把正弦疊到 VIN 上")
     nv = getattr(cap, "_nv", None)
+    if st["cal"] and nv is not None:                      # DUT 拔開：不認碟、不救主機
+        nv.cfg = dict(nv.cfg or {}, on=False)
+        cap.log("空載校正：DUT 拔開 → 這一輪不認碟、不碰測試主機")
     if nv is not None and (getattr(nv, "n", None) or {}).get("remove_first"):
         nv.n["remove_first"] = False                  # 噪訊中認碟：fio 可能在跑、DUT 一直有電 → 不先把碟從 PCIe 樹移除
         cap.log("Test ID 7：噪訊中主機開著認碟不勾「rescan 前先移除」（Workload 在跑，只 rescan＋讀 link）")
     bus = sim_bus(cap)
     if bus is not None:
-        bus.steady = {"vin": vin, "noise": None}
+        bus.steady = {"vin": vin, "noise": None, "ripple_out": st["cal"]}
 
 
 def _rb_on(cap, st, ch):
@@ -1213,7 +1333,7 @@ def _rb_on(cap, st, ch):
     cap._arb_end.pop(ch, None)
     cap.stop_evt.wait(RB_CHECK_S)                         # N6705 輸出電容放掉再接另一路
     cap.log(f"N6705 CH{ch} 輸出 OFF（整輪不輸出）→ AC ripple board 單獨供 DUT VIN；N6705 的線不要再接在 VIN 上，轉接板不要切到主機板供電")
-    if not _board(cap, st, True, why="供 DUT VIN，整輪保持吸合"):
+    if not _board(cap, st, True, why="空載校正，DUT 要拔開" if st.get("cal") else "供 DUT VIN，整輪保持吸合"):
         raise RuntimeError("Test ID 7：AC ripple board relay 開不了 → DUT 沒有電")
 
 
@@ -1265,7 +1385,11 @@ def run_end(cap):
     from .capture import _num
     st = getattr(cap, "_n7", None) or {}
     _inject_off(cap, st, why="結束")
-    if st.get("rb"):
+    if st.get("cal"):                                     # 空載校正完 → 關 ripple board，才可以把線接回 DUT
+        time.sleep(st.get("brd_gap", BRD_GAP_DEF))
+        if _board(cap, st, False, why="空載校正結束"):
+            cap.log("空載校正結束：ripple board 已關 → 可以把 ripple out 接回 DUT VIN；「空載校正」改回 0 再跑正式測試")
+    elif st.get("rb"):
         if st.get("brd_on"):
             cap.log(f"AC ripple board relay CH{st['brd']} 保持吸合：DUT 繼續有電（要斷電或改線前，請先關主機、再關 ripple board）")
     elif st.get("brd") is not None and st.get("brd_on") is not False:   # 狀態不確定（開始前關失敗等）→ 結束再關一次
@@ -1364,8 +1488,12 @@ def _inject_on(cap, st, case, res):
         return False
     p = st["p"]
     if src == "fgen":
+        cp = cal_point(f, p)
+        if cp == {}:                                  # run_begin 已擋；跑到一半校正檔被刪／改 → 不亂打
+            res["na"] = f"{case['freq_label']} 沒有空載校正值 → 不注入（N/A）"
+            return False
         try:
-            out = fg_out_vpp(p, vpp)
+            out = float(cp["out_v"]) if cp else fg_out_vpp(p, vpp)
         except ValueError as e:                      # 注入增益太小 → 要的輸出超過 T3AFG 安全上限：這個頻點不注入
             res["na"] = f"{e} → 不注入（N/A）"
             return False
@@ -1380,7 +1508,10 @@ def _inject_on(cap, st, case, res):
         st["fg_on"] = True
         if st.get("brd") is not None and not st.get("rb"):
             res["board"] = {"ch": st["brd"], "gap_s": st["brd_gap"], "on_gap_s": round(time.monotonic() - t_b, 3)}
-        cap.log(f"T3AFG 正弦 {case['freq_label']}（{f:g} Hz）{out * 1e3:g} mVpp 輸出 ON（VIN 目標 {vpp * 1e3:g} mVpp ÷ 增益 {gain(p):g}）")
+        cap.log(f"T3AFG 正弦 {case['freq_label']}（{f:g} Hz）{out * 1e3:g} mVpp 輸出 ON（"
+                + (f"空載校正 {cp['meas_mv']:.1f} mVpp，{cp.get('time', '')}" if cp else f"VIN 目標 {vpp * 1e3:g} mVpp ÷ 增益 {gain(p):g}") + "）")
+        if cp:
+            res["cal"] = dict(cp)
         return True
     cfg = arb_cfg(st["ch"], p, f, "n6705", vpp)
     from u2core.robust import EnvError, InstrumentLost
@@ -1527,11 +1658,14 @@ def run_case(cap, seq, n_tot):
     tgt = case["vpp_v"] * 1e3 if case["vpp_v"] else None
     res = {"case": int(case["case"]), "freq_hz": case["freq_hz"], "freq_label": case["freq_label"], "point": case["point"],
            "rec": NA, "notes": "", "phases": {}, "skip": list(st.get("skip") or ()), "inj_src": case["src"],
-           "inj_target_mv": tgt, "inj_text": "不注入（基準）" if case["freq_hz"] is None else src_text(case["src"], case["vpp_v"] or 0),
-           "vin_src": ("AC ripple board 單獨供電（N6705 不輸出）" if st.get("rb") else f"N6705 CH{st['ch']} DC {st['vin']:g} V"),
+           "inj_target_mv": tgt, "inj_text": "不注入（基準）" if case["freq_hz"] is None else src_text(case["src"], case["vpp_v"] or 0)
+           + ("（空載校正）" if st.get("cal") or cal_point(case["freq_hz"], p) else ""),
+           "vin_src": ("DUT 拔開（空載校正，只量 ripple out）" if st.get("cal") else "AC ripple board 單獨供電（N6705 不輸出）" if st.get("rb") else f"N6705 CH{st['ch']} DC {st['vin']:g} V"),
            "wl_name": WL_NAME if st["wl"] else "Idle"}
     folder = os.path.join(cap.run_dir, cap._seq_folder(seq))
     os.makedirs(folder, exist_ok=True)
+    if st.get("cal"):
+        return cal_case(cap, seq, n_tot, case, de, res, folder, prog)
     pre = f"{seq:04d}_"
     wpre = pre + cap._file_tag(seq)
     tag = f"Case {de['case']} {de['case_label']}"
@@ -1591,6 +1725,8 @@ def run_case(cap, seq, n_tot):
             if main:
                 out_main, waves_main, pngs_main, t0, s_ok0 = stack, waves, pngs, t_trig, s_ok
                 res["vin_vpp_mv"] = vin_vpp(sigs)
+                if injected and sigs.get("VIN") is not None:
+                    res["vin_inj_mv"] = inj_vpp(sigs["VIN"][0], sigs["VIN"][1], case["freq_hz"])
                 try:
                     from . import figs as FG
                     wp = os.path.join(folder, f"{wpre}波形.png")
@@ -1639,18 +1775,21 @@ def run_case(cap, seq, n_tot):
             fails.append(f"噪訊中 {link_disp.replace('FAIL — ', '')}")
         if cyc == "FAIL":
             fails.append(cyc_note)
-    vmv = res.get("vin_vpp_mv")
+    vmv = res.get("vin_inj_mv")                            # 0.154：看注入頻率的成分，不看整體 Vpp（底噪 30–50 mVpp 會讓沒打進去的也算到位）
     if tgt is not None and not res.get("na"):
         if vmv is None:                                    # 0.152（12-17 實機：C1–C3 關掉還判 PASS）：量不到 VIN = 不知道有沒有打進去
             res["inj_ok"] = "ERROR（VIN 量不到：示波器通道沒開）"
             res["env"] = "VIN 量不到（6104B C1 沒開），無法確認注入有沒有到位"
             notes.append(res["env"] + "（測試環境，不是 DUT FAIL）")
+        elif res.get("cal"):                               # 0.154：空載校正的頻點，VIN 上剩多少由 DUT 電容決定 → 只記錄
+            res["inj_ok"] = f"空載校正 {res['cal']['meas_mv']:.0f} mVpp（接 DUT 後 VIN 注入成分 {vmv:.1f} mVpp，只記錄）"
+            notes.append(res["inj_ok"])
         else:
             ok_i, why = inject_check(vmv, tgt)
             res["inj_ok"] = ("到位" if ok_i else "ERROR") + f"（{why}）"
             if not ok_i:
-                notes.append(f"VIN 實測 {vmv:.1f} mVpp：{why}（測試環境，不是 DUT FAIL）")
-                res["env"] = f"VIN 實測 {vmv:.0f} mVpp，注入不到位（目標 {tgt:g} mVpp）"
+                notes.append(f"VIN 實測 注入成分 {vmv:.1f} mVpp：{why}（測試環境，不是 DUT FAIL）")
+                res["env"] = f"VIN 注入成分 {vmv:.0f} mVpp，注入不到位（目標 {tgt:g} mVpp）"
     elif case["freq_hz"] is None:
         res["inj_ok"] = "基準（不注入）"
     bad = [f"{ph}：" + "、".join(f"{f['src']} {f['atten_db']:.1f} dB" for f in d.get("ffts") or [] if f.get("verdict") == "FAIL")
@@ -1699,6 +1838,95 @@ def run_case(cap, seq, n_tot):
     return {"forced": True, "seq": seq, "N": n_tot, "time": (t0.strftime("%H:%M:%S") if t0 else ""), "folder": folder,
             "files": files, "stack": out_main, "pngs": pngs_main or {}, "waves": waves_main, "slave_ok": s_ok0, "direction": "",
             "rail_rows": None, "design_png": None, "pmeas": [], "nvme": nvme_res, "verdict": res["verdict"]}
+
+
+def _cal_shot(cap, seq):
+    """空載校正：只用輔 6104B，強制擷取、只讀 C4 → (t, y)"""
+    from .capture import SLAVE_WAIT_S, TriggerTimeout, Stopped, arm_single, pretrig_s, wait_idle
+    ss = cap.links["slave"]
+    arm_single(ss, cap.stop_evt)
+    if cap.stop_evt.wait(pretrig_s(ss) + 0.2):
+        raise Stopped()
+    if not cap._force(ss, SLAVE_WAIT_S):
+        raise TriggerTimeout("空載校正：輔 6104B 強制擷取沒完成")
+    wait_idle(ss)
+    t, y, _m, _raw = cap._read_wave(ss, CAL_CH, "ripple out", seq)
+    return np.asarray(t, float), np.asarray(y, float)
+
+
+def cal_case(cap, seq, n_tot, case, de, res, folder, prog):
+    """0.154 空載校正一個頻點：T3AFG 由（目標 ÷ 注入增益）開始 → 量 ripple out 注入成分 → 按比例調 → 再量，到 ±5 % 內為止（最多 4 次）"""
+    import datetime as _dt
+    import json
+    import os
+    from .capture import Stopped
+    st, f, lab = cap._n7, case["freq_hz"], case["freq_label"]
+    tag = f"Case {de['case']} {lab}"
+    t0, tr, png = _dt.datetime.now(), [], None
+    cap._bad_w = set()
+    if case["src"] is None:
+        res["na"] = case["point"]
+    else:
+        tgt = case["vpp_v"] * 1e3
+        out = min(CAL_MAX_V, case["vpp_v"] / gain(st["p"]))
+        try:
+            for k in range(4):
+                cap.fg.call(lambda d, o=out: d.program(f, o))
+                cap.fg.call(lambda d: d.output(True))
+                st["fg_on"] = True
+                prog("waiting", msg=f"{tag}：空載校正第 {k + 1} 次，T3AFG {out * 1e3:.0f} mVpp")
+                if cap.stop_evt.wait(CAL_SETTLE_S):
+                    raise Stopped()
+                t, y = _cal_shot(cap, seq)
+                dc, m = float(np.mean(y)), inj_vpp(t, y, f)
+                if abs(dc - st["vin"]) > RB_TOL * st["vin"]:
+                    raise RuntimeError(f"空載校正：6104B C{CAL_CH} 平均 {dc:.3f} V，不是 ripple out 的 {st['vin']:g} V → 停止"
+                                       f"（C{CAL_CH} 要夾在 ripple board J5、GND 夾 J5 GND；ripple board 要有電）")
+                if m is None or m <= 0:
+                    raise RuntimeError(f"空載校正 {lab}：取樣率不夠或波形讀值無效，算不出注入成分")
+                tr.append({"out_v": round(out, 5), "meas_mv": round(m, 2), "dc_v": round(dc, 4)})
+                cap.log(f"空載校正 {lab} 第 {k + 1} 次：T3AFG {out * 1e3:.1f} mVpp → ripple out {m:.1f} mVpp（平均 {dc:.3f} V）")
+                if 20e3 <= f <= 200e3 and m / (out * 1e3) < 0.35:     # 空載應該約 0.5；接著 DUT：22K 0.32、33K 0.17
+                    raise RuntimeError(f"空載校正 {lab}：ripple out 只有 T3AFG 的 {m / (out * 1e3):.2f} 倍（空載約 0.5）→ DUT 好像還接著，停止。"
+                                       "請關主機、關 ripple board、從 J5 拔開 DUT 的線")
+                if abs(m / tgt - 1) <= 0.01 or (k and out >= CAL_MAX_V):
+                    break
+                if k < 3:
+                    out = min(CAL_MAX_V, out * tgt / m)
+            png = os.path.join(folder, f"{seq:04d}_空載校正_{lab}_6104B_實圖.png")
+            with open(png, "wb") as fh:
+                fh.write(cap.links["slave"].call(lambda d: d.screen_png()))
+        finally:
+            _inject_off(cap, st, why=f"空載校正 {lab}")
+        last = min(tr, key=lambda x: abs(x["meas_mv"] - tgt))
+        ok = abs(last["meas_mv"] / tgt - 1) <= CAL_TOL
+        rec = dict(last, target_mv=tgt, ok=ok, time=f"{_dt.datetime.now():%Y-%m-%d %H:%M}", label=lab)
+        cal_save(f, rec)
+        res["cal"] = dict(rec, tries=tr)
+        res["inj_ok"] = (f"{'校正 OK' if ok else '校正不到位'}：ripple out {last['meas_mv']:.1f} mVpp（目標 {tgt:g} ±{CAL_TOL * 100:g} %），"
+                         f"T3AFG {last['out_v'] * 1e3:.1f} mVpp")
+        if not ok:
+            res["env"] = res["inj_ok"] + f"（T3AFG 上限 {CAL_MAX_V:g} Vpp）"
+    res["rec"] = NA                                        # 沒接 DUT，不能寫 PASS
+    res["verdict"] = "ERROR" if res.get("env") else NA
+    res["why"] = res.get("env") or ""
+    res["notes"] = "空載校正，沒有接 DUT，不是測試結果：" + (res.get("na") or res.get("inj_ok") or "")
+    res["wl_name"], res["wl_note"], res["link_disp"] = "—", "空載校正不跑", NA
+    files = [png] if png else []
+    info = {"seq": seq, "time": t0.isoformat(timespec="milliseconds"), "slave_triggered": True, "trig": cap._trig_how,
+            "gap_before": cap._gap_note, "channels": {m: cap.cfg["chans"][m] for m in cap.cfg["chans"]}, "direction": "", "means": {},
+            "arb": cap._arb_info, "noise7": _jsonable(res)}
+    pth = os.path.join(folder, f"{seq:04d}_info.json")
+    with open(pth, "w", encoding="utf-8") as fh:
+        json.dump(info, fh, ensure_ascii=False, indent=1)
+    files.append(pth)
+    cap._summary(seq, t0, True, folder, "", len(files))
+    _tid_row(cap, seq, folder, res)
+    cap._gap_note = ""
+    cap.log(f"{'⚠' if res.get('env') else '✓'} 第 {seq}／{n_tot} 次 {tag}：{res['notes']}")
+    return {"forced": True, "seq": seq, "N": n_tot, "time": t0.strftime("%H:%M:%S"), "folder": folder, "files": files, "stack": None,
+            "pngs": {}, "waves": {}, "slave_ok": True, "direction": "", "rail_rows": None, "design_png": None, "pmeas": [],
+            "nvme": None, "verdict": res["verdict"]}
 
 
 def _tid_row(cap, seq, folder, res):

@@ -386,6 +386,12 @@ def sim_steady_waves(model, steady=None, noise=None, rng=None, n=200000):
     for i, nm in enumerate(NAMES[model]):
         v = VNOM.get(nm, 1.0) or 1.5
         y = np.full(n, 0.35 if nm == "IBUS" else float(v))
+        if nm == "IBUS" and (steady or {}).get("ripple_out"):        # 0.154 空載校正：C4 夾在 ripple board J5（DC＝VIN，J2 50 Ω → 一半）
+            y = vin + 0.001 * rng.standard_normal(n)
+            if f and vpp:
+                y = y + 0.25 * float(vpp) * np.sin(2 * np.pi * float(f) * t)
+            out[i + 1] = (t, y)
+            continue
         if nm in ("RSTn", "BUSPG", "IBUS") or nm.endswith("n"):
             y = y + 0.0008 * rng.standard_normal(n)
         else:

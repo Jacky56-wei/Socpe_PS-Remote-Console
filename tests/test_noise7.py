@@ -510,7 +510,7 @@ class VinSupplyTest(unittest.TestCase):
         from unittest import mock
         cap = self._cap("3.3")
         p = cap.cfg["arb"]["chans"][0]["p"]
-        p.update(dict(sup="2", brd="2", freq="Initial/1K/20M/30M", gain="0.5"), **kw)
+        p.update(dict(sup="2", brd="2", freq="Initial/1K/20M/30M", gain="0.5", cal_from=""), **kw)
         cap.board, cap._env_snap = [], lambda *_a: None
         cap.board_fn = lambda on, log: cap.board.append((on, "OUTP OFF,(@1)" in cap.psu.sent)) or "CH2"
         cap.fg = mock.Mock(up=True)
@@ -622,6 +622,120 @@ class VinSupplyTest(unittest.TestCase):
             self.assertIn("隔直電容", txt)
         self.assertTrue(any("轉接板切到外部供電" in n for n in WS.build_spec(
             {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="3.3")}], "nsweep": 30}})["notes"]))
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class BoardCalTest(VinSupplyTest):
+    """0.154（12-17 使用者：「照你建議」）：22 kHz 以上用空載校正；15 kHz 以下看 VIN 注入成分（不含底噪）"""
+    __test__ = True
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        self.dir = tempfile.mkdtemp()
+        e = mock.patch.dict(os.environ, SCOPE_ID7_CAL=os.path.join(self.dir, "sub", "cal.json"))
+        e.start()
+        self.addCleanup(e.stop)
+
+    def _sig(self, f, vpp, ppm=0.0, noise=0.0, dc=3.26, n=200000, win=20e-3):
+        t = np.arange(n) * (win / n)
+        rng = np.random.default_rng(1)
+        return t, dc + vpp / 2 * np.sin(2 * np.pi * f * (1 + ppm * 1e-6) * t + 0.7) + noise * rng.standard_normal(n)
+
+    def test_inj_vpp(self):
+        for f in (1e3, 1.5e3, 22e3, 33e3, 1e6):
+            for ppm in (0, 13, 50):
+                self.assertAlmostEqual(NZ.inj_vpp(*self._sig(f, 0.120, ppm), f), 120, delta=1.0, msg=(f, ppm))
+        t, y = self._sig(20e6, 0.120, 30, n=1000000)                          # 實機 1 M 點、50 MS/s
+        self.assertAlmostEqual(NZ.inj_vpp(t, y, 20e6), 120, delta=1.0)
+        t, y = self._sig(22e3, 0.038, noise=0.006)                            # 12-17 實機 22K：整體 Vpp 66 mV 判到位，其實只有 38
+        self.assertGreater(NZ.vin_vpp({"VIN": (t, y)}), 60)
+        self.assertAlmostEqual(NZ.inj_vpp(t, y, 22e3), 38, delta=1.0)
+        self.assertFalse(NZ.inject_check(NZ.inj_vpp(t, y, 22e3), 120)[0])
+        self.assertIsNone(NZ.inj_vpp(*self._sig(1e3, 0.1), 9e6))              # 超過取樣率一半 → 不亂猜
+
+    def test_which_points_use_cal(self):
+        p = _p(vin="3.3", sup="2")
+        self.assertIsNone(NZ.cal_point(15e3, p))
+        self.assertEqual(NZ.cal_point(22e3, p), {})                           # 要用、還沒校正
+        self.assertIsNone(NZ.cal_point(22e3, _p(vin="3.3")))                  # N6705 供電不受影響
+        self.assertIsNone(NZ.cal_point(22e3, dict(p, cal_from="")))
+        self.assertIsNone(NZ.cal_point(30e6, p))                              # > 20 MHz 本來就不注入
+        NZ.cal_save(22e3, {"out_v": 0.24, "meas_mv": 120.2, "target_mv": 120.0, "ok": True, "time": "t"})
+        self.assertEqual(NZ.cal_point(22e3, p)["out_v"], 0.24)
+        self.assertEqual(NZ.cal_point(22e3, dict(p, fg_mv="100")), {})        # 目標改了 → 舊校正不能用
+        NZ.cal_save(33e3, {"out_v": 0.8, "meas_mv": 90, "target_mv": 120.0, "ok": False})
+        self.assertEqual(NZ.cal_point(33e3, p), {})
+        self.assertEqual(NZ.cal_point(22e3, p)["out_v"], 0.24)                # 存別的頻點不會洗掉
+        self.assertIn("33K", NZ.cal_missing_text(NZ.cal_missing(NZ.tid_cases(dict(p, freq="15K/22K/33K")), p)))
+        cp = dict(p, cal="1", freq="Initial/22K")
+        self.assertEqual([c["freq_label"] for c in NZ.tid_cases(cp)], ["22K"])
+        self.assertIn("DUT 要拔開", NZ.tid_cases(cp)[0]["point"])
+        self.assertFalse(NZ.cal_mode(_p(vin="3.3", cal="1")))                 # 只有 ripple board 供電才有
+
+    def test_run_refuses_without_cal(self):
+        cap, p = self._rb(freq="15K/22K", cal_from="22K")
+        with self.assertRaisesRegex(RuntimeError, "22K 還沒有空載校正值"):
+            NZ.run_begin(cap)
+        self.assertEqual(cap.board, [])
+        cap.fg.call.assert_not_called()
+
+    def _cal(self, freq, ratio):
+        """假的 ripple board：ripple out = T3AFG × ratio(f)"""
+        from unittest import mock
+        cap, p = self._rb(freq=freq, cal="1", cal_from="22K")
+        cap.run_dir, cap._cur_case, cap._trig_how, cap._gap_note, cap._arb_info = self.dir, {}, "", "", {}
+        cap.cfg["chans"], cap._nv = {}, mock.Mock(cfg={"on": True}, n={})
+        cap._summary, cap._tid_info = mock.Mock(), lambda: None
+        cap.links["slave"].call = lambda fn: b"png"
+        sent = []
+        cap.fg.call = lambda fn: fn(mock.Mock(program=lambda f, v: sent.append(v)))
+        with mock.patch.object(NZ, "RB_CHECK_S", 0):
+            NZ.run_begin(cap)
+        self.assertFalse(cap._nv.cfg["on"])                                  # 沒接 DUT：不認碟
+        case = NZ.tid_cases(p)[0]
+
+        def go():
+            with mock.patch.object(NZ, "CAL_SETTLE_S", 0), mock.patch.object(
+                    NZ, "_cal_shot", lambda c, s: self._sig(case["freq_hz"], sent[-1] * ratio)):
+                return NZ.cal_case(cap, 1, 1, case, {"case": "x"}, {"freq_label": case["freq_label"]}, self.dir, lambda *a, **k: None)
+        return cap, p, sent, go
+
+    def test_cal_case_converges_and_is_used(self):
+        cap, p, sent, go = self._cal("22K", 0.43)
+        r = go()
+        self.assertEqual(r["verdict"], "N/A")                                # 沒接 DUT，不能寫 PASS
+        self.assertAlmostEqual(sent[0], 0.24)
+        self.assertAlmostEqual(sent[-1], 0.12 / 0.43, delta=0.003)
+        self.assertFalse(cap._n7["fg_on"])
+        NZ.run_end(cap)
+        self.assertEqual(cap.board[-1][0], False)                            # 校正完關 ripple board 才能接回 DUT
+        q = dict(p, cal="0")
+        self.assertAlmostEqual(NZ.cal_point(22e3, q)["meas_mv"], 120, delta=1.5)
+        case = NZ.tid_cases(q)[0]
+        self.assertIn("空載校正 120 mVpp", case["point"])
+        res = {}
+        self.assertTrue(NZ._inject_on(cap, dict(cap._n7, p=q), case, res))
+        self.assertAlmostEqual(sent[-1], NZ.cal_point(22e3, q)["out_v"])     # 正式測試打校正過的振幅
+        self.assertAlmostEqual(res["cal"]["target_mv"], 120)
+
+    def test_cal_stops_when_dut_connected(self):
+        cap, p, sent, go = self._cal("33K", 0.14)                            # 12-17 實機接著 DUT：33K 只有 0.14 倍
+        with self.assertRaisesRegex(RuntimeError, "DUT 好像還接著"):
+            go()
+        self.assertEqual(len(sent), 1)                                       # 不會一直加大
+        self.assertFalse(cap._n7["fg_on"])
+        self.assertEqual(NZ.cal_point(33e3, dict(p, cal="0")), {})
+
+    def test_cal_limit(self):
+        cap, p, sent, go = self._cal("2.2M", 0.05)                            # 高頻推不上去：停在上限、記 ERROR、不給正式測試用
+        self.assertEqual(go()["verdict"], "ERROR")
+        self.assertLessEqual(max(sent), NZ.CAL_MAX_V)
+        self.assertEqual(NZ.cal_point(2.2e6, dict(p, cal="0")), {})
+
+
+for _n in [n for n in dir(VinSupplyTest) if n.startswith("test_")]:          # 只借 _rb／_cap，不重跑父類別的測試
+    setattr(BoardCalTest, _n, None)
 
 
 @unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
