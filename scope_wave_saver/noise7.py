@@ -541,7 +541,8 @@ def fft_restore(cap, st):
 def read_scope(cap, st, s_ok=True):
     """剛擷取完 → 讀回示波器算好的 FFT → measure 的 scope（沒開示波器 FFT → None）。
     某一根讀不到 → 之後不再讀那一根（免得每個頻點都等逾時），改用本機 FFT，log 寫原因"""
-    from .lecroy import first_block, parse_wavedesc
+    from .capture import wait_idle
+    from .lecroy import ScopeError, first_block, parse_wavedesc, saturated
     c = st.get("fft")
     if not c:
         return None
@@ -555,7 +556,20 @@ def read_scope(cap, st, s_ok=True):
             x["err"] = "輔示波器這次沒擷取到"
             continue
         try:
-            f, a, meta = parse_wavedesc(first_block(ln.call(lambda d, sl=it["slot"]: d.read_raw_wave(sl))))
+            for k in (0, 1):                                   # 0.152（12-17 實機）：8208HD 偶爾回空波形／整段飽和（GPIO 讀成 8 V）→ 重讀一次
+                try:
+                    f, a, meta = parse_wavedesc(first_block(ln.call(lambda d, sl=it["slot"]: d.read_raw_wave(sl))))
+                    if saturated(a):
+                        raise ScopeError("讀值整段飽和，不是真的振幅")
+                    break
+                except ScopeError as e:
+                    if k:
+                        x["err"] = f"示波器 {it['scope']} {it['slot']} FFT 這次讀不到：{e}"
+                        break
+                    wait_idle(ln)
+            if x["err"]:                                       # 偶發：只有這一次改用本機 FFT，下個頻點照讀
+                cap.log(f"⚠ Test ID 7 {it['sig']}：{x['err']} → 這次改用本機 FFT")
+                continue
             if len(f) < 4:
                 raise RuntimeError("頻譜點數不足")
             fs = (st.get("fs") or {}).get(ln.model)
@@ -1243,6 +1257,25 @@ def _board(cap, st, on, why=""):
     return True
 
 
+SIN_STOP_S = 0.3         # ABOR:TRAN 後等多久再改電壓（12-17 實機：馬上改 → +308 Cannot change while transient trigger is initiated）
+
+
+def _sin_stop(cap, ch, vin):
+    """N6705 停正弦 → 回 VIN DC：ABOR:TRAN → 等 ARB 真的停 → 設 DC；儀器還回 +308 → 再等再設（最多 3 次），仍不行 → RuntimeError"""
+    from . import n6705 as N
+    _u2()
+    from u2core.robust import syst_err
+    errs = []
+    for _k in range(3):
+        cap.psu.call(lambda d: d.w(f"ABOR:TRAN (@{ch})"))
+        time.sleep(SIN_STOP_S)
+        cap.psu.call(lambda d: N.set_dc(d, ch, vin, output=True))
+        errs = [e for e in (cap.psu.call(syst_err) or []) if "308" in str(e)]
+        if not errs:
+            return
+    raise RuntimeError("；".join(str(e) for e in errs))
+
+
 def _inject_off(cap, st, why="", res=None):
     from . import n6705 as N
     fg = getattr(cap, "fg", None)
@@ -1262,8 +1295,7 @@ def _inject_off(cap, st, why="", res=None):
     if st.get("n6705_sin") and cap.psu is not None:
         ch, vin = st.get("ch", 1), st.get("vin", 3.3)
         try:
-            cap.psu.call(lambda d: d.w(f"ABOR:TRAN (@{ch})"))
-            cap.psu.call(lambda d: N.set_dc(d, ch, vin, output=True))
+            _sin_stop(cap, ch, vin)
             st["n6705_sin"] = False
         except Exception as e:  # noqa: BLE001
             cap.log(f"⚠ N6705 停正弦失敗（{why}）：{e}")
@@ -1302,7 +1334,17 @@ def _inject_on(cap, st, case, res):
         cap.log(f"T3AFG 正弦 {case['freq_label']}（{f:g} Hz）{out * 1e3:g} mVpp 輸出 ON（VIN 目標 {vpp * 1e3:g} mVpp ÷ 增益 {gain(p):g}）")
         return True
     cfg = arb_cfg(st["ch"], p, f, "n6705", vpp)
-    cap.psu.call(lambda d: N.download(d, cfg, "Test ID 7 noise", log=cap.log))
+    from u2core.robust import EnvError, InstrumentLost
+    try:
+        cap.psu.call(lambda d: N.download(d, cfg, "Test ID 7 noise", log=cap.log))
+    except InstrumentLost:
+        raise
+    except EnvError as e:                             # 0.152（12-17 實機：N6754A 正弦上限 10 kHz，150K 回 -222）→ 這個頻點 N/A，繼續下一個
+        if "out of range" not in str(e).lower():
+            raise
+        _sin_stop(cap, st["ch"], st["vin"])
+        res["na"] = f"N6705 不支援 {case['freq_label']} 正弦（{e}）→ 不注入（N/A）"
+        return False
     bad = ""
     for node, want in (("FREQ", float(f)), ("AMPL", float(vpp) / 2.0)):
         try:

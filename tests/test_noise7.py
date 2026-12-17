@@ -505,6 +505,38 @@ class VinSupplyTest(unittest.TestCase):
         self.assertFalse(cap._n7_mb())
         self.assertEqual(cap._end_nominal(), {1: 12.0})
 
+    def test_n6705_sine_limits(self):
+        """12-17 實機：N6754A 正弦上限 10 kHz → 150K 回 -222 → 這點 N/A、回 VIN DC，不整輪停掉；別的錯誤照丟"""
+        from unittest import mock
+        from u2core.robust import EnvError
+        from scope_wave_saver import n6705 as N
+        cap = self._cap("3.3")
+        p = _p(vin="3.3")
+        st = {"p": p, "ch": 1, "vin": 3.3, "brd": None, "brd_gap": 0.1, "brd_on": None, "fg_on": False, "n6705_sin": False}
+        case = next(c for c in NZ.tid_cases(p) if c["freq_label"] == "150K")
+        res = {}
+        with mock.patch.object(NZ, "SIN_STOP_S", 0), mock.patch.object(N, "download", side_effect=EnvError(
+                '-222,"Data out of range; chan 1 sine frequency is 1.5000e+005"')):
+            self.assertFalse(NZ._inject_on(cap, st, case, res))
+        self.assertIn("N6705 不支援 150K", res["na"])
+        self.assertIn("VOLT 3.3,(@1)", cap.psu.sent)
+        self.assertFalse(st["n6705_sin"])
+        with mock.patch.object(N, "download", side_effect=EnvError("-113,Undefined header")):
+            self.assertRaises(EnvError, NZ._inject_on, cap, st, case, {})
+
+    def test_sine_stop_retries_308(self):
+        """12-17 實機：ABOR 後馬上改電壓 → +308，電壓沒改到 → 等一下再設"""
+        from unittest import mock
+        cap = self._cap("3.3")
+        errs = ['+308,"Cannot change while transient trigger is initiated"', '+0,"No error"']
+        cap.psu.query = lambda c: (errs.pop(0) if errs else '+0,"No error"') if c == "SYST:ERR?" else "3.3"
+        with mock.patch.object(NZ, "SIN_STOP_S", 0):
+            NZ._sin_stop(cap, 1, 3.3)
+        self.assertEqual(cap.psu.sent.count("VOLT 3.3,(@1)"), 2)
+        cap.psu.query = lambda c: '+308,"Cannot change"'
+        with mock.patch.object(NZ, "SIN_STOP_S", 0), self.assertRaises(RuntimeError):
+            NZ._sin_stop(cap, 1, 3.3)
+
     def test_wiring_n6705(self):
         from scope_wave_saver import wiringspec as WS
         for vin in ("3.3", "12"):
@@ -658,6 +690,28 @@ class ScopeFftTest(unittest.TestCase):
         x = NZ.read_scope(cap, st)["VIN"]
         self.assertIsNone(x["spec"])
         self.assertIn("不是全頻", x["err"])
+
+    def test_saturated_fft_reread_then_dropped(self):
+        """12-17 實機：8208HD 偶爾整段飽和（GPIO FFT 讀成 8 V）→ 重讀；還是壞 → 只有這次不用，下次照讀"""
+        import numpy as np
+        from scope_wave_saver.lecroy import encode_wavedesc
+        for n_bad in (1, 2):
+            cap, st, logs, _bus = self._cap()
+            NZ.fft_setup(cap, st)
+            it = next(i for i in st["fft"]["items"] if i["sig"] == "GPIO")
+            dev = cap.links["master"].dev
+            good, left = dev.read_raw_wave, [n_bad]
+
+            def rd(tr):
+                if tr == it["slot"] and left[0]:
+                    left[0] -= 1
+                    return encode_wavedesc(np.full(2000, 8.0), 50.0, 0.0, "V", 0, "8208HD")
+                return good(tr)
+            dev.read_raw_wave = rd
+            x = NZ.read_scope(cap, st)["GPIO"]
+            self.assertEqual(x["spec"] is None, n_bad == 2, x["err"])
+            self.assertIsNotNone(NZ.read_scope(cap, st)["GPIO"]["spec"])
+            self.assertFalse(it.get("err"))
 
     def test_memory_depth_raised_and_restored(self):
         cap, st, logs, _bus = self._cap()
