@@ -11,6 +11,17 @@
 
 ## 更新紀錄
 
+## 0.150 Test ID 7：示波器開 FFT（F1–F8）、打 noise 前先抓原始 FFT，跟 All in Test 同步（2026-12-17）
+
+使用者 12-17：「Scopewave 同步 all in test」（前一題：TID7 測試示波器會不會開 FFT）。
+
+- **示波器 FFT**：開始時兩台數學通道設成 FFT(通道)、讀回確認（指令共用 All in Test `u2core/id7fft`）——8208HD 8 路（CORE…RSTn）、6104B 3 路（VIN、VBUS、BUSPG）。畫面看得到頻譜，注入頻率處振幅以示波器讀回為主，本機 FFT 對照。每段（Idle／Workload）多存兩台 FFT 疊圖（`…_A_FFT.png`／`…_B_FFT.png`）。P 量測功率用的 F（Product）有空位就避開；跑完或停止都還原原本的 F 設定。
+- **新參數「FFT（1 示波器 F1–F8／0 本機）」**：預設 1；填 0 = 同 0.149 只用本機 FFT。
+- **原始 FFT**：第一個頻點前（T3AFG、ripple board OFF、沒跑 Workload）連抓 3 次平均（共用 `u2core/id7base`），存 run 資料夾 `原始FFT/`；每個頻點 Idle／Workload 跟它比增量 dB，明細 `ID07_FFT_compare.csv`。取代原本用 Case 00 當基準，頻率沒填 Initial 也有基準。只記錄不判定。
+- 某一路示波器 FFT 讀不到 → 那一路之後改用本機 FFT（log 寫原因），不重複等逾時；衰減與比對都不混用兩種 FFT。
+- HTML 報告版面不變：原本的 FFT 表多了示波器讀值。**每個 case 段多放示波器 FFT 疊圖**（Idle／Workload × 主／輔；使用者 12-17 同意「加入」，同 All in Test）；內嵌前壓成 JPEG（寬 ≤ 1280），原圖照存。判定 N/A 的 case 照共用報告規則不放圖。中控的 All in Test 要更新到有 `u2core/id7base.py` 的版本，太舊 → 比對 N/A 並寫 log。
+- 測試：`tests/test_noise7.py` 多 4 個、`tests/gui_tid7_noise.py` 示範模式跑完整流程。**未實機**：要確認每個頻點多花的時間、F 槽位還原。
+
 ## 0.149 Test ID 7：M.2 一律主機板供電、流程跟 All in Test 統一；PS_ON# 只用在 SPOR（2026-12-17）
 
 使用者 12-17：「M2 一律主版供電，其他流程統一」「都用 PWRSW 正常開關機」「PSON 只用在 SPOR（FW 穩定後）」「Read me：pson 只用在 SPoR，其他 TId 都用正常開關機 PWRSW」。

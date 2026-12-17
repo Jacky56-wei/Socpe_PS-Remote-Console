@@ -22,6 +22,7 @@ try:
     from scope_wave_saver import arbtpl as T
     from scope_wave_saver import noise7 as NZ
     from scope_wave_saver import nvmecheck as NV
+    from u2core import id7base as B7
     from u2core import id7fft as FFT
     from u2core import vinsv as SV
     HAVE = True
@@ -121,7 +122,7 @@ class FftTest(unittest.TestCase):
         t, vin = self._sig(f=10e3, amp=0.06)
         _t, vbus = self._sig(f=10e3, amp=0.006, dc=12.0, seed=2)
         sigs = {"VIN": (t, vin, "B", 1), "VBUS": (t, vbus, "B", 2)}
-        base = NZ.base_amps({"VIN": (t, self._sig(amp=0.0)[1], "B", 1)}, [10e3])
+        base = B7.average([NZ.spectra({"VIN": (t, self._sig(amp=0.0)[1], "B", 1)}, None)])
         d = NZ.measure(sigs, 10e3, limit_db=10.0, base=base)
         f = {x["src"]: x for x in d["ffts"]}
         self.assertAlmostEqual(f["VBUS"]["atten_db"], 20.0, delta=1.0)
@@ -538,6 +539,135 @@ class VinSupplyTest(unittest.TestCase):
 
 
 @unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class ScopeFftTest(unittest.TestCase):
+    """0.150（12-17 使用者：「Scopewave 同步 all in test」）：示波器 F1–F8 開 FFT、打 noise 前 3 次平均原始 FFT"""
+
+    def _cap(self, fft="1"):
+        import tempfile
+        import threading
+        from types import SimpleNamespace
+        from scope_wave_saver import lecroy as L
+        bus = L.SimBus()
+        bus.steady = {"vin": 3.3, "noise": None}
+
+        class _Ln:
+            def __init__(self, model):
+                self.model, self.dev, self.fail = model, L.SimScope("SIM", model, bus=bus), set()
+                self.dev.open()
+
+            def call(self, fn, *a):
+                return fn(self) if self.fail else fn(self.dev, *a)
+
+            def w(self, c):
+                return self.dev.w(c)
+
+            def q(self, c):
+                return self.dev.q(c)
+
+            def read_raw_wave(self, tr):                     # fail：這些軌跡讀不到
+                if tr in self.fail:
+                    raise RuntimeError("逾時")
+                return self.dev.read_raw_wave(tr)
+
+            def screen_png(self):
+                return self.dev.screen_png()
+
+            def wait_up(self, *_a):
+                return True
+        logs = []
+        ln = {"master": _Ln("8208HD"), "slave": _Ln("6104B")}
+        bus.dir = "steady"
+        chans = {"8208HD": list(enumerate(("CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn"), 1)),
+                 "6104B": list(enumerate(("VIN", "VBUS", "BUSPG", "IBUS"), 1))}
+        cap = SimpleNamespace(links=ln, cfg={"chans": chans}, log=logs.append, stop_evt=threading.Event(), run_dir=tempfile.mkdtemp())
+        st = {"p": _p(fft=fft), "skip": (), "dwell": 0.0, "base": None}
+        return cap, st, logs, bus
+
+    def _sigs(self, cap):
+        from scope_wave_saver.lecroy import parse_wavedesc
+        w = {}
+        for ln in cap.links.values():
+            for ch, _nm in cap.cfg["chans"][ln.model]:
+                w[(ln.model, ch)] = parse_wavedesc(ln.read_raw_wave(f"C{ch}"))[:2]
+        return NZ.named(w, cap.cfg["chans"], "8208HD", "6104B")
+
+    def test_setup_all_11_and_restore(self):
+        cap, st, logs, _bus = self._cap()
+        b = cap.links["slave"]
+        for c in ('F1.MathMode = "OneOperator"', 'F1.Operator1 = "Product"', 'F1.Source1 = "C1"', 'F1.Source2 = "C4"', "F1.View = True"):
+            b.w(f"VBS 'app.Math.{c}'")
+        NZ.fft_setup(cap, st)
+        its = st["fft"]["items"]
+        self.assertEqual([i["sig"] for i in its], list(NZ.FFT_SIGS))
+        self.assertFalse([i for i in its if i.get("err") or i.get("warn")], logs)
+        self.assertNotIn("F1", [i["slot"] for i in its if i["scope"] == "B"])       # 功率 P 用的 F1 不動
+        self.assertEqual(cap.links["master"].dev.math[("F1", "OPERATOR1")], "FFT")
+        self.assertEqual(cap.links["master"].dev.math[("F8", "VIEW")], "True")       # 畫面上看得到
+        NZ.fft_restore(cap, st)
+        self.assertIsNone(st["fft"])
+        self.assertEqual(cap.links["master"].dev.math[("F1", "VIEW")], "False")
+        self.assertEqual(b.dev.math[("F1", "OPERATOR1")], "Product")
+        self.assertEqual(b.dev.math[("F1", "VIEW")], "True")
+
+    def test_param_0_pc_only(self):
+        cap, st, _l, _b = self._cap(fft="0")
+        NZ.fft_setup(cap, st)
+        self.assertIsNone(st["fft"])
+        self.assertIsNone(NZ.read_scope(cap, st))
+        self.assertEqual(cap.links["master"].dev.math, {})
+        self.assertTrue(NZ.scope_fft_on({}))                                         # 舊設定檔沒有這欄 → 開（同 All in Test 預設）
+
+    def _base(self, cap, st):
+        n = []
+
+        def shot(_c, _s, _ph, _f, _w, _p_, main=False, save=True):
+            n.append(save)
+            from scope_wave_saver.lecroy import parse_wavedesc
+            w = {(ln.model, ch): parse_wavedesc(ln.read_raw_wave(f"C{ch}"))[:2]
+                 for ln in cap.links.values() for ch, _nm in cap.cfg["chans"][ln.model]}
+            return w, [], {}, None, None, True
+        from unittest import mock
+        with mock.patch.object(NZ, "_shot", side_effect=shot):
+            NZ.baseline(cap, st, 1, lambda *_a, **_k: None)
+            NZ.baseline(cap, st, 2, lambda *_a, **_k: None)                          # 只抓一次
+        return n
+
+    def test_baseline_then_compare_scope_to_scope(self):
+        cap, st, logs, bus = self._cap()
+        NZ.fft_setup(cap, st)
+        self.assertEqual(self._base(cap, st), [True, False, False])
+        self.assertEqual(len([x for x in os.listdir(os.path.join(cap.run_dir, "原始FFT")) if x.endswith(".csv")]), 11)
+        bus.noise = (10e3, 0.12)
+        bus.steady["noise"] = (10e3, 0.12)
+        d = NZ.measure(self._sigs(cap), 10e3, base=st["base"], scope=NZ.read_scope(cap, st))
+        f = {x["src"]: x for x in d["ffts"]}
+        self.assertEqual({x["base"]["by"] for x in d["ffts"]}, {"示波器 FFT"}, logs)
+        self.assertAlmostEqual(f["VIN"]["scope"]["amp_at_inj"], 0.06, delta=0.015)
+        self.assertGreater(f["VIN"]["base"]["delta_db"], 20)
+        self.assertIsNotNone(f["VBUS"]["atten_db"])
+        self.assertEqual(len(FFT.rows_multi([{"case": 7, "freq_hz": 10e3, "ffts": d["ffts"]}])), 11)
+        self.assertIn("示波器 FFT 11 路", NZ.phase_text("Idle", d))
+
+    def test_one_slot_unreadable_falls_back_to_pc(self):
+        cap, st, logs, bus = self._cap()
+        NZ.fft_setup(cap, st)
+        self._base(cap, st)
+        slot = next(i["slot"] for i in st["fft"]["items"] if i["sig"] == "VBUS")
+        cap.links["slave"].fail = {slot}
+        bus.steady["noise"] = (10e3, 0.12)
+        sigs = self._sigs(cap)
+        d = NZ.measure(sigs, 10e3, base=st["base"], scope=NZ.read_scope(cap, st), limit_db=1.0)
+        f = {x["src"]: x for x in d["ffts"]}
+        self.assertEqual(f["VBUS"]["base"]["by"], "本機 FFT")
+        self.assertIn("讀回失敗", f["VBUS"]["err"])
+        self.assertIsNotNone(f["VBUS"]["atten_db"])                                  # 兩邊都用本機 FFT
+        self.assertEqual(f["VIN"]["base"]["by"], "示波器 FFT")
+        n = len(logs)
+        NZ.read_scope(cap, st)                                                       # 壞掉的槽位不再讀（不重複等逾時）
+        self.assertEqual(len(logs), n)
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
 class UnifyFlowTest(unittest.TestCase):
     """0.149（12-17 使用者：「M2 一律主版供電，其他流程統一」「都用 PWRSW 正常開關機」）：同 All in Test 0.334——
     噪訊中主機開著 rescan 只看（不 link reset、不重開、不停止）；注入關掉後再 rescan，認不到 → link reset →
@@ -675,6 +805,38 @@ class UnifyFlowTest(unittest.TestCase):
 NVC_OK, NVC_DROP, NA_ = "OK", "掉盤", "N/A"
 
 
+class FftShotReportTest(unittest.TestCase):
+    """0.150（12-17 使用者「加入」）：示波器 FFT 疊圖放進報告的 case 段"""
+
+    def test_case_section_has_fft_shots(self):
+        import tempfile
+        from PIL import Image
+        from scope_wave_saver import report as RP
+        from u2core import htmlreport as HR
+        run = tempfile.mkdtemp()
+        d = os.path.join(run, "0002_Case07")
+        os.makedirs(d)
+        rng = np.random.default_rng(0)
+        for fn in ("畫面_上下", "Idle_A_FFT", "Idle_B_FFT", "Workload_A_FFT"):
+            Image.fromarray(rng.integers(0, 255, (400, 1600, 3), dtype=np.uint8)).save(os.path.join(d, f"0002_TID7_Case07_Loop1_{fn}.png"))
+        js = {"seq": 2, "noise7": {"verdict": "PASS"}, "arb": {"channels": [{"case": "07", "case_label": "10K"}]}}
+        cs = RP._cases(run, [js], [], lambda r, n: "", [[2, "Test ID 7", "07", "10K", "", "", "PASS"]])
+        ex = [(c, p) for c, p in cs[0]["extra_images"] if c.startswith("示波器 FFT 實圖")]
+        self.assertEqual([c.split("（")[0] for c, _p2 in ex],
+                         ["示波器 FFT 實圖 · Idle · 主 8208HD", "示波器 FFT 實圖 · Idle · 輔 6104B",
+                          "示波器 FFT 實圖 · Workload · 主 8208HD"])                  # 沒有的那張（Workload 輔）不放
+        for _c, p in ex:
+            with Image.open(p) as im:
+                self.assertLessEqual(im.width, 1280)
+        out = os.path.join(run, "r.html")
+        HR.write_summary(out, "Test ID 7", embed=True, cases=cs, header=False)
+        html = open(out, encoding="utf-8").read()
+        self.assertEqual(html.count("<figcaption>示波器 FFT 實圖"), 3)
+        self.assertEqual(html.count("data:image/jpeg"), 3)
+        self.assertTrue(os.path.getsize(os.path.join(d, "0002_TID7_Case07_Loop1_Idle_A_FFT.png")) > 0)
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
 class ReportTest(unittest.TestCase):
     def _res(self, case, f, lab, rec="PASS"):
         t = np.arange(4096) / 2e6

@@ -101,6 +101,8 @@ FIELDS["SV7"] = [("vin", "VIN 標稱", VIN_DEF, "V", False),
                  ("gain", "注入增益", "1", "", False),
                  ("dwell", "每頻點停留", "5s", "s", False),
                  ("wl", "Workload（1 跑 fio／0 只 Idle）", "1", "", False),
+                 # 0.150（12-17 使用者：「Scopewave 同步 all in test」）：示波器 F1–F8 開 FFT（預設，同 All in Test）
+                 ("fft", "FFT（1 示波器 F1–F8／0 本機）", "1", "", False),
                  ("att", "FFT 衰減下限 dB（空白＝只記錄）", "", "", False),
                  # 0.144（12-16 使用者：「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off」
                  # 「test board 跟 T3AG 要有 0.5 時間差」）：USB 繼電器板另一路（4 路板 CH1 PS_ON#、CH4 PWR_SW → 預設 CH2）

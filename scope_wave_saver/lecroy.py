@@ -632,6 +632,7 @@ class SimScope(LeCroyScope):
         self.png = png
         self.mode, self.inr, self.jit, self.t_trig, self.t_arm = "STOP", 0, {}, None, None
         self.sent = []
+        self.math = {}                                    # 模擬：app.Math.Fn.<屬性>（0.150 Test ID 7 示波器 FFT）
         self.vdiv, self.voff = {}, {}                     # 模擬：記住寫進來的 V/div、Offset（讀回用）
 
     def _chk(self):
@@ -669,6 +670,9 @@ class SimScope(LeCroyScope):
              or re.match(r"VBS\s+'APP\.ACQUISITION\.C(\d+)\.(VERSCALE|VEROFFSET)\s*=\s*([-+0-9.E]+)", c))
         if m:
             (self.vdiv if m.group(2) in ("VOLT_DIV", "VDIV", "VERSCALE") else self.voff)[int(m.group(1))] = float(m.group(3))
+        m = re.match(r"VBS\s+'app\.Math\.(F\d+)\.(\w+)\s*=\s*\"?([^'\"]*)", cmd.strip(), re.I)
+        if m:
+            self.math[(m.group(1).upper(), m.group(2).upper())] = m.group(3).strip()
         if c == "STOP":
             self.mode = "STOP"
         elif c in ("FRTR", "FORCE_TRIGGER"):              # 強制擷取：SINGLE 中 → 立刻擷取（有 ARB 就用 ARB 的波形，沒過門檻也一樣）
@@ -721,6 +725,9 @@ class SimScope(LeCroyScope):
             return "TriggerOut"
         if "WAITUNTILIDLE" in c:
             return "1"
+        m = re.match(r"VBS\?\s+'RETURN=APP\.MATH\.(F\d+)\.(\w+)'", c)
+        if m:
+            return "VBS " + self.math.get((m.group(1), m.group(2)), "False" if m.group(2) == "VIEW" else "")
         if "APP.MEASURE.P" in c:                          # 模擬：示波器 P 值讀不到 → 只有 PC 計算值
             return "VBS "
         m = (re.match(r"C(\d+):(VOLT_DIV|VDIV|OFFSET|OFST)\?", c)
@@ -736,6 +743,10 @@ class SimScope(LeCroyScope):
 
     def read_raw_wave(self, trace):
         self._chk()
+        if str(trace).upper().startswith("F") and self.math.get((str(trace).upper(), "OPERATOR1")) == "FFT":
+            t, y, _m = parse_wavedesc(self.read_raw_wave(self.math.get((str(trace).upper(), "SOURCE1"), "C1")))
+            a = np.abs(np.fft.rfft((y - y.mean()) * np.hanning(len(y)))) * 4.0 / len(y)
+            return encode_wavedesc(a, 1.0 / (len(y) * float(t[1] - t[0])), 0.0, "V", 0, self.model)
         k = int(re.sub(r"\D", "", trace) or 1)
         rng = np.random.default_rng(self.bus.n_trig * 100 + k)
         if self.bus.dir == "steady":                       # 0.144 Test ID 7
