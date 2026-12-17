@@ -713,6 +713,19 @@ class ScopeFftTest(unittest.TestCase):
             self.assertIsNotNone(NZ.read_scope(cap, st)["GPIO"]["spec"])
             self.assertFalse(it.get("err"))
 
+    def test_flat_noise_floor_is_not_saturation(self):
+        """12-17 實機第 7 輪：1 V/div 的頻譜 99 % 的點都是同一個底噪碼 → 是正常讀值，不能當飽和丟掉"""
+        import numpy as np
+        from scope_wave_saver.lecroy import encode_wavedesc
+        cap, st, logs, _bus = self._cap()
+        NZ.fft_setup(cap, st)
+        a = np.full(20000, 1.4e-4)
+        a[20] = 0.0566
+        for ln in cap.links.values():
+            ln.dev.read_raw_wave = lambda tr: encode_wavedesc(a, 50.0, 0.0, "V", 0, "x")
+        out = NZ.read_scope(cap, st)
+        self.assertEqual([s for s, x in out.items() if x["spec"] is None], [], logs)
+
     def test_memory_depth_raised_and_restored(self):
         cap, st, logs, _bus = self._cap()
         a, b = cap.links["master"].dev, cap.links["slave"].dev

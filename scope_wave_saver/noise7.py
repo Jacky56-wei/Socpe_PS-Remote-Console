@@ -542,7 +542,7 @@ def read_scope(cap, st, s_ok=True):
     """剛擷取完 → 讀回示波器算好的 FFT → measure 的 scope（沒開示波器 FFT → None）。
     某一根讀不到 → 之後不再讀那一根（免得每個頻點都等逾時），改用本機 FFT，log 寫原因"""
     from .capture import wait_idle
-    from .lecroy import ScopeError, first_block, parse_wavedesc, saturated
+    from .lecroy import ScopeError, first_block, parse_wavedesc
     c = st.get("fft")
     if not c:
         return None
@@ -559,7 +559,7 @@ def read_scope(cap, st, s_ok=True):
             for k in (0, 1):                                   # 0.152（12-17 實機）：8208HD 偶爾回空波形／整段飽和（GPIO 讀成 8 V）→ 重讀一次
                 try:
                     f, a, meta = parse_wavedesc(first_block(ln.call(lambda d, sl=it["slot"]: d.read_raw_wave(sl))))
-                    if saturated(a):
+                    if len(a) >= 8 and float(np.mean(a >= np.max(a))) > 0.5:   # 一半以上頂在最大值；不可用 saturated()：正常頻譜大多數點都在同一個底噪值
                         raise ScopeError("讀值整段飽和，不是真的振幅")
                     break
                 except ScopeError as e:
