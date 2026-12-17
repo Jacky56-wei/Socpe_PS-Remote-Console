@@ -148,10 +148,10 @@ class Tid7NoiseGuiTest(unittest.TestCase):
             a.v["folder"].set(self.tmp)
             a._pick_tpl("SV7")
             self._spin(0.8)
-            for k, v in dict(vin="3.3", sup="2", freq="15K/22K", dwell="0.2s", wl="0", gain="1").items():
+            for k, v in dict(vin="3.3", sup="2", freq="15K/22K", dwell="0.2s", wl="0", gain="2", cal_from="22K").items():
                 a.v[f"arb_SV7_{k}"].set(v)
             self._spin(0.6)
-            for k in ("cal", "cal_from"):                                     # 新欄位真的看得到
+            for k in ("comp", "cal", "cal_from"):                                     # 新欄位真的看得到
                 w = next(x for x in a.arb_par.winfo_children() if x.winfo_class() == "TEntry"
                          and str(x.cget("textvariable")) == str(a.v[f"arb_SV7_{k}"]))
                 self.assertTrue(self._shown(w), k)
@@ -173,6 +173,9 @@ class Tid7NoiseGuiTest(unittest.TestCase):
             n7 = {x["freq_label"]: x for x in self._run(2)}
             self.assertNotIn("cal", n7["15K"])
             self.assertTrue(n7["15K"]["inj_ok"].startswith("到位"), n7["15K"]["inj_ok"])
+            self.assertIn("T3AFG 補償到", n7["15K"]["inj_ok"])                # 0.155：起始 60 mVpp → 自動補到 120
+            self.assertAlmostEqual(n7["15K"]["vin_inj_mv"], 120, delta=6)
+            self.assertNotIn("comp", n7["22K"])
             self.assertIn("空載校正 120 mVpp", n7["22K"]["inj_ok"])
             self.assertEqual(n7["22K"]["verdict"], n7["22K"]["rec"])          # 空載校正的頻點不會因 VIN 量少變 ERROR
 

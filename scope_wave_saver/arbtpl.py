@@ -109,9 +109,11 @@ FIELDS["SV7"] = [("vin", "VIN 標稱", VIN_DEF, "V", False),
                  # 「test board 跟 T3AG 要有 0.5 時間差」）：USB 繼電器板另一路（4 路板 CH1 PS_ON#、CH4 PWR_SW → 預設 CH2）
                  ("brd", "AC ripple board relay CH（0＝不控制）", "2", "", False),
                  ("brd_gap", "ripple board ↔ T3AFG 間隔", "0.5s", "s", False),
-                 # 0.154（12-17 使用者：「照你建議」）：只有 VIN 供電 = 2 才用；22 kHz 以上 DUT 電容會把 VIN 的 ripple 吃掉 → 改空載校正
+                 # 0.155（12-17 使用者：「用補償電壓方式修改」）：只有 VIN 供電 = 2 才用；每個頻點自動調 T3AFG Vpp 把 VIN 補到目標
+                 ("comp", "振幅自動補償（1 開／0 關）", "1", "", False),
+                 # 0.154：22 kHz 以上另一種做法（拔 DUT 校正）；0.155 起預設不用
                  ("cal", "空載校正（0 測試／1 拔 DUT 校正）", "0", "", False),
-                 ("cal_from", "空載校正起點（空白＝不用）", "22K", "", False)]
+                 ("cal_from", "空載校正起點（空白＝不用）", "", "", False)]
 TESTIDS = ("SV3", "SV4", "SV5", "SV7", "SV10", "SV11", "SV12", "SV13")
 NOISE = "SV7"
 RAMP_TIDS = ("SV3", "SV4")     # 上／下電 case 標籤「t1 … ms Ramp up／down」，擷取／報告走 Ramp 那套

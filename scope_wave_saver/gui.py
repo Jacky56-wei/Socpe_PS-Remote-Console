@@ -1622,7 +1622,7 @@ class WaveSaverUI(tk.Tk):
                    f"FFT：{'示波器 F1–F8（本機 FFT 對照；跑完還原 F 設定）' if NZ.scope_fft_on(p) else '只用本機 FFT'}。\n") +
                 (f"每個頻點：T3AFG 輸出 → 讀 C{NZ.CAL_CH} 注入成分 → 按比例調振幅 → 再量（最多 4 次）→ 存校正值（{NZ.cal_path()}）。"
                  "沒有接 DUT，不認碟、不判 PASS／FAIL。" if NZ.cal_mode(p) else
-                 f"每個頻點：注入 → 停留 → Idle 強制擷取（兩台 {NZ.TDIV_S * 1e3:g} ms/div）＋ FFT"
+                 f"每個頻點：注入{' → 自動補償 T3AFG Vpp' if NZ.comp_on(p) else ''} → 停留 → Idle 強制擷取（兩台 {NZ.TDIV_S * 1e3:g} ms/div）＋ FFT"
                 + ("→ fio Workload 再擷取一次 ＋ FFT" if NZ.wl_on(p) else "") +
                 " → 噪訊中主機開著 rescan（PCIe link／SMART，只看）→ 關注入 → 再 rescan：認不到 → link reset → 還認不到 → "
                 "PWR_SW 重開主機（④「認不到時」）。判定同 All in Test：噪訊中 link 掉／降速、關注入後要 link reset 或重開才認到 = FAIL；"

@@ -134,11 +134,38 @@ def rb_vin(p):
 # ---- 0.154（12-17 使用者：「照你建議」）：22 kHz 以上改「空載校正」
 # 實測：ripple board（J5）→ 線 → DUT VIN 電容 形成 LC 低通（約 18 kHz 起掉），DUT 接著時 100 kHz 以上不可能在 VIN 量到 120 mVpp
 # → 先拔開 DUT，把 ripple out 每個頻點調到 120 mVpp、記下 T3AFG 振幅；接回 DUT 後打同一個振幅，VIN 實測只記錄
-CAL_FROM_DEF = "22K"
+CAL_FROM_DEF = ""        # 0.155：預設不用空載校正（改自動補償 Vpp）；要用才填，例 22K
 CAL_CH = 4               # 輔 6104B C4 夾在 ripple board J5（12-17 接線；通道名稱是 IBUS，不改）
 CAL_TOL = 0.05           # 校正目標 ±5 %（工具預設）
 CAL_MAX_V = 0.8          # 校正時 T3AFG 上限：J2 是 50 Ω 對地（設高阻 → 實際一半 ±0.2 V），全疊上去 VIN 最高 3.26＋0.2 V < 3.465 V（＋5 %）
 CAL_SETTLE_S = 0.5
+
+
+# ---- 0.155（12-17 使用者：「用補償電壓方式修改」「之前高頻會衰減 也是補償vp-p」）：DUT 接著，每個頻點自動調 T3AFG Vpp 把 VIN 補到目標
+COMP_MAX_V = 2.0         # T3AFG 上限（同 fg_out_vpp 安全上限）；J2 是 50 Ω 對地 → 實際一半
+COMP_TOL = 0.03          # 補到目標 ±3 % 就停
+COMP_STEP = 1.6          # 每次最多加大 1.6 倍：每一級都先量 VIN 再往上
+COMP_THD = 0.10          # 2、3 次諧波合計 > 10 % = ripple board 拉不動 DUT 電容、波形失真 → 退回前一級（工具預設，非規範值）
+COMP_N = 9
+COMP_SETTLE_S = 0.5
+VIN_CH = 1               # 輔 6104B C1 VIN
+
+
+def comp_on(p):
+    """振幅自動補償（預設開）；只有 ripple board 供電（T3AFG 全頻打）才有"""
+    return rb_vin(p) and not cal_mode(p) and str((p or {}).get("comp", "1")).strip() not in ("0", "", "off", "關", "否")
+
+
+def distortion(t, y, f, m1):
+    """2、3 次諧波合計 ÷ 基本波（超過取樣率一半的不算）；算不出來 → None"""
+    hs = [h for h in (inj_vpp(t, y, f * k) for k in (2, 3)) if h is not None]
+    return float(np.sqrt(sum(h * h for h in hs))) / m1 if hs and m1 else None
+
+
+def comp_next(out, meas_mv, tgt_mv):
+    """這一級量到 meas → 下一級 T3AFG Vpp（按比例，一次最多 ×1.6、最多降一半，不超過上限）"""
+    r = tgt_mv / meas_mv if meas_mv and meas_mv > 0 else COMP_STEP
+    return min(COMP_MAX_V, float(out) * min(COMP_STEP, max(0.5, r)))
 
 
 def cal_mode(p):
@@ -288,6 +315,10 @@ def freq_line(p):
                     f"{CAL_TOL * 100:g} %，記下 T3AFG 振幅（上限 {CAL_MAX_V:g} Vpp）給正式測試用")
         if rb_vin(p):
             f0 = cal_from(p)
+            if comp_on(p):
+                return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；T3AFG 每個頻點自動補償 Vpp，把 DUT VIN 補到 "
+                        f"{f_mv:g} mVpp（上限 {COMP_MAX_V:g} Vpp；VIN 超出 ±5 % 或失真 > {COMP_THD * 100:g} % 就停在前一級、記錄實際值）"
+                        + (f"；{_canon_label(f0)} 以上改用空載校正值" if f0 else "") + f"；{tail}")
             if f0 is None:
                 return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；1 kHz – {fmax:g} MHz 全頻由 T3AFG 打 "
                         f"{f_mv:g} mVpp（VIN 上的目標，÷ 注入增益 {gain(p):g}）；{tail}")
@@ -1493,7 +1524,8 @@ def _inject_on(cap, st, case, res):
             res["na"] = f"{case['freq_label']} 沒有空載校正值 → 不注入（N/A）"
             return False
         try:
-            out = float(cp["out_v"]) if cp else fg_out_vpp(p, vpp)
+            learned = (st.get("comp_out") or {}).get(f) if comp_on(p) else None      # 第 2 輪起直接從上一輪補好的振幅開始
+            out = float(cp["out_v"]) if cp else learned or fg_out_vpp(p, vpp)
         except ValueError as e:                      # 注入增益太小 → 要的輸出超過 T3AFG 安全上限：這個頻點不注入
             res["na"] = f"{e} → 不注入（N/A）"
             return False
@@ -1506,6 +1538,7 @@ def _inject_on(cap, st, case, res):
                 raise Stopped()
         cap.fg.call(lambda d: d.output(True))
         st["fg_on"] = True
+        res["fg_out_v"] = out
         if st.get("brd") is not None and not st.get("rb"):
             res["board"] = {"ch": st["brd"], "gap_s": st["brd_gap"], "on_gap_s": round(time.monotonic() - t_b, 3)}
         cap.log(f"T3AFG 正弦 {case['freq_label']}（{f:g} Hz）{out * 1e3:g} mVpp 輸出 ON（"
@@ -1677,6 +1710,8 @@ def run_case(cap, seq, n_tot):
         injected = _inject_on(cap, st, case, res)
         if res.get("na"):
             cap.log(f"〰 第 {seq} 次 {tag}：{res['na']}")
+        if injected and case["src"] == "fgen" and comp_on(p) and not res.get("cal"):
+            compensate(cap, st, case, res, prog, seq, tag)
         prog("waiting", msg=f"{tag}：{'注入中，' if injected else ''}停留 {st['dwell']:g} s")
         if cap.stop_evt.wait(st["dwell"]):
             raise Stopped()
@@ -1786,7 +1821,10 @@ def run_case(cap, seq, n_tot):
             notes.append(res["inj_ok"])
         else:
             ok_i, why = inject_check(vmv, tgt)
-            res["inj_ok"] = ("到位" if ok_i else "ERROR") + f"（{why}）"
+            cm = res.get("comp")
+            res["inj_ok"] = ("到位" if ok_i else "ERROR") + f"（{why}" + (f"；{cm['text']}" if cm else "") + "）"
+            if cm and cm.get("stop"):
+                notes.append(f"補償沒到 {tgt:g} mVpp：{cm['stop']}，VIN 注入成分 {vmv:.1f} mVpp")
             if not ok_i:
                 notes.append(f"VIN 實測 注入成分 {vmv:.1f} mVpp：{why}（測試環境，不是 DUT FAIL）")
                 res["env"] = f"VIN 注入成分 {vmv:.0f} mVpp，注入不到位（目標 {tgt:g} mVpp）"
@@ -1840,8 +1878,70 @@ def run_case(cap, seq, n_tot):
             "rail_rows": None, "design_png": None, "pmeas": [], "nvme": nvme_res, "verdict": res["verdict"]}
 
 
-def _cal_shot(cap, seq):
-    """空載校正：只用輔 6104B，強制擷取、只讀 C4 → (t, y)"""
+def compensate(cap, st, case, res, prog, seq, tag):
+    """0.155 振幅自動補償：DUT 接著，量 VIN（6104B C1）注入成分 → 按比例調 T3AFG → 再量，到目標 ±3 % 為止。
+    每一級先檢查再往上：VIN 峰值超出標稱 ±5 %、失真 > 10 % → 退回前一級（第一級就超出 → 減半再量）"""
+    from .capture import Stopped
+    f, tgt, vin = case["freq_hz"], case["vpp_v"] * 1e3, st["vin"]
+    out, tr, stop, good = float(res["fg_out_v"]), [], "", None
+
+    def drive(v):
+        cap.fg.call(lambda d: d.program(f, v))
+        cap.fg.call(lambda d: d.output(True))
+        st["fg_on"] = True
+    for k in range(COMP_N):
+        prog("waiting", msg=f"{tag}：補償第 {k + 1} 級，T3AFG {out * 1e3:.0f} mVpp")
+        if cap.stop_evt.wait(COMP_SETTLE_S):
+            raise Stopped()
+        t, y = _cal_shot(cap, seq, VIN_CH, "VIN")
+        rb_vin_check(st, {"VIN": (t, y)})
+        m = inj_vpp(t, y, f)
+        if not m:
+            stop = "這個頻率算不出 VIN 注入成分（取樣率不夠或讀值無效）"
+            break
+        d, lo, hi = distortion(t, y, f, m), float(y.min()), float(y.max())
+        x = {"out_v": round(out, 4), "meas_mv": round(m, 2), "thd": None if d is None else round(d, 4), "min_v": round(lo, 4), "max_v": round(hi, 4)}
+        tr.append(x)
+        cap.log(f"補償 {case['freq_label']} 第 {k + 1} 級：T3AFG {out * 1e3:.0f} mVpp → VIN {m:.1f} mVpp"
+                + (f"、失真 {d * 100:.1f} %" if d is not None else "") + f"、{lo:.3f}–{hi:.3f} V")
+        bad = (f"VIN {lo:.3f}–{hi:.3f} V 超出 {vin:g} V ±{RB_TOL * 100:g} %" if hi > vin * (1 + RB_TOL) or lo < vin * (1 - RB_TOL) else
+               f"波形失真 {d * 100:.0f} %（ripple board 拉不動 DUT 電容）" if d is not None and d > COMP_THD and m > 0.25 * tgt else "")
+        if bad:
+            if good is None and out > 0.02:                 # 第一級就超出 → 減半再量
+                out /= 2
+                drive(out)
+                stop = bad
+                continue
+            stop = bad + "，退回前一級"
+            if good is not None:
+                out = good["out_v"]
+                drive(out)
+            break
+        if stop and good is None:                           # 減半後才合格：不再往上加
+            good = x
+            break
+        good = x
+        if abs(m / tgt - 1) <= COMP_TOL:
+            break
+        new = comp_next(out, m, tgt)
+        if new <= out * 1.001 and m < tgt:
+            stop = f"T3AFG 已到上限 {COMP_MAX_V:g} Vpp"
+            break
+        if k == COMP_N - 1:
+            stop = f"補了 {COMP_N} 級還沒到"
+            break
+        out = new
+        drive(out)
+    res["fg_out_v"] = out
+    if good is not None:
+        st.setdefault("comp_out", {})[f] = out
+    res["comp"] = {"steps": tr, "out_v": round(out, 4), "stop": stop,
+                   "text": f"T3AFG 補償到 {out * 1e3:.0f} mVpp" + (f"，{stop}" if stop else "")}
+    cap.log(f"補償 {case['freq_label']} 完成：T3AFG {out * 1e3:.0f} mVpp" + (f"（{stop}）" if stop else ""))
+
+
+def _cal_shot(cap, seq, ch=CAL_CH, name="ripple out"):
+    """空載校正／自動補償：只用輔 6104B，強制擷取、只讀一個通道 → (t, y)"""
     from .capture import SLAVE_WAIT_S, TriggerTimeout, Stopped, arm_single, pretrig_s, wait_idle
     ss = cap.links["slave"]
     arm_single(ss, cap.stop_evt)
@@ -1850,7 +1950,7 @@ def _cal_shot(cap, seq):
     if not cap._force(ss, SLAVE_WAIT_S):
         raise TriggerTimeout("空載校正：輔 6104B 強制擷取沒完成")
     wait_idle(ss)
-    t, y, _m, _raw = cap._read_wave(ss, CAL_CH, "ripple out", seq)
+    t, y, _m, _raw = cap._read_wave(ss, ch, name, seq)
     return np.asarray(t, float), np.asarray(y, float)
 
 

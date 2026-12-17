@@ -655,7 +655,8 @@ class BoardCalTest(VinSupplyTest):
         self.assertIsNone(NZ.inj_vpp(*self._sig(1e3, 0.1), 9e6))              # 超過取樣率一半 → 不亂猜
 
     def test_which_points_use_cal(self):
-        p = _p(vin="3.3", sup="2")
+        self.assertEqual(NZ.cal_missing(NZ.tid_cases(_p(vin="3.3", sup="2")), _p(vin="3.3", sup="2")), [])   # 0.155 預設不用空載校正
+        p = _p(vin="3.3", sup="2", cal_from="22K")
         self.assertIsNone(NZ.cal_point(15e3, p))
         self.assertEqual(NZ.cal_point(22e3, p), {})                           # 要用、還沒校正
         self.assertIsNone(NZ.cal_point(22e3, _p(vin="3.3")))                  # N6705 供電不受影響
@@ -732,6 +733,57 @@ class BoardCalTest(VinSupplyTest):
         self.assertEqual(go()["verdict"], "ERROR")
         self.assertLessEqual(max(sent), NZ.CAL_MAX_V)
         self.assertEqual(NZ.cal_point(2.2e6, dict(p, cal="0")), {})
+
+
+    # ---- 0.155（12-17 使用者：「用補償電壓方式修改」）：DUT 接著，自動補 T3AFG Vpp
+    def _comp(self, freq, vin_of, start=0.24):
+        """假的 DUT：VIN 波形 = vin_of(T3AFG Vpp) → (基本波 Vpp, 2 次諧波比例)"""
+        from unittest import mock
+        cap, p = self._rb(freq=freq)
+        case = NZ.tid_cases(p)[0]
+        sent = []
+        cap.fg.call = lambda fn: fn(mock.Mock(program=lambda f, v: sent.append(v)))
+        st = {"p": p, "vin": 3.3, "rb": True}
+        res = {"fg_out_v": start}
+        sent.append(start)
+
+        def shot(_c, _s, ch, _n):
+            self.assertEqual(ch, 1)                                          # 看 VIN，不是 ripple out
+            v, h2 = vin_of(sent[-1])
+            t, y = self._sig(case["freq_hz"], v)
+            return t, y + v * h2 / 2 * np.sin(4 * np.pi * case["freq_hz"] * t)
+        with mock.patch.object(NZ, "COMP_SETTLE_S", 0), mock.patch.object(NZ, "_cal_shot", shot):
+            NZ.compensate(cap, st, case, res, lambda *a, **k: None, 1, "x")
+        return res, sent, st
+
+    def test_comp_reaches_target(self):
+        res, sent, st = self._comp("22K", lambda v: (v * 0.27, 0.01))        # 只剩 0.27 倍 → 要補到 0.44 Vpp
+        self.assertAlmostEqual(sent[-1] * 0.27, 0.12, delta=0.004)
+        self.assertEqual(res["comp"]["stop"], "")
+        self.assertTrue(all(b <= a * NZ.COMP_STEP + 1e-6 for a, b in zip(sent, sent[1:])), sent)     # 一級一級加
+        self.assertEqual(st["comp_out"][22e3], sent[-1])                     # 下一輪從這裡開始
+
+    def test_comp_overshoot_goes_down(self):
+        res, sent, _st = self._comp("6.8K", lambda v: (v * 0.65, 0.01))      # 諧振變大 → 往下補
+        self.assertLess(sent[-1], sent[0])
+        self.assertAlmostEqual(res["comp"]["steps"][-1]["meas_mv"], 120, delta=4)
+
+    def test_comp_stops(self):
+        res, sent, _st = self._comp("100K", lambda v: (v * 0.026, 0.0))      # 12-17 實機 100K：0.026 倍 → 到 T3AFG 上限
+        self.assertAlmostEqual(max(sent), NZ.COMP_MAX_V)
+        self.assertIn("上限 2 Vpp", res["comp"]["stop"])
+        res, sent, _st = self._comp("22K", lambda v: (v * 0.26, 0.02 if v < 0.4 else 0.2))
+        self.assertIn("失真", res["comp"]["stop"])
+        self.assertLess(sent[-1], 0.4)                                       # 退回前一級
+        self.assertEqual(res["fg_out_v"], sent[-1])
+        res, sent, _st = self._comp("1K", lambda v: (v * 2.5, 0.0))          # 第一級就超出 ±5 % → 減半，不再加
+        self.assertIn("超出 3.3 V", res["comp"]["stop"])
+        self.assertLess(sent[-1], sent[0])
+
+    def test_comp_only_for_ripple_board(self):
+        self.assertTrue(NZ.comp_on(_p(vin="3.3", sup="2")))
+        for kw in (dict(vin="3.3"), dict(vin="12", sup="2"), dict(vin="3.3", sup="2", comp="0"), dict(vin="3.3", sup="2", cal="1")):
+            self.assertFalse(NZ.comp_on(_p(**kw)), kw)
 
 
 for _n in [n for n in dir(VinSupplyTest) if n.startswith("test_")]:          # 只借 _rb／_cap，不重跑父類別的測試
