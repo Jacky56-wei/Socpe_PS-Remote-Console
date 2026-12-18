@@ -111,21 +111,38 @@ class ProgressWiringGuiTest(unittest.TestCase):
         win.destroy()
 
     def test_schedule_row_prominent(self):
-        from tkinter import font as tkfont
         a = self.app
         a._apply_fold(unfold="arb")
         self._spin()
         r = a.sched_bar
-        self.assertTrue(self._shown(r, 38))
+        """0.175：排程列排版同 PLP-MISC-IO-Lite（淺藍底細框、LOOP、右邊說明），1920×1080 全部顯示、不重疊、字沒切"""
+        self.assertTrue(self._shown(r, 28))
         self.assertGreater(r.winfo_width(), 900)
-        self.assertEqual(r.cget("bg").upper(), "#DDF4FF")
-        self.assertGreaterEqual(tkfont.Font(root=a, font=a.ent_sched.cget("font")).actual("size"), 13)
-        self.assertEqual(str(a.btn_sched.cget("style")), "Start.TButton")
-        for w in (a.ent_sched, a.btn_sched, a.btn_sched_add):
-            self.assertTrue(self._shown(w, 20), w)
+        self.assertEqual(r.cget("bg").upper(), "#EAF6FD")
+        self.assertEqual(str(a.btn_sched.cget("text")), "▶ 排程開始")
+        ws = (a.ent_sched, a.btn_sched_add, a.btn_sched_clr, a.ent_sched_loop, a.btn_sched, a.lb_sched_hint)
+        for w in ws:
+            self.assertTrue(self._shown(w, 16), w)
+            self.assertGreaterEqual(w.winfo_width(), w.winfo_reqwidth() - 2, w)
+        xs = [(w.winfo_rootx(), w.winfo_rootx() + w.winfo_width()) for w in ws]
+        for (_a0, a1), (b0, _b1) in zip(xs, xs[1:]):
+            self.assertLessEqual(a1, b0 + 1)                                  # 由左到右、不重疊
+        self.assertLessEqual(xs[-1][1], r.winfo_rootx() + r.winfo_width())
         a.v["sched"].set("10×1, 3×1")
         self._spin(0.2)
         self.assertTrue(self._shown(a.lb_sched_sum, 10))
+        self.assertEqual(a._sched_items(), [("SV10", 1), ("SV3", 1)])
+        a.v["sched_loop"].set("2")
+        self._spin(0.2)
+        self.assertEqual(a._sched_items(), [("SV10", 1), ("SV3", 1)] * 2)
+        self.assertIn("排程 4 項", a.v_sched_sum.get())
+        a.v["sched_loop"].set("0")
+        self._spin(0.2)
+        self.assertIn("LOOP 要填 1～99", a.v_sched_sum.get())
+        a.sched_start()
+        self.assertIsNone(a._sched)                                           # LOOP 填錯 → 不開始
+        self.assertIn("LOOP 要填", a.v_status.get())
+        a.v["sched_loop"].set("1")
 
     def test_loop_in_case_row(self):
         """12-10 21:56「循環次數可以移至 test case 那行」：Test ID → 循環在 case 表標題列；自訂 ARB → 留在下面那一行（不會兩個都出現）"""

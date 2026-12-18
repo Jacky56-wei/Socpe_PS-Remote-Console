@@ -105,7 +105,7 @@ SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "addr_T3AFG", "trig_src"
              "nvme_auto", "nvme_settle", "nvme_timeout", "nvme_retries", "nvme_expect", "nvme_stop_drop", "nvme_remove",
              "shot_every", "live", "ref", "ps_volt", "ps_curr", "cham_temps",
              "dut_model", "dut_cap", "dut_rev", "operator",
-             "sched", "ff_applied")   # 12-07 型號／容量／PCBA 版本／測試人員（同 All in Test）；12-08 Test ID 排程；0.117 上次套用的 DUT 規格
+             "sched", "sched_loop", "ff_applied")   # 12-07 型號／容量／PCBA 版本／測試人員（同 All in Test）；12-08 Test ID 排程；0.117 上次套用的 DUT 規格
 
 
 def pwrdis_chans(p):
@@ -964,33 +964,60 @@ class WaveSaverUI(tk.Tk):
 
     def _sched_row(self, f):
         """② 下方「Test ID 排程」：Test ID ×循環 依序跑（每個 Test ID 用它自己目前的參數與勾選的 case，各出一份報告）"""
-        # 0.117（12-10 使用者：「加入排程那排也要明顯」）：淺藍底框、大字、排程開始用主要按鈕樣式
-        SB = "#DDF4FF"
-        r = tk.Frame(f, bg=SB, highlightthickness=2, highlightbackground="#54AEFF", padx=10, pady=6)
+        # 0.175（12-18 使用者貼 PLP-MISC-IO-Lite 的排程列）：排版同 Lite（淺藍底細框：標題｜輸入｜＋ 加入目前 Test ID｜清除｜LOOP｜
+        #   ▶ 排程開始｜右邊一句說明）；多 LOOP（整個排程跑幾輪）。0.117「加入排程那排也要明顯」的大字粗框改成跟 Lite 一樣
+        SB = "#EAF6FD"
+        r = tk.Frame(f, bg=SB, highlightthickness=1, highlightbackground="#8CCBEA")
         r.pack(fill="x", pady=(8, 0))
         self.sched_bar = r
-        tk.Label(r, text="Test ID 排程", font=(self.fam, 13, "bold"), fg="#0969DA", bg=SB).pack(side="left", padx=(0, 10))
-        e = ttk.Entry(r, textvariable=self._sv("sched", ""), width=34, font=("Consolas", 13))
-        e.pack(side="left", ipady=3)
+        tk.Label(r, text="Test ID 排程", font=(self.fam, 11, "bold"), fg="#0B78B0", bg=SB).pack(side="left", padx=(8, 6), pady=4)
+        e = ttk.Entry(r, textvariable=self._sv("sched", ""), width=30)
+        e.pack(side="left", padx=(0, 6))
         self.ent_sched = e
         self.Tip(e, "依序跑的 Test ID ×循環次數，逗號分隔，例：10×3, 3×3, 11×3\n"
                     "每個 Test ID 用它自己目前的參數（例 Test ID 3 的 t1）與 case 勾選，各出一個資料夾與 HTML 報告；\n"
                     "上一個跑完（含報告）就自動切下一個。按「■ 停止」整個排程一起停。")
         b = ttk.Button(r, text="＋ 加入目前 Test ID", command=self._sched_add)
-        b.pack(side="left", padx=(8, 0), ipady=3)
+        b.pack(side="left", padx=(0, 6))
         self.btn_sched_add = b
         self.Tip(b, "把目前選的 Test ID 與「循環」次數加到排程最後面")
-        ttk.Button(r, text="清除", command=lambda: self.v["sched"].set("")).pack(side="left", padx=6, ipady=3)
-        self.btn_sched = ttk.Button(r, text="▶ 排程開始（ARB＋擷取）", style="Start.TButton", command=self.sched_start)
-        self.btn_sched.pack(side="left", padx=(10, 0), ipady=2)
+        self.btn_sched_clr = ttk.Button(r, text="清除", command=lambda: self.v["sched"].set(""))
+        self.btn_sched_clr.pack(side="left", padx=(0, 6))
+        tk.Label(r, text="LOOP", font=(self.fam, 10), fg="#1F2328", bg=SB).pack(side="left", padx=(0, 4))
+        el = ttk.Entry(r, textvariable=self._sv("sched_loop", "1"), width=4, justify="center")
+        el.pack(side="left", padx=(0, 6))
+        self.ent_sched_loop = el
+        self.Tip(el, "整個排程跑幾輪（例 排程 10×1, 11×1、LOOP 2 → 10、11、10、11）。每一輪每個 Test ID 各存一份報告")
+        self.btn_sched = ttk.Button(r, text="▶ 排程開始", command=self.sched_start)
+        self.btn_sched.pack(side="left", padx=(0, 6))
+        hint = tk.Label(r, text="照順序跑，每個 Test ID 各存一份報告；LOOP = 整個排程跑幾輪；有多個溫度點時每個溫度跑完整個排程",
+                        font=(self.fam, 10), fg="#4A535E", bg=SB)
+        hint.pack(side="right", padx=8)
+        self.lb_sched_hint = hint
         self.v_sched_sum = tk.StringVar(self, value="")
         lb = tk.Label(f, textvariable=self.v_sched_sum, font=(self.fam, 11, "bold"), fg="#0969DA", anchor="w", justify="left")
         lb.pack(anchor="w", fill="x", pady=(2, 0))
         self.lb_sched_sum = lb
         TF.autowrap(lb, pad=16)
         self._sched = None
-        self.v["sched"].trace_add("write", lambda *_: self._sched_show())
+        for k in ("sched", "sched_loop"):
+            self.v[k].trace_add("write", lambda *_: self._sched_show())
         self._sched_show()
+
+    def _sched_loops(self):
+        """LOOP：整個排程跑幾輪；空白 → 1；不是 1～99 的整數 → ValueError"""
+        t = str(self.v["sched_loop"].get() if "sched_loop" in self.v else "1").strip() or "1"
+        try:
+            n = int(t)
+        except ValueError:
+            n = 0
+        if not 1 <= n <= 99:
+            raise ValueError(f"LOOP 要填 1～99 的整數（現在是「{t}」）")
+        return n
+
+    def _sched_items(self):
+        """排程 × LOOP → 依序要跑的 [(Test ID, 循環)]"""
+        return self._sched_parse() * self._sched_loops()
 
     def _sched_parse(self, text=None):
         """「10×3, 3×3, 11」→ [("SV10", 3), ("SV3", 3), ("SV11", 1)]；看不懂的 → ValueError"""
@@ -1127,7 +1154,7 @@ class WaveSaverUI(tk.Tk):
                 self.v[k].trace_add("write", lambda *_: self.after_idle(self._sched_show))
         s = getattr(self, "_sched", None)
         try:
-            items = self._sched_parse()
+            items = self._sched_items()
         except ValueError as e:
             self.v_sched_sum.set(f"✗ 排程：{e}")
             return
@@ -1177,7 +1204,7 @@ class WaveSaverUI(tk.Tk):
             self.v_status.set("✗ 擷取／排程還在跑，先停止或等它跑完")
             return
         try:
-            items = self._sched_parse()
+            items = self._sched_items()
         except ValueError as e:
             self.v_status.set(f"✗ 排程：{e}")
             return
@@ -1193,7 +1220,8 @@ class WaveSaverUI(tk.Tk):
         self._sched = {"items": items, "i": -1, "stop": False, "dirs": [], "t0": time.monotonic(),
                        "temps": temps, "ti": 0, "ch": ch}
         self.btn_sched.configure(state="disabled")
-        self.log("📋 Test ID 排程開始：" + " → ".join(f"Test ID {k[2:]} ×{n}" for k, n in items)
+        lp = self._sched_loops()
+        self.log("📋 Test ID 排程開始" + (f"（LOOP {lp} 輪）" if lp > 1 else "") + "：" + " → ".join(f"Test ID {k[2:]} ×{n}" for k, n in items)
                  + (f"；溫度點 {' → '.join(f'{t:g} °C' for t in temps)}（每個溫度跑完整個排程）" if temps else ""))
         if temps:
             self._sched_soak()
