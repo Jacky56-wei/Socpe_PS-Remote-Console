@@ -14,11 +14,12 @@
     4. Workload（選用，預設開）：測試主機背景跑 fio Seq Write 128K QD32（DUT 裸碟；有分割區／掛載點 = 系統碟 → 不跑）
        → 再擷取一次＋FFT → 停 fio、讀 JSON（vinsv.ID7_WL_STOP／id7_fio_parse）
     5. 噪訊中主機開著 rescan 認碟（PCIe link 速度／寬度、SMART）→ 關注入 → 下一個頻點
-  對原始 FFT（0.150 同 All in Test id7base）：第一個頻點前，沒注入、沒跑 Workload 各路 FFT 連抓 3 次平均 → 注入後增量 dB（只記錄）
+  對原始 FFT（0.150；0.161 起 Idle、Workload 各一組沒打 noise 的基準，各比各的）：第一個頻點前各路 FFT 連抓 3 次平均 → 注入後增量 dB（只記錄）
 報告用 vinsv.id7_official_tables／_id7_fft_table（results 結構同 All in Test _id7_run）。
 """
 from __future__ import annotations
 
+import functools
 import re
 import time
 
@@ -26,7 +27,7 @@ import numpy as np
 
 TPL = "SV7"
 NA = "N/A"
-TDIV_S = 2e-3                     # 同 All in Test _force_shot：TIME_DIV 0.002（20 ms 一張）
+TDIV_S = 2e-3                     # 時基欄位空白時用（同 All in Test _force_shot：TIME_DIV 0.002，20 ms 一張）；0.159 起預設 1 ms/div
 DWELL_DEF = "5s"
 WARMUP_S = 2.0                    # fio 啟動後等這麼久才擷取：工具預設，非規範值（同 vinsv.ID7_WL_WARMUP_S）
 NEAR_PCT = 5.0                    # 注入頻率 ±5 %（至少 ±2 格）找峰（同 id7fft.NEAR_PCT）
@@ -90,7 +91,7 @@ def cases(p):
         if not tok.strip():
             continue
         f, lab = parse_freq(tok)
-        if f in seen:
+        if f in seen or (f is None and cal_mode(p)):      # 0.154：空載校正沒有基準點（不接 DUT）
             continue
         seen.add(f)
         if f in std:
@@ -121,18 +122,200 @@ def vpp_over(p):
 
 
 def vin_supply(p, ch_default=1):
-    """VIN 誰供電 → ("n6705", ② 輸出通道)。0.152（12-17 使用者：「改為外供6705 跟u2 一樣」）：M.2、U.2 都由 N6705 供
-    （0.149 的「M2 一律主版供電」取消；ripple board 自帶 3.3 V，跟主機板並聯會把 ripple 吃掉）"""
-    return ("mb", None) if mb_vin(p) else ("n6705", int(ch_default or 1))
+    """VIN 誰供電 → ("n6705", ② 輸出通道)；("rb", None) = AC ripple board 單獨供電（0.153，參數「VIN 供電」填 2，只限 M.2）"""
+    return ("rb", None) if rb_vin(p) else ("n6705", int(ch_default or 1))
 
 
-def mb_vin(p):
-    """VIN 由主機板供電（N6705 不輸出）？0.152 起一律 False；要改回主機板供電只改這裡"""
-    return False
+def rb_vin(p):
+    """VIN 由 AC ripple board 單獨供電（板子自己就是 3.3 V 電源，12-17 實測 3.294 V）？→ 整輪 relay 保持吸合、N6705 輸出 OFF、
+    全頻由 T3AFG 打。只限 M.2：U.2 是 12 V"""
+    return str((p or {}).get("sup", "1")).strip() == "2" and vin_of(p) < 6.0
+
+
+# ---- 0.154（12-17 使用者：「照你建議」）：22 kHz 以上改「空載校正」
+# 實測：ripple board（J5）→ 線 → DUT VIN 電容 形成 LC 低通（約 18 kHz 起掉），DUT 接著時 100 kHz 以上不可能在 VIN 量到 120 mVpp
+# → 先拔開 DUT，把 ripple out 每個頻點調到 120 mVpp、記下 T3AFG 振幅；接回 DUT 後打同一個振幅，VIN 實測只記錄
+CAL_FROM_DEF = ""        # 0.155：預設不用空載校正（改自動補償 Vpp）；要用才填，例 22K
+CAL_CH = 4               # 輔 6104B C4 夾在 ripple board J5（12-17 接線；通道名稱是 IBUS，不改）
+CAL_TOL = 0.05           # 校正目標 ±5 %（工具預設）
+CAL_MAX_V = 0.8          # 校正時 T3AFG 上限：J2 是 50 Ω 對地（設高阻 → 實際一半 ±0.2 V），全疊上去 VIN 最高 3.26＋0.2 V < 3.465 V（＋5 %）
+CAL_SETTLE_S = 0.5
+
+
+# ---- 0.155（12-17 使用者：「用補償電壓方式修改」「之前高頻會衰減 也是補償vp-p」）：DUT 接著，每個頻點自動調 T3AFG Vpp 把 VIN 補到目標
+COMP_MAX_V = 2.0         # T3AFG 上限（同 fg_out_vpp 安全上限）；J2 是 50 Ω 對地 → 實際一半，ripple out 峰值最高約 3.26＋0.5 V
+COMP_TOL = 0.03          # 補到目標 ±3 % 就停
+COMP_STEP = 1.6          # 每次最多加大 1.6 倍：每一級都先量 VIN 再往上
+COMP_THD = 0.10          # 2、3 次諧波合計 > 10 % → 說明裡寫失真多少；0.156 起只記錄、不停（12-17 使用者：「先試最大打到多少」）
+COMP_N = 14
+COMP_SETTLE_S = 0.5
+VIN_CH = 1               # 輔 6104B C1 VIN
+
+
+def tdiv_s(p):
+    """0.159：兩台時基（欄位 ms/div，預設 1）；空白／填錯 → 2 ms/div（All in Test 的值）"""
+    try:
+        v = float(str((p or {}).get("tdiv", "1")).strip()) * 1e-3
+    except ValueError:
+        return TDIV_S
+    return v if 1e-6 <= v <= 0.1 else TDIV_S
+
+
+def zoom_vdiv(p):
+    """0.159：VIN／VBUS 放大到幾 V/div（欄位 mV/div，預設 100）；空白／0 → None（示波器現在多少就多少）"""
+    try:
+        v = float(str((p or {}).get("vdiv", "100")).strip()) * 1e-3
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
+V_SLOT = {"VIN": 1.0, "VBUS": -1.5}          # 兩路錯開 2.5 格，Idle 時 120 mVpp（1.2 格）不會疊在一起
+V_LO, V_HI = 0.925, 1.035                   # 要裝得進畫面的範圍（× 標稱）：12-17 實機 Workload 最低 3.108 V、Idle 最高 3.40 V
+V_STEPS = [m * 10 ** e for e in range(-3, 2) for m in (1, 2, 5)]
+
+
+def v_plan(sig, vin, want):
+    """→ (V/div, Offset)：從 want 起，第一個裝得下 V_LO–V_HI 的 1-2-5 檔位；畫面中心 = −Offset"""
+    mid, half, slot = vin * (V_LO + V_HI) / 2, vin * (V_HI - V_LO) / 2, V_SLOT[sig]
+    vd = next((s for s in [want] + [x for x in V_STEPS if x > want * 1.001] if (3.95 - abs(slot)) * s >= half), V_STEPS[-1])
+    return vd, round(slot * vd - mid, 6)
+
+
+def v_fits(vdiv, offset, lo, hi):
+    """lo–hi 在畫面內（上下各留 0.05 格）"""
+    return -offset - 3.95 * vdiv <= lo and hi <= -offset + 3.95 * vdiv
+
+
+def comp_on(p):
+    """振幅自動補償（預設開）；只有 ripple board 供電（T3AFG 全頻打）才有"""
+    return rb_vin(p) and not cal_mode(p) and str((p or {}).get("comp", "1")).strip() not in ("0", "", "off", "關", "否")
+
+
+def comp_max(p):
+    """「振幅自動補償」填 2：不管目標，每個頻點打到最大（VIN 碰到 ±5 % 或 T3AFG 上限），只記錄"""
+    return comp_on(p) and str((p or {}).get("comp", "1")).strip() == "2"
+
+
+def distortion(t, y, f, m1):
+    """2、3 次諧波合計 ÷ 基本波（超過取樣率一半的不算）；算不出來 → None"""
+    hs = [h for h in (inj_vpp(t, y, f * k) for k in (2, 3)) if h is not None]
+    return float(np.sqrt(sum(h * h for h in hs))) / m1 if hs and m1 else None
+
+
+def comp_room(lo, hi, base, vin, low=None):
+    """VIN 現在擺幅 lo–hi（中心 base）→ 再放大幾倍會碰到標稱 ±5 %（按比例估；失真時只會更小，所以每級都重量）；
+    low = 低邊放寬到多少（0.166 碟自己在忙時同 Workload −10 %）"""
+    up = (vin * (1 + RB_TOL) - base) / max(hi - base, 1e-6)
+    dn = (base - vin * (1 - (RB_TOL if low is None else low))) / max(base - lo, 1e-6)
+    return min(up, dn)
+
+
+def comp_next(out, meas_mv, tgt_mv, room=None):
+    """這一級量到 meas → 下一級 T3AFG Vpp（按比例，一次最多 ×1.6、最多降一半，不超過上限；room = VIN 還能放大幾倍）"""
+    r = tgt_mv / meas_mv if meas_mv and meas_mv > 0 else COMP_STEP
+    r = min(COMP_STEP, max(0.5, r))
+    if room is not None and r > 1:
+        r = max(1.0, min(r, room))
+    return min(COMP_MAX_V, float(out) * r)
+
+
+def cal_mode(p):
+    """這輪是「空載校正」（拔開 DUT，只量 ripple out）？只有 VIN 供電 = ripple board 才有"""
+    return rb_vin(p) and str((p or {}).get("cal", "0")).strip() == "1"
+
+
+def cal_from(p):
+    """這個頻率（含）以上用空載校正值；空白／0 → None（全部以 DUT VIN 實測為準）"""
+    t = str((p or {}).get("cal_from", CAL_FROM_DEF) or "").strip()
+    if t in ("", "0"):
+        return None
+    f, _lab = parse_freq(t)
+    return f
+
+
+def cal_path():
+    import os
+    base = (os.path.join(os.environ.get("APPDATA") or os.path.expanduser("~"), "scope_wave_saver") if os.name == "nt"
+            else os.path.join(os.path.expanduser("~"), ".config", "scope_wave_saver"))
+    return os.environ.get("SCOPE_ID7_CAL", "").strip() or os.path.join(base, "id7_ripple_board_cal.json")
+
+
+def cal_load():
+    import json
+    try:
+        with open(cal_path(), encoding="utf-8") as fh:
+            d = json.load(fh)
+        return d if isinstance(d, dict) and isinstance(d.get("points"), dict) else {"points": {}}
+    except (OSError, ValueError):
+        return {"points": {}}
+
+
+def cal_save(freq_hz, rec):
+    """一個頻點的校正結果存檔（其他頻點保留）；先寫暫存檔再換，免得中途斷電留下半個檔"""
+    import json
+    import os
+    d = cal_load()
+    d["points"][f"{float(freq_hz):g}"] = rec
+    pth = cal_path()
+    os.makedirs(os.path.dirname(pth) or ".", exist_ok=True)
+    with open(pth + ".tmp", "w", encoding="utf-8") as fh:
+        json.dump(d, fh, ensure_ascii=False, indent=1)
+    os.replace(pth + ".tmp", pth)
+
+
+def cal_point(freq_hz, p):
+    """正式測試：這個頻點要不要用空載校正 → None（不用）；{}（要用但沒有合格的校正值）；{"out_v", "meas_mv", "time"…}"""
+    if freq_hz is None or not rb_vin(p) or cal_mode(p) or source(freq_hz, p)[0] is None:
+        return None
+    f0 = cal_from(p)
+    if f0 is None or float(freq_hz) < f0 * 0.999:
+        return None
+    c = cal_load()["points"].get(f"{float(freq_hz):g}") or {}
+    tgt = source(freq_hz, p)[1] * 1e3
+    try:
+        ok = bool(c.get("ok")) and abs(float(c["target_mv"]) - tgt) < 0.5 and 0 < float(c["out_v"]) <= CAL_MAX_V
+    except (KeyError, TypeError, ValueError):
+        ok = False
+    return c if ok else {}
+
+
+def cal_missing(cs, p):
+    """勾選的 case 裡要用空載校正、但沒有校正值的頻點標籤"""
+    return [c["freq_label"] for c in cs if cal_point(c["freq_hz"], p) == {}]
+
+
+def cal_missing_text(labs):
+    return (f"Test ID 7：{'、'.join(labs[:6])}{'…' if len(labs) > 6 else ''} 還沒有空載校正值 → 先拔開 DUT，"
+            "「空載校正」填 1 跑一次（或把「空載校正起點」清空，改以 DUT VIN 實測為準）")
+
+
+def inj_vpp(t, y, f_inj):
+    """波形裡注入頻率的成分 Vpp（mV）：Hann 窗 FFT，峰值左右兩格內插（頻率落在兩格中間也準）；算不出來 → None。
+    不含底噪——12-17 實機 22K 只打進 38 mVpp，整體 Vpp 66 mV 就被判到位"""
+    sp = spectrum(t, y)
+    if sp is None or not f_inj:
+        return None
+    f, a = sp
+    df = f[1] - f[0]
+    if f_inj > f[-1] - 2 * df:
+        return None
+    w = max(2, int(round(abs(f_inj) * 2e-4 / df)))        # 兩台時脈差（≤ 200 ppm）或 ±2 格
+    k0 = int(round(f_inj / df))
+    lo, hi = max(1, k0 - w), min(len(a) - 2, k0 + w)
+    if hi < lo:
+        return None
+    k = lo + int(np.argmax(a[lo:hi + 1]))
+    r = float(max(a[k + 1], a[k - 1]) / a[k]) if a[k] > 0 else 0.0
+    d = min(0.5, max(0.0, (2 * r - 1) / (r + 1)))        # Hann：離格量 0–0.5
+    return float(a[k] * (1 - d * d) / np.sinc(d)) * 2e3
 
 
 def source(freq_hz, p):
     """→ (來源 "n6705"／"fgen"／None, 注入目標 Vpp V)（vinsv.id7_source：≤ 150 kHz N6705、以上 T3AFG）"""
+    if rb_vin(p) and freq_hz is not None:                   # 0.153：N6705 沒供電 → ≤ 20 MHz 都由 T3AFG
+        S = _SV()
+        return ("fgen", S.id7_vpp(vin_of(p), *vpp_over(p))[1] * 1e-3) if float(freq_hz) <= S.ID7_FG_MAX_HZ else (None, None)
     return _SV().id7_source(freq_hz, vin_of(p), *vpp_over(p))
 
 
@@ -157,11 +340,15 @@ def src_text(src, vpp_v):
     return "不注入"
 
 
-def point_text(freq_hz, label, src, vpp_v):
+def point_text(freq_hz, label, src, vpp_v, cal=None):
     if freq_hz is None:
         return "不加干擾（基準）"
     if src is None:
         return f"{label} 超出 {_SV().ID7_FG_MAX_HZ / 1e6:g} MHz → 不注入（N/A）"
+    if cal == "run":
+        return f"空載校正 {label}：ripple out 調到 {vpp_v * 1e3:g} mVpp（DUT 要拔開）"
+    if cal is not None:
+        return f"注入 {label}：T3AFG 正弦，空載校正 {vpp_v * 1e3:g} mVpp" + ("" if cal else "（還沒校正）")
     return f"注入 {label}：{src_text(src, vpp_v)}"
 
 
@@ -175,6 +362,21 @@ def freq_line(p):
         fmax, nmax = S.ID7_FG_MAX_HZ / 1e6, S.ID7_N6705_MAX_HZ / 1e3
         fg = f"由 T3AFG 正弦 {f_mv:g} mVpp 經 AC ripple board 疊到 VIN"
         tail = f"> {fmax:g} MHz 不注入（N/A）"
+        if cal_mode(p):
+            return (f"空載校正（DUT 要拔開）：T3AFG → ripple board J2，輔 6104B C{CAL_CH} 量 ripple out（J5），每個頻點調到 {f_mv:g} mVpp ±"
+                    f"{CAL_TOL * 100:g} %，記下 T3AFG 振幅（上限 {CAL_MAX_V:g} Vpp）給正式測試用")
+        if rb_vin(p):
+            f0 = cal_from(p)
+            if comp_on(p):
+                return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；T3AFG 每個頻點"
+                        + (f"打到最大，記錄 DUT VIN 最多能到幾 mVpp（到 VIN ±5 % 或 T3AFG {COMP_MAX_V:g} Vpp 為止，不看 {f_mv:g} mVpp 目標）" if comp_max(p) else
+                           f"自動補償 Vpp，把 DUT VIN 補到 {f_mv:g} mVpp（上限 T3AFG {COMP_MAX_V:g} Vpp、VIN ±5 %；失真只記錄）")
+                        + (f"；{_canon_label(f0)} 以上改用空載校正值" if f0 else "") + f"；{tail}")
+            if f0 is None:
+                return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；1 kHz – {fmax:g} MHz 全頻由 T3AFG 打 "
+                        f"{f_mv:g} mVpp（VIN 上的目標，÷ 注入增益 {gain(p):g}）；{tail}")
+            return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；< {_canon_label(f0)} 由 T3AFG 打到 DUT VIN 實測 "
+                    f"{f_mv:g} mVpp（÷ 注入增益 {gain(p):g}）；{_canon_label(f0)} – {fmax:g} MHz 用空載校正的 {f_mv:g} mVpp，VIN 實測只記錄；{tail}")
         ff = "M.2" if vin < 6.0 else "U.2"
         return (f"{ff}（VIN {vin:g} V）：1 kHz – {nmax:g} kHz 由 N6705 ARB 正弦 {n_mv:g} mVpp（VIN 標稱為偏移）；"
                 f"{nmax:g} kHz – {fmax:g} MHz {fg}；{tail}")
@@ -251,7 +453,7 @@ def tid_cases(p):
     for no, f, lab in cases(p):
         src, vpp = source(f, p)
         out.append({"case": f"{int(no):02d}", "label": lab if f is not None else "Initial（不加干擾）",
-                    "point": point_text(f, lab, src, vpp), "freq_hz": f, "freq_label": lab, "src": src, "vpp_v": vpp,
+                    "point": point_text(f, lab, src, vpp, "run" if cal_mode(p) else cal_point(f, p)), "freq_hz": f, "freq_label": lab, "src": src, "vpp_v": vpp,
                     "make": lambda ch, f=f, src=src, vpp=vpp: arb_cfg(ch, p, f, src, vpp)})
     return out
 
@@ -328,6 +530,56 @@ def named(waves, chans, master, slave):
                 if _canon(nm) == _canon(s) and s not in out:
                     out[s] = (w[0], w[1], sid, int(ch))
     return out
+
+
+def drop_bad(cap, sigs, res=None, ph=""):
+    """0.160：示波器回的波形整段飽和（不是真的電壓）→ 這一路這次不算（N/A），不能當成「沒有 noise」。
+    12-17 實機：8208HD C1 探棒衰減比在跳，多個通道讀到整段同一個值，CORE Vpp 被寫成 0 mV、原始 FFT 也被平均進去"""
+    from .lecroy import saturated
+    bad = sorted(s for s, w in (sigs or {}).items() if saturated(w[1]))
+    if bad:
+        cap.log(f"⚠ {ph or '擷取'}：{'、'.join(bad)} 讀到的波形無效 → 這次 N/A，不列入 FFT／Vpp")
+        if res is not None:
+            res.setdefault("bad_wave", {})[ph] = bad
+    return {s: w for s, w in (sigs or {}).items() if s not in bad}
+
+
+MEAN_JUMP = 0.5
+
+
+def drop_shift(cap, sigs, ref, res=None, ph=""):
+    """0.163：rail 平均比開跑前（沒打 noise）低或高一半以上 → 這一路這次 N/A、講清楚。12-17 實機：8208HD C1 CORE 0.745 V 跑到一半
+    變 0.081 V（差 10 倍、V/div 沒變、碟照常寫入）= 探棒問題，波形看起來正常，只有平均看得出來。VIN 不在這裡判（rb_vin_check）"""
+    bad = []
+    for s, w in (sigs or {}).items():
+        m0 = ((ref or {}).get(s) or {}).get("mean")
+        if s == "VIN" or m0 is None or abs(m0) < 0.2:
+            continue
+        m = float(np.mean(w[1]))
+        if abs(m / m0 - 1) > MEAN_JUMP:
+            bad.append((s, m, m0))
+    if bad:
+        cap.log(f"⚠ {ph}：" + "、".join(f"{s} 平均 {m:.3f} V（開跑前 {m0:.3f} V）" for s, m, m0 in bad)
+                + " → 這次 N/A，不列入 FFT／Vpp。碟還正常的話，檢查這支探棒（接觸、×1／×10 開關）")
+        if res is not None:
+            res.setdefault("bad_wave", {}).setdefault(ph, []).extend(s for s, _m, _m0 in bad)
+    return {s: w for s, w in (sigs or {}).items() if s not in [b[0] for b in bad]}
+
+
+def gain_jump(cap, model, ch, nm, gain):
+    """0.160：沒人改 V/div，波形檔頭的刻度卻差 10／100 倍 → 探棒衰減比辨識在跳（接觸不良／×1×10 開關）→ 說明或 None（同一個方向只講一次）"""
+    st = getattr(cap, "_n7", None)
+    if st is None or not gain:
+        return None
+    g0 = st.setdefault("gain0", {}).setdefault((model, ch), gain)
+    r = abs(gain / g0)
+    k = next((x for x in (10.0, 100.0, 0.1, 0.01) if abs(r / x - 1) < 0.02), None)
+    if k is None or (model, ch, k) in st.setdefault("gain_said", set()):
+        return None
+    st["gain_said"].add((model, ch, k))
+    msg = f"{model} C{ch} {nm} 刻度變成開始時的 {k:g} 倍（沒人改 V/div）→ 檢查這支探棒：衰減比辨識接觸、×1／×10 開關；電壓讀值會差 {max(k, 1 / k):g} 倍"
+    cap.log("⚠ " + msg)
+    return msg
 
 
 def stats(t, y):
@@ -500,6 +752,197 @@ def mem_restore(cap, st):
     st["mem"] = []
 
 
+def v_setup(cap, st):
+    """0.159：輔 6104B 的 VIN、VBUS 放大（1 V/div 時 120 mVpp 只有 0.12 格）。使用者已經調到同一個 V/div、範圍也裝得下 → 完全不動；
+    改過的記下來，結束還原（v_restore）"""
+    from . import settings as ST
+    st["vz"], st["vz_old"] = {}, []
+    want = zoom_vdiv(st["p"])
+    if want is None:
+        return
+    ln = cap.links["slave"]
+    chs = {nm: ch for ch, nm in (cap.cfg.get("chans") or {}).get(ln.model, []) if nm in V_SLOT}
+    units = (cap.cfg.get("units") or {}).get(ln.model) or {}
+    try:
+        cur = {int(r["ch"]): r for r in ln.call(lambda d: ST.read_vdiv(d.q, ln.model, units))}
+        rows = []
+        for nm, ch in chs.items():
+            c = cur.get(ch) or {}
+            vd, off = c.get("vdiv"), c.get("offset")
+            if vd and off is not None and abs(vd - want) <= 0.02 * want and v_fits(vd, off, st["vin"] * V_LO, st["vin"] * V_HI):
+                st["vz"][nm] = {"ch": ch, "vdiv": vd, "offset": off}
+                cap.log(f"{ln.model} C{ch} {nm}：已是 {vd * 1e3:g} mV/div、Offset {off:g} V → 不動")
+                continue
+            nvd, noff = v_plan(nm, st["vin"], want)
+            if vd and off is not None:
+                st["vz_old"].append({"ch": ch, "vdiv": vd, "offset": off})
+            st["vz"][nm] = {"ch": ch, "vdiv": nvd, "offset": noff}
+            rows.append(dict(st["vz"][nm]))
+            cap.log(f"{ln.model} C{ch} {nm}：{'?' if not vd else f'{vd * 1e3:g}'} → {nvd * 1e3:g} mV/div、Offset {noff:g} V（跑完還原）")
+        if rows:
+            bad = ln.call(lambda d: ST.write_vdiv(d.w, d.q, ln.model, rows, units))
+            if bad:
+                cap.log(f"⚠ {ln.model} V/div 讀回不符：{'；'.join(bad)}")
+    except Exception as e:  # noqa: BLE001
+        if cap.stop_evt.is_set():
+            raise
+        cap.log(f"⚠ {ln.model} VIN／VBUS 放大失敗（照原刻度跑）：{type(e).__name__}: {e}")
+
+
+def v_fix(cap, st, sigs):
+    """這一張 VIN／VBUS 碰到畫面上下緣（讀值會被切平）→ 下一張前把刻度放寬一檔、重新擺位置"""
+    from . import settings as ST
+    ln, rows = cap.links["slave"], []
+    for nm, z in (st.get("vz") or {}).items():
+        w = (sigs or {}).get(nm)
+        if w is None:
+            continue
+        lo, hi = float(np.min(w[1])), float(np.max(w[1]))
+        if v_fits(z["vdiv"], z["offset"], lo, hi):
+            continue
+        z["vdiv"], z["offset"] = v_plan(nm, st["vin"], next(x for x in V_STEPS + [1e9] if x > z["vdiv"] * 1.001))
+        rows.append(dict(z))
+        cap.log(f"⚠ {nm} {lo:.3f}–{hi:.3f} V 碰到畫面邊緣（這張的峰值可能被切掉）→ 下一張改 {z['vdiv'] * 1e3:g} mV/div")
+    if rows:
+        units = (cap.cfg.get("units") or {}).get(ln.model) or {}
+        ln.call(lambda d: ST.write_vdiv(d.w, d.q, ln.model, rows, units))
+    return [r["ch"] for r in rows]
+
+
+def v_restore(cap, st):
+    from . import settings as ST
+    rows, ln = st.get("vz_old") or [], cap.links["slave"]
+    if rows:
+        try:
+            units = (cap.cfg.get("units") or {}).get(ln.model) or {}
+            ln.call(lambda d: ST.write_vdiv(d.w, d.q, ln.model, rows, units))
+            cap.log(f"{ln.model} VIN／VBUS V/div 已還原")
+        except Exception as e:  # noqa: BLE001
+            cap.log(f"⚠ {ln.model} V/div 還原失敗：{e}")
+    st["vz_old"] = []
+
+
+VIEW_CYC = 5                                # 小時基那張至少幾個週期（1-2-5 檔位往上取 → 實際 5–12.5 個）
+VIEW_RATE = 1e9                             # 1 MHz 以上：固定取樣率模式拉到這個取樣率（50 MS/s 在 20 MHz 一個週期只有 2.5 點）
+TDIV_STEPS = [m * 10 ** e for e in range(-9, 0) for m in (1, 2, 5)]
+
+
+def view_tdiv(f, tdiv):
+    """這個頻率要用的 T/div：畫面（10 格）≥ VIEW_CYC 個週期的最小 1-2-5 檔位；不比原時基小 → None（原本那張就看得清楚）"""
+    if not f:
+        return None
+    td = next((x for x in TDIV_STEPS if x * 10 >= VIEW_CYC / f * 0.999), None)
+    return td if td is not None and td < tdiv * 0.999 else None
+
+
+def view_shot(cap, st, f, folder, stem, seq=0, tag=""):
+    """0.162（12-17 使用者：「要把時間軸再調小 頻率越高越密不好確認」）：1 ms/div 那張抓完、FFT 讀完後，輔 6104B 再用小時基強制擷取一次，
+    畫面固定 5–12 個週期 → 截圖、讀 P4–P8。示波器停在這張給人看，下一次擷取前 view_end 才還原 → ([png], p_freq 的 dict 或 {})"""
+    import os
+    from . import settings as ST
+    from .capture import SLAVE_WAIT_S, Stopped, arm_single, wait_idle
+    td = view_tdiv(f, tdiv_s(st["p"]))
+    if td is None:
+        return [], {}
+    ln = cap.links["slave"]
+    try:
+        old = {"td": ST._num(ln.q("TIME_DIV?")), "dl": ST._num(ln.q("TRIG_DELAY?")), "sr": None, "fft": []}
+        st["view"] = old
+        for it in ((st.get("fft") or {}).get("items") or []):      # FFT 疊在上面會擋住波形 → 先收起來
+            if it["scope"] == "B" and it.get("slot"):
+                ln.w(f"VBS 'app.Math.{it['slot']}.View = False'")
+                old["fft"].append(it["slot"])
+        ln.w("TRIG_DELAY 0")                                       # Delay −84 ms 在小時基超出範圍；強制擷取不看觸發位置
+        ln.w(f"TIME_DIV {td:g}")
+        if f > 1e6 and "FIXED" in str(ln.q("VBS? 'return=app.Acquisition.Horizontal.Maximize'")).upper():
+            old["sr"] = ST._num(re.sub(r"^\s*VBS\s*", "", str(ln.q("VBS? 'return=app.Acquisition.Horizontal.SampleRate'"))))
+            if old["sr"]:
+                ln.w(f"VBS 'app.Acquisition.Horizontal.SampleRate = {VIEW_RATE:g}'")
+        arm_single(ln, cap.stop_evt)
+        if cap.stop_evt.wait(0.2):
+            raise Stopped()
+        if not cap._force(ln, SLAVE_WAIT_S):
+            raise RuntimeError("強制擷取沒完成")
+        wait_idle(ln)
+        sigs = {}
+        for ch, nm in (cap.cfg.get("chans") or {}).get(ln.model, []):
+            if nm in V_SLOT:
+                t, y, _m, _r = cap._read_wave(ln, ch, nm, seq)
+                sigs[nm] = (t, y, "B", ch)
+        pf = p_freq(cap, sigs)
+        pth = os.path.join(folder, f"{stem}.png")
+        with open(pth, "wb") as fh:
+            fh.write(ln.call(lambda d: d.screen_png()))
+        n, dt = len(sigs["VIN"][0]) if "VIN" in sigs else 0, 0.0
+        if n > 1:
+            dt = float(sigs["VIN"][0][-1] - sigs["VIN"][0][0]) / (n - 1)
+        cap.log(f"{tag}小時基 {fmt_t(td)}/div（{td * 10 * f:.3g} 個週期" + (f"，{1 / dt / 1e6:.4g} MS/s" if dt > 0 else "") + f"）：{freq_text(pf)}")
+        return [pth], pf
+    except Stopped:
+        raise
+    except Exception as e:  # noqa: BLE001
+        if cap.stop_evt.is_set():
+            raise
+        cap.log(f"⚠ 小時基擷取失敗（不影響測試，FFT 用 {fmt_t(tdiv_s(st['p']))}/div 那張）：{type(e).__name__}: {e}")
+        return [], {}
+
+
+def view_end(cap, st):
+    """小時基 → 還原時基、Delay、取樣率、FFT 顯示（下一次擷取前、整輪結束都會叫；沒切過就不動）"""
+    old = (st or {}).pop("view", None)
+    if not old:
+        return
+    ln = cap.links["slave"]
+    if old["sr"]:
+        ln.w(f"VBS 'app.Acquisition.Horizontal.SampleRate = {old['sr']:g}'")
+    if old["td"]:
+        ln.w(f"TIME_DIV {old['td']:g}")                            # 先時基再 Delay：小時基放不下 −84 ms
+    if old["dl"] is not None:
+        ln.w(f"TRIG_DELAY {old['dl']:g}")
+    for slot in old["fft"]:
+        ln.w(f"VBS 'app.Math.{slot}.View = True'")
+
+
+def fmt_t(x):
+    return next(f"{x * k:.4g} {u}" for k, u in ((1, "s"), (1e3, "ms"), (1e6, "µs"), (1e9, "ns")) if x * k >= 0.999 or u == "ns")
+
+
+def p_freq(cap, sigs, s_ok=True):
+    """0.159：P7／P8 = VIN／VBUS Frequency（Hz）、P4／P5 = Vp-p（V）→ {訊號: {"p", "scope", "pc", "vpp_p", "vpp_scope", "vpp_pc"}}；讀不到 → None"""
+    from . import pmeas as PM
+    ln = cap.links["slave"]
+    nm = {ch: n for ch, n in (cap.cfg.get("chans") or {}).get(ln.model, [])}
+    slots = [s for s in (getattr(cap, "_pm_slots", None) or {}).get(ln.model) or [] if s["param"] in ("FREQ", "PKPK")]
+    if not slots:
+        return {}
+    try:
+        v = ln.call(lambda d: PM.read(d.q, slots, PM.inst_max(ln.model))) if s_ok else {}
+    except Exception as e:  # noqa: BLE001
+        if cap.stop_evt.is_set():
+            raise
+        cap.log(f"⚠ 讀 {ln.model} P Vp-p／Frequency 失敗：{e}")
+        v = {}
+    out = {}
+    for s in slots:
+        w = (sigs or {}).get(nm.get(s["ch1"]))
+        if w is None:
+            continue
+        x = out.setdefault(nm[s["ch1"]], {})
+        if s["param"] == "FREQ":
+            x.update(p=s["p"], scope=v.get(s["p"]), pc=PM.freq_of(w[0], w[1]))
+        else:
+            x.update(vpp_p=s["p"], vpp_scope=v.get(s["p"]), vpp_pc=float(np.max(w[1]) - np.min(w[1])))
+    return out
+
+
+def freq_text(d):
+    """「P4 VIN Vp-p 146 mV（PC 146 mV）、P7 VIN 1 kHz（PC 1 kHz）、…」"""
+    mv = lambda x: "—" if x is None else f"{x * 1e3:.1f} mV"   # noqa: E731
+    h = lambda x: "—" if x is None else f"{x / 1e6:.4g} MHz" if x >= 1e6 else f"{x / 1e3:.4g} kHz" if x >= 1e3 else f"{x:.4g} Hz"  # noqa: E731
+    return "、".join([f"P{x['vpp_p']} {s} Vp-p {mv(x['vpp_scope'])}（PC {mv(x['vpp_pc'])}）" for s, x in (d or {}).items() if "vpp_p" in x]
+                    + [f"P{x['p']} {s} {h(x['scope'])}（PC {h(x['pc'])}）" for s, x in (d or {}).items() if "p" in x])
+
+
 def fs_check(cap, st, waves):
     """擷取後用波形的時間間隔算實際取樣率；低於最高注入頻率的 2 倍 → log 講清楚（每台只講一次）"""
     fs = st.setdefault("fs", {})
@@ -598,14 +1041,93 @@ def spectra(sigs, scope):
     return out
 
 
+def wl_begin(cap, fill=False):
+    """找碟（fill：讀的話先寫一段）＋啟動 fio → (host, ok, 說明)"""
+    host, why = _host(cap)
+    if host is None:
+        return None, False, why
+    devs = wl_devs(getattr(cap, "_n7_nv", None) or getattr(cap, "_pre_nvme", None))
+    if not devs:                                           # 還沒認過碟（開始前沒認碟）→ 直接列一次
+        try:
+            from . import nvmehost as NH
+            devs = wl_devs({"drives": NH.list_drives(host)})
+        except Exception as e:  # noqa: BLE001
+            cap.log(f"⚠ Workload 找碟失敗：{e}")
+    if fill:
+        cap._n7_fill = wl_fill(cap, host, devs)            # 寫不成 → 已提醒，讀照跑；報告「Workload 條件」照實寫
+    p = (getattr(cap, "_n7", None) or {}).get("p")
+    ok, why = wl_start(host, devs, log=cap.log, p=p)
+    dev = re.search(r"/dev/nvme\d+n\d+", str(why)) if ok else None
+    cap._n7_cmd = wl_cmd(dev.group(), p is not None and wl_read(p)) if dev else None      # 0.167：報告寫實際下的指令
+    return host, ok, why
+
+
+def levels(sigs):
+    """一次擷取 → {訊號: {"vpp_mv", "mean", "min"}}（有／無 noise 比對用，不算頻譜）"""
+    out = {}
+    for s, w in (sigs or {}).items():
+        y = np.asarray(w[1], float)
+        if len(y) >= 2 and np.isfinite(y).all():
+            out[s] = {"vpp_mv": float(y.max() - y.min()) * 1e3, "mean": float(y.mean()), "min": float(y.min())}
+    return out
+
+
+def levels_avg(rows):
+    """幾次沒打 noise 的 levels → 一份：Vp-p、平均取平均，最低取最低"""
+    out = {}
+    for s in dict.fromkeys(k for r in rows for k in r):
+        v = [r[s] for r in rows if s in r]
+        out[s] = {"vpp_mv": float(np.mean([x["vpp_mv"] for x in v])), "mean": float(np.mean([x["mean"] for x in v])),
+                  "min": min(x["min"] for x in v), "n": len(v)}
+    return out
+
+
+def _base_shots(cap, st, seq, prog, B, folder, name, wpre):
+    """沒打 noise 連抓 B.SHOTS 次 → (原始 FFT 平均, levels 平均)"""
+    from .capture import Stopped
+    ms, ss = cap.links["master"], cap.links["slave"]
+    shots, lv = [], []
+    for k in range(B.SHOTS):
+        try:
+            waves, _f, _p, _s, _t, s_ok = _shot(cap, seq, f"{name} {k + 1}／{B.SHOTS}", folder, wpre, prog, main=True, save=k == 0)
+            fs_check(cap, st, waves)
+            sigs = named(waves, cap.cfg["chans"], ms.model, ss.model)
+            if st.get("rb"):
+                vm = rb_vin_check(st, sigs, wl="Workload" in name)
+                if vin_low(st, vm):
+                    cap.log(f"⚠ {name}：{vin_low(st, vm)} → 只警告，不停")
+                elif k == 0:
+                    cap.log(f"ripple board 供電（{name}）：VIN 平均 {vm:.3f} V（{st['vin']:g} V ±{RB_TOL * 100:g} % 內）")
+            sigs = drop_bad(cap, sigs, ph=f"{name} {k + 1}")
+            lv.append(levels(sigs))
+            shots.append(spectra(sigs, read_scope(cap, st, s_ok)))
+        except Stopped:
+            raise
+        except Exception as e:  # noqa: BLE001
+            if cap.stop_evt.is_set() or (st.get("rb") and "ripple board 供" in str(e)):
+                raise
+            cap.log(f"⚠ {name} 第 {k + 1} 次擷取失敗：{type(e).__name__}: {e}")
+            for ln in (ms, ss):
+                ln.wait_up(30.0, cap.stop_evt)
+    base = B.average(shots)
+    ok = [s for s, d in base.items() if d["scope"] is not None or d["pc"] is not None]
+    cap.log(f"{name}：{len(shots)} 次平均，讀到 {len(ok)} 路（{'、'.join(ok) or '無'}）")
+    try:
+        B.save_spectra(folder, base)
+    except OSError as e:
+        cap.log(f"⚠ {name} CSV 存檔失敗：{e}")
+    return base, levels_avg(lv)
+
+
 def baseline(cap, st, seq, prog):
-    """0.150（同 All in Test id7base）：第一個頻點前，T3AFG／ripple board OFF、VIN 只有 DC、沒跑 Workload → 各路 FFT 連抓 3 次平均；
-    存 run 資料夾「原始FFT」（每路一個 CSV、第一次兩台實圖）。抓不到 → 比對 N/A，測試照跑"""
+    """0.150（同 All in Test id7base）：第一個頻點前，T3AFG OFF、VIN 只有 DC → 各路 FFT 連抓 3 次平均，存「原始FFT」。
+    0.161（12-17 使用者：「workload也要有無noise on ，才可比對」）：要跑 Workload 時，再抓一組「有跑 Workload、沒打 noise」
+    （存「原始FFT_Workload」＋寫入速度）→ 之後 Idle 比 Idle、Workload 比 Workload。抓不到 → 比對 N/A，測試照跑"""
     import os
     from .capture import Stopped
     if st.get("base") is not None:
         return
-    st["base"] = {}
+    st["base"], st["base_wl"], st["ref"], st["wl_perf0"] = {}, {}, {}, None
     B = _BS()
     if B is None:
         cap.log("⚠ 這台的 All in Test 太舊（沒有 u2core/id7base）→ 原始 FFT 比對 N/A；請更新 All in Test")
@@ -615,29 +1137,60 @@ def baseline(cap, st, seq, prog):
     prog("waiting", msg=f"原始 FFT：沒注入、沒跑 Workload，停留 {st['dwell']:g} s")
     if cap.stop_evt.wait(st["dwell"]):
         raise Stopped()
-    ms, ss = cap.links["master"], cap.links["slave"]
-    shots = []
-    for k in range(B.SHOTS):
-        try:
-            waves, _f, _p, _s, _t, s_ok = _shot(cap, seq, f"原始 FFT {k + 1}／{B.SHOTS}", folder, "ID07_Baseline_", prog,
-                                                main=True, save=k == 0)
-            fs_check(cap, st, waves)
-            shots.append(spectra(named(waves, cap.cfg["chans"], ms.model, ss.model), read_scope(cap, st, s_ok)))
-        except Stopped:
-            raise
-        except Exception as e:  # noqa: BLE001
-            if cap.stop_evt.is_set():
-                raise
-            cap.log(f"⚠ 原始 FFT 第 {k + 1} 次擷取失敗：{type(e).__name__}: {e}")
-            for ln in (ms, ss):
-                ln.wait_up(30.0, cap.stop_evt)
-    st["base"] = B.average(shots)
-    ok = [s for s, d in st["base"].items() if d["scope"] is not None or d["pc"] is not None]
-    cap.log(f"原始 FFT：沒注入、沒跑 Workload，{len(shots)} 次平均，讀到 {len(ok)} 路（{'、'.join(ok) or '無'}）")
+    st["base"], st["ref"]["Idle"] = _base_shots(cap, st, seq, prog, B, folder, "原始 FFT（Idle，沒打 noise）", "ID07_Baseline_")
+    if not st.get("wl"):
+        return
+    host, ok, why = wl_begin(cap, fill=wl_read(st.get("p")))
+    if not ok:
+        cap.log(f"⚠ 原始 FFT（Workload，沒打 noise）抓不到：{why} → Workload 段比對 N/A")
+        return
+    t0 = time.monotonic()
     try:
-        B.save_spectra(folder, st["base"])
-    except OSError as e:
-        cap.log(f"⚠ 原始 FFT CSV 存檔失敗：{e}")
+        if cap.stop_evt.wait(WARMUP_S):
+            raise Stopped()
+        fw = os.path.join(cap.run_dir, "原始FFT_Workload")
+        os.makedirs(fw, exist_ok=True)
+        st["base_wl"], st["ref"]["Workload"] = _base_shots(cap, st, seq, prog, B, fw, "原始 FFT（Workload，沒打 noise）", "ID07_BaselineWL_")
+    finally:
+        st["wl_s0"] = round(time.monotonic() - t0, 1)
+        st["wl_perf0"], note = wl_stop(host)
+        cap.log(f"Workload（沒打 noise）結束 → {st['wl_perf0'] if st['wl_perf0'] else note}")
+
+
+def ref_text(ph, lv, ref):
+    """log：「Workload 有／無 noise：VIN 平均 3.190／3.195 V、最低 …；Vp-p mV VBUS 160／117、…」"""
+    if not ref or not lv:
+        return ""
+    v0, v1 = ref.get("VIN"), lv.get("VIN")
+    a = [f"VIN 平均 {v1['mean']:.3f}／{v0['mean']:.3f} V、最低 {v1['min']:.3f}／{v0['min']:.3f} V"] if v0 and v1 else []
+    b = [f"{s} {lv[s]['vpp_mv']:.0f}／{ref[s]['vpp_mv']:.0f}" for s in ("VIN",) + RAILS if s in lv and s in ref]
+    return f"{ph} 有／無 noise：" + "；".join(a + (["Vp-p mV " + "、".join(b)] if b else []))
+
+
+REF_HEAD = ["Case", "Frequency", "狀態", "VIN 平均 V", "VIN 最低 V", "VIN Vp-p"] + [f"{s} Vp-p" for s in RAILS] + ["Workload MB/s"]
+
+
+def ref_rows(results):
+    """報告表「有／無 noise 比對」：每個頻點 Idle、Workload 各一列，格子 = 無 noise → 有 noise（Vp-p 單位 mV）"""
+    SV, rows = _SV(), []
+    for r in results or []:
+        if r.get("freq_hz") is None or r.get("na"):
+            continue
+        for ph in ("Idle", "Workload"):
+            lv, ref = (r.get("levels") or {}).get(ph), (r.get("ref") or {}).get(ph)
+            if not lv or not ref:
+                continue
+
+            def c(sig, k, fmt, lv=lv, ref=ref):
+                a, b = (ref.get(sig) or {}).get(k), (lv.get(sig) or {}).get(k)
+                return f"{'—' if a is None else format(a, fmt)} → {'—' if b is None else format(b, fmt)}"
+            k_ = "write" if (r.get("wl_perf") or {}).get("write") else "read"
+            p0, p1 = (r.get("wl_perf0") or {}).get(k_), (r.get("wl_perf") or {}).get(k_)
+            rows.append([f"{int(r['case']):02d}" if r.get("case") is not None else NA, SV.id7_freq_text(r["freq_hz"], r.get("freq_label")), ph,
+                         c("VIN", "mean", ".3f"), c("VIN", "min", ".3f"), c("VIN", "vpp_mv", ".0f")]
+                        + [c(s, "vpp_mv", ".0f") for s in RAILS]
+                        + [f"{p0:.0f} → {p1:.0f}（{(p1 / p0 - 1) * 100:+.1f} %）" if ph == "Workload" and p0 and p1 else "—"])
+    return rows
 
 
 def vin_vpp(sigs):
@@ -747,19 +1300,155 @@ WL_FALLBACK_CMD = ("sudo -n mkdir -p /var/lib/u2agent && cd /var/lib/u2agent && 
                    "--bs=128k --ioengine=libaio --iodepth=32 --direct=1 --time_based --runtime=3600 --output=/tmp/plp_wl.log")
 
 
-def wl_cmd(dev):
-    """Workload 指令：All in Test 共用 Workload 清單（u2core.scripts.workloads）的「Seq Write 128K QD32」（同 All in Test
-    Test ID 7 的 Sequential Write script）代入 {dev}，再加 JSON 輸出（vinsv.id7_wl_cmd → /tmp/u2_id7_wl.json）"""
+WL_READ_NAME = "Seq Read 128K QD64"
+WL_FILL_GB = 40          # 讀之前先寫這麼多：沒寫過的區域，SSD 直接回 0、不讀 NAND，速度和耗電都不是真的
+WL_READ_CMD = ("sudo -n mkdir -p /var/lib/u2agent && cd /var/lib/u2agent && sudo -n fio --name=wl --filename={dev} --rw=read "
+               f"--bs=128k --ioengine=libaio --iodepth=64 --direct=1 --size={WL_FILL_GB}G --time_based --runtime=7200 --output=/tmp/plp_wl.log")
+WL_FILL_CMD = ("cd /tmp && sudo -n fio --name=fill --filename={dev} --rw=write --bs=128k --ioengine=libaio --iodepth=32 --direct=1 "
+               f"--size={WL_FILL_GB}G --output=/tmp/u2_id7_fill.log; echo RC=$?")
+
+
+def wl_read(p):
+    """Workload 種類：R（預設）= Seq Read 128K 全速；W = 以前的 Seq Write 128K QD32"""
+    return not str((p or {}).get("wl_rw", "R")).strip().upper().startswith(("W", "寫"))
+
+
+def wl_name(p):
+    return WL_READ_NAME if wl_read(p) else WL_NAME
+
+
+def wl_secs(p):
+    """每個頻點 Workload 跑幾秒（noise 全程蓋住）；空白／0 → 擷取＋FFT＋查 link 做完就停（以前的做法，約 35 s）"""
+    try:
+        return min(max(float(str((p or {}).get("wl_s", "300")).strip() or 0), 0.0), 7000.0)
+    except ValueError:
+        return 0.0
+
+
+def wl_cmd(dev, read=False):
+    """Workload 指令 ＋ JSON 輸出（vinsv.id7_wl_cmd → /tmp/u2_id7_wl.json）。寫：All in Test 共用清單的「Seq Write 128K QD32」；
+    讀（0.164）：Seq Read 128K QD64，只讀開頭 WL_FILL_GB（wl_fill 先寫過），time_based 一直繞"""
     if not re.fullmatch(r"/dev/nvme\d+n\d+", str(dev or "")):
         raise ValueError(f"Workload 碟要是 /dev/nvmeXnY：{dev}")
     SV = _SV()
     from u2core import scripts as SC
-    try:
-        cmd = dict(SC.workloads()).get(WL_NAME) or WL_FALLBACK_CMD
-    except Exception:  # noqa: BLE001
-        cmd = WL_FALLBACK_CMD
+    if read:
+        cmd = WL_READ_CMD
+    else:
+        try:
+            cmd = dict(SC.workloads()).get(WL_NAME) or WL_FALLBACK_CMD
+        except Exception:  # noqa: BLE001
+            cmd = WL_FALLBACK_CMD
     c = SC.fmt(cmd, {"dev": dev})
     return SV.id7_wl_cmd(c) or c
+
+
+def wl_pick(host, devs):
+    """→ (碟, 略過的原因 list)；系統碟保護：有分割區或掛載點不碰（cdm.guard_cmd）"""
+    from . import cdm as CD
+    why_all = []
+    for dev in [devs] if isinstance(devs, str) else [d for d in (devs or []) if d]:
+        try:
+            _rc, out, _e = host.run(CD.guard_cmd(dev), 20)
+            ok, why = CD.guard_ok(out)
+        except Exception as e:  # noqa: BLE001
+            ok, why = False, f"系統碟檢查失敗：{e}"
+        if ok:
+            return dev, why_all
+        why_all.append(f"{dev}：{why}")
+    return None, why_all
+
+
+def wl_fill(cap, host, devs):
+    """讀 Workload 開跑前：先把要讀的區域寫一次（約 30 s）→ 成功?"""
+    dev, why = wl_pick(host, devs)
+    if dev is None:
+        cap.log(f"⚠ 讀之前要先寫 {WL_FILL_GB} GB，沒有可寫的碟：{'；'.join(why) or '沒認到碟'}")
+        return False
+    cap.log(f"先寫 {WL_FILL_GB} GB 到 {dev} 開頭（之後 {WL_READ_NAME} 讀這一段，才會真的讀 NAND）")
+    try:
+        _rc, out, _e = host.run(WL_FILL_CMD.format(dev=dev), 300)
+    except Exception as e:  # noqa: BLE001
+        cap.log(f"⚠ 寫入失敗：{e}")
+        return False
+    ok = "RC=0" in str(out)
+    cap.log("寫完，開始抓基準" if ok else f"⚠ 寫入沒有成功（{str(out).strip()[-160:]}）→ 讀取速度可能不是真的")
+    return ok
+
+
+# ------------------------------------------------------------------ 0.164 掉碟即時同步（12-17 使用者：「Disk lose 上方資訊沒跟著同步更新」「要同步」）
+WATCH_S = 3.0
+
+
+def live_cmd(dev):
+    c = re.sub(r"n\d+$", "", str(dev).rsplit("/", 1)[-1])
+    n = str(dev).rsplit("/", 1)[-1]
+    return (f"echo S=$(cat /sys/class/nvme/{c}/state 2>/dev/null); echo V=$(cat /sys/class/nvme/{c}/device/current_link_speed 2>/dev/null); "
+            f"echo W=$(cat /sys/class/nvme/{c}/device/current_link_width 2>/dev/null); echo B=$(cat /sys/class/block/{n}/size 2>/dev/null)")
+
+
+def live_judge(out):
+    """live_cmd 的輸出 → 掉碟原因；正常 → ""；看不懂（agent 沒回完整）→ None"""
+    v = dict(m.groups() for m in re.finditer(r"^([SVWB])=(.*)$", str(out or ""), re.M))
+    if set(v) != set("SVWB"):
+        return None
+    v = {k: x.strip() for k, x in v.items()}
+    if not v["S"] and not v["B"]:
+        return "裝置不見了（/sys/class/nvme 沒有）"
+    if v["W"].lstrip("x").isdigit() and int(v["W"].lstrip("x")) > 32 or "unknown" in v["V"].lower():
+        return f"PCIe 讀不到（link {v['V'] or '?'} x{v['W'].lstrip('x') or '?'}）"
+    if v["S"] and v["S"] != "live":
+        return f"控制器狀態 {v['S']}"
+    if v["B"] in ("", "0"):
+        return "容量變 0"
+    return ""
+
+
+def watch_start(cap, st):
+    """整輪測試背景每 WATCH_S 秒看一次碟（只讀 sysfs，不 rescan）→ 掉了／回來就 emit("nvme_live")，上方橫幅馬上更新"""
+    import threading
+    st["live_bad"], st["watch_stop"] = "", threading.Event()
+    if _host(cap)[0] is None:
+        return
+    stop = st["watch_stop"]
+
+    def work():
+        while not stop.wait(WATCH_S):
+            dev = next(iter(wl_devs(getattr(cap, "_n7_nv", None) or getattr(cap, "_pre_nvme", None))), None)
+            if dev is None:
+                continue
+            try:
+                h = _host(cap)[0]
+                why = live_judge(h.run(live_cmd(dev), 8)[1]) if h is not None else None
+            except Exception:  # noqa: BLE001      測試主機斷線／忙 → 這次不判
+                why = None
+            if why is None or why == st["live_bad"] or stop.is_set():
+                continue
+            if bool(why) != bool(st["live_bad"]):
+                cap.log(f"✗ 掉碟（即時）：{dev} {why}" if why else f"✓ 碟回來了（即時）：{dev}")
+            st["live_bad"] = why
+            cap.emit("nvme_live", {"ok": not why, "dev": dev, "why": why})
+    st["watch"] = threading.Thread(target=work, name="id7-watch", daemon=True)
+    st["watch"].start()
+
+
+def watch_stop(st):
+    if (st or {}).get("watch_stop") is not None:
+        st["watch_stop"].set()
+
+
+def wl_hold(cap, st, t0, prog, tag):
+    """Workload 從 t0 起跑滿 wl_secs（noise 一直開著）；掉碟 → 提早結束，讓後面的認碟去判 → 實際秒數"""
+    from .capture import Stopped
+    want = wl_secs(st["p"])
+    while time.monotonic() - t0 < want:
+        if st.get("live_bad"):
+            cap.log(f"⚠ {tag}：Workload 第 {time.monotonic() - t0:.0f} s 掉碟（{st['live_bad']}）→ 不等滿 {want:g} s")
+            break
+        prog("waiting", msg=f"{tag}：noise ＋ Workload {time.monotonic() - t0:.0f}／{want:g} s")
+        if cap.stop_evt.wait(min(1.0, max(0.05, want - (time.monotonic() - t0)))):
+            raise Stopped()
+    return time.monotonic() - t0
 
 
 def wl_dev(nv):
@@ -781,10 +1470,11 @@ def wl_devs(nv):
     return out
 
 
-def wl_start(host, devs, log=None):
-    """→ (True, 名稱（碟）) 已在背景跑；(False, 原因)。devs 照順序試，系統碟保護（有分割區或掛載點不寫，同 cdm.guard_cmd）
-    沒過就試下一顆（測試主機的系統碟也是 NVMe 時不會挑到它）"""
-    from . import cdm as CD
+def wl_start(host, devs, log=None, p=None):
+    """→ (True, 名稱（碟）) 已在背景跑；(False, 原因)。devs 照順序試，系統碟保護沒過就試下一顆
+    （測試主機的系統碟也是 NVMe 時不會挑到它）"""
+    rd = p is not None and wl_read(p)
+    name = WL_READ_NAME if rd else WL_NAME
     if host is None:
         return False, "沒有測試主機連線"
     if getattr(host, "is_windows", False):
@@ -792,27 +1482,18 @@ def wl_start(host, devs, log=None):
     h = getattr(host, "h", None)
     if h is None or not hasattr(h, "start_bg"):
         return False, "測試主機 agent 不支援背景工作（模擬／舊版）"
-    devs = [devs] if isinstance(devs, str) else [d for d in (devs or []) if d]
-    if not devs:
+    if not ([devs] if isinstance(devs, str) else [d for d in (devs or []) if d]):
         return False, "沒認到 DUT 碟（/dev/nvmeXnY）"
-    why_all = []
-    for dev in devs:
-        try:
-            _rc, out, _e = host.run(CD.guard_cmd(dev), 20)
-            ok, why = CD.guard_ok(out)
-        except Exception as e:  # noqa: BLE001
-            ok, why = False, f"系統碟檢查失敗：{e}"
-        if not ok:
-            why_all.append(f"{dev}：{why}")
-            continue
-        try:
-            h.start_bg(wl_cmd(dev), 7200)
-        except Exception as e:  # noqa: BLE001
-            return False, f"Workload 啟動失敗（{dev}）：{e}"
-        if log:
-            log(f"Workload「{WL_NAME}」背景開始：{dev}" + (f"（略過 {'；'.join(why_all)}）" if why_all else ""))
-        return True, f"{WL_NAME}（{dev}）"
-    return False, "；".join(why_all)
+    dev, why_all = wl_pick(host, devs)
+    if dev is None:
+        return False, "；".join(why_all)
+    try:
+        h.start_bg(wl_cmd(dev, rd), 7200)
+    except Exception as e:  # noqa: BLE001
+        return False, f"Workload 啟動失敗（{dev}）：{e}"
+    if log:
+        log(f"Workload「{name}」背景開始：{dev}" + (f"（略過 {'；'.join(why_all)}）" if why_all else ""))
+    return True, f"{name}（{dev}）"
 
 
 def wl_stop(host):
@@ -825,6 +1506,10 @@ def wl_stop(host):
         note = "fio 停止逾時（已強制終止）" if r is not None and getattr(r, "rc", 0) == -1 else ""
         _rc, out, _e = host.run(SV.ID7_WL_READ, 20)
         perf = SV.id7_fio_parse(out)
+        if perf:                                           # 只讀／只寫：另一邊是 0 → 當成沒有（報告才不會拿 0 去比）
+            perf = {k: (v or None) for k, v in perf.items()}
+            if not (perf.get("write") or perf.get("read")):
+                perf = None
     except Exception as e:  # noqa: BLE001
         return None, f"讀 fio 結果失敗：{e}"
     if perf is None:
@@ -849,12 +1534,228 @@ def results_from_caps(caps):
     for js in caps or []:
         n7 = js.get("noise7")
         if n7:
-            out.append((n7.get("case") if n7.get("case") is not None else 999, js.get("seq") or 0, result_for_report(n7)))
+            r = result_for_report(n7)
+            r["ssd_temp"], r["ssd_hot"] = ssd_heat(js.get("nvme"))          # 0.167：效能要跟碟溫一起看
+            out.append((n7.get("case") if n7.get("case") is not None else 999, js.get("seq") or 0, r))
     return [r for _c, _s, r in sorted(out, key=lambda x: (int(x[0]) if str(x[0]).isdigit() else 999, x[1]))]
+
+
+def ssd_heat(nv):
+    """認碟時的 SMART → (碟溫 °C, 過熱？)；過熱 = critical_warning 溫度 bit，或這次「警告溫度時間」比上次多（Workload 中超過 WCTEMP）"""
+    h = (nv or {}).get("health") or {}
+    a, b = h.get("smart") or {}, ((nv or {}).get("health_prev") or {}).get("smart") or {}
+    up = a.get("warn_temp") is not None and b.get("warn_temp") is not None and a["warn_temp"] > b["warn_temp"]
+    return a.get("temp"), bool(up or (int(a.get("crit_warn") or 0) & 0x02))
+
+
+def wl_side(r):
+    """這次 Workload 看哪一邊 → "write"／"read"；沒有效能 → None"""
+    p = (r or {}).get("wl_perf") or {}
+    return "write" if p.get("write") else "read" if p.get("read") else None
+
+
+def wl_text(r):
+    """報告「Workload」：「Read 10217 MB/s」；沒有數字 → 原因"""
+    k = wl_side(r)
+    return f"{k.capitalize()} {r['wl_perf'][k]:.0f} MB/s" if k else ((r or {}).get("wl_note") or NA)
+
+
+def perf_base(results):
+    """沒打 noise 的效能基準 = 開跑前那一次（wl_perf0）。不用 Initial：第 1 個跑滿 300 s 的 case，可能過熱降速
+    （12-18 實測 8813 MB/s，開跑前 10217 MB/s）→ 拿它當基準會把衰減看成變快。沒有 → {}"""
+    return next((r["wl_perf0"] for r in results or [] if r.get("wl_perf0")), None) or {}
+
+
+WL_COND_HEAD = ["項目", "設定", "說明"]
+
+
+def fio_opts(cmd):
+    """fio 指令 → {"rw": "read", "bs": "128k", …}（只看最後一個 fio；重複的參數後面蓋前面，同 fio）"""
+    c = str(cmd or "")
+    return {m.group(1): m.group(2) if m.group(2) is not None else "1"
+            for m in re.finditer(r"--([\w-]+)(?:=(\S+))?", c[c.rfind("fio --"):] if "fio --" in c else "")}
+
+
+def wl_cond_table(caps, results):
+    """0.167（12-18 使用者「Workload 條件/設定，也要加入報告說明」）：這輪 Workload 怎麼跑 → (標題, 表頭, 列, 選項)；沒跑 → None。
+    設定值從實際下的 fio 指令拆出來（改指令時報告自動跟著變）；0.166 以前沒存指令 → 用當輪參數還原，說明欄註明"""
+    ran = [(js, js["noise7"]) for js in caps or [] if wl_side(js.get("noise7"))]
+    if not ran:
+        return None
+    js, n7 = ran[0]
+    k, rd = wl_side(n7), wl_side(n7) == "read"
+    ch = (((js.get("arb") or {}).get("channels") or [{}]) or [{}])[0]
+    cmd, saved = next((n["wl_cmd"] for _j, n in ran if n.get("wl_cmd")), None), True
+    if not cmd:
+        dev = next(iter(wl_devs(js.get("nvme"))), "/dev/nvme0n1")
+        cmd, saved = wl_cmd(dev, rd), False
+    o = fio_opts(cmd)
+    show = " ".join(x for x in cmd[cmd.rfind("fio --"):].split() if not x.startswith("--output"))
+    size = str(o.get("size") or "").rstrip("Gg")
+    secs = [n["wl_s"] for _j, n in ran if n.get("wl_s")]
+    want = wl_secs(ch) if "wl_s" in ch else None
+    base, s0 = perf_base(results).get(k), next((n["wl_s0"] for _j, n in ran if n.get("wl_s0")), None)
+    fill = next((n["wl_fill_ok"] for _j, n in ran if n.get("wl_fill_ok") is not None), None)
+    rows = [["Workload", n7.get("wl_name") or NA, "循序讀，100 % 讀" if rd else "循序寫，100 % 寫"],
+            ["fio 指令", show, ("測試時實際下的指令" if saved else "這輪沒有另存指令，用當輪設定還原") + "；省略輸出檔參數"
+             + (f"；runtime {o['runtime']} s 只是上限，時間到由工具停止" if o.get("runtime") and want else "")],
+            ["Block size", o.get("bs") or NA, "每筆 I/O 大小"],
+            ["Queue depth", o.get("iodepth") or NA, f"numjobs {o.get('numjobs') or '1（沒指定 = fio 預設）'}"],
+            ["I/O 引擎", f"{o.get('ioengine') or NA}，direct={o.get('direct') or '0'}",
+             "direct=1：不經過主機的檔案快取，量到的是碟" if o.get("direct") == "1" else ""],
+            ["範圍", f"{o.get('filename') or NA} 開頭 {size} GiB，重複跑" if size else f"{o.get('filename') or NA} 整顆（沒指定 size）",
+             "直接對碟讀寫，不經過檔案系統"]]
+    if rd:
+        rows.append(["開跑前準備", f"先循序寫 {WL_FILL_GB} GiB（128K、QD32）一次" + ("" if fill is not False else " → 沒有成功"),
+                     "沒寫過的區域碟會直接回 0、不讀 NAND，速度和耗電都不是真的" if fill is not False else "讀取速度可能不是真的"])
+    if secs:
+        rows.append(["每頻點時間", (f"設定 {want:g} s；" if want else "") + "實際 " + "–".join(dict.fromkeys(f"{x:.0f}" for x in (min(secs), max(secs)))) + " s",
+                     "noise 在 Workload 開始前就打開、停止後才關，全程都有 noise（Initial 不打）"])
+    rows += [["跟 Idle 的順序", "先 Idle（不跑 fio）擷取，再跑 Workload", f"fio 啟動後等 {WARMUP_S:g} s 才擷取波形和 FFT"],
+             ["效能怎麼算", "fio JSON 讀回：MB/s、IOPS、平均完成延遲", "整段 Workload 的平均；1 MB = 10^6 bytes"],
+             ["比較基準", (f"開跑前沒打 noise：{base:.0f} MB/s" + (f"（跑 {s0:.0f} s）" if s0 else "")) if base else "Initial（不打 noise）",
+              "不用 Initial 當基準：它跑滿整段時間，可能過熱降速" if base else "這輪沒有開跑前的基準"]]
+    return ("Test ID 7 · Workload 條件／設定（工具設定，非規範值）", list(WL_COND_HEAD), rows, {"wrap": {1, 2}})
+
+
+def wl_guide(caps):
+    """0.167：首頁「測試說明」的流程／注意（共用版面本來就有這兩格）→ [(鍵, 句子)]；Workload 沒跑 → []"""
+    t = wl_cond_table(caps, results_from_caps(caps))
+    if not t:
+        return []
+    c = {r[0]: r[1] for r in t[2]}
+    pre = [f"開跑前：{c['開跑前準備']}，再抓一組沒打 noise 的基準"] if "開跑前準備" in c else []
+    flow = pre + ["每個頻點：打 noise → Idle（不跑 fio）擷取波形和 FFT",
+                  f"noise 不關，跑 Workload「{c['Workload']}」（block size {c['Block size']}、QD {c['Queue depth']}、{c['I/O 引擎']}；{c['範圍']}）"
+                  + (f"，{c['每頻點時間']}" if "每頻點時間" in c else "") + f"；fio 啟動 {WARMUP_S:g} s 後再擷取一次",
+                  "Workload 還在跑時查 PCIe link 和 SMART → 停 fio、讀效能 → 關 noise → 再認碟"]
+    return [(f"流程 {i}", x) for i, x in enumerate(flow, 1)] + [
+        ("注意 1", f"Workload 效能只記錄、不判定。比較基準：{c['比較基準']}"),
+        ("注意 2", "碟溫超過 WCTEMP 會降速，變慢不一定是 noise 造成；看「每頻點 Workload 效能」表的過熱欄")]
+
+
+def perf_key(n7s):
+    """首頁「關鍵實測」：「Read 9764–10217 MB/s（最低 -4.4 %）」；同一頻點各輪的範圍，跟開跑前沒打 noise 比"""
+    k = next((wl_side(r) for r in n7s or [] if wl_side(r)), None)
+    v = [r["wl_perf"][k] for r in n7s or [] if wl_side(r) == k] if k else []
+    if not v:
+        return ""
+    b = perf_base(n7s).get(k)
+    return (f"{k.capitalize()} " + "–".join(dict.fromkeys(f"{x:.0f}" for x in (min(v), max(v)))) + " MB/s"
+            + (f"（{'最低 ' if len(v) > 1 else ''}{(min(v) / b - 1) * 100:+.1f} %）" if b else ""))
+
+
+PERF_ROUNDS = 10          # 每頻點效能表：10 輪以內每輪一欄，再多只列平均／最低（表才不會太寬）
+
+
+def perf_freq_table(results):
+    """0.167（12-18 使用者「報告會記錄每頻點 效能」）：一個頻點一列，各輪 MB/s、平均、最低、跟沒打 noise 比、延遲、碟溫
+    → (標題, 表頭, 列, 選項)；沒有效能 → None"""
+    SV, by = _SV(), {}
+    for r in results or []:
+        if wl_side(r):
+            by.setdefault((r.get("case"), r.get("freq_label")), []).append(r)
+    if not by:
+        return None
+    k = wl_side(next(iter(by.values()))[0])
+    base, n = perf_base(results).get(k), max(len(v) for v in by.values())
+    rounds = n if n <= PERF_ROUNDS else 0
+    head = (["Case", "Frequency"] + [f"第 {i + 1} 輪" for i in range(rounds)] + (["次數"] if not rounds else [])
+            + ["平均", "最低", "最低比沒打 noise", "平均延遲 µs", "結束時碟溫 °C（最高）", "過熱"])
+    rows = []
+    for (case, lab), rs in by.items():
+        v = [(r.get("wl_perf") or {}).get(k) for r in rs]
+        ok = [x for x in v if x]
+        if not ok:
+            continue
+        lat = [x for x in ((r.get("wl_perf") or {}).get(f"{k}_lat_us") for r in rs) if x]
+        tmp = [r["ssd_temp"] for r in rs if r.get("ssd_temp") is not None]
+        hot = [str(i + 1) for i, r in enumerate(rs) if r.get("ssd_hot")]
+        rows.append([f"{case:02d}" if case is not None else NA, SV.id7_freq_text(rs[0].get("freq_hz"), lab)]
+                    + ([f"{x:.0f}" if x else "—" for x in v] + ["—"] * (rounds - len(v)) if rounds else [len(ok)])
+                    + [f"{sum(ok) / len(ok):.0f}", f"{min(ok):.0f}", f"{(min(ok) / base - 1) * 100:+.1f} %" if base else NA,
+                       f"{sum(lat) / len(lat):.0f}" if lat else NA, f"{max(tmp):g}" if tmp else NA,
+                       ("第 " + "、".join(hot) + " 輪") if hot else "無"])
+    name = next((r.get("wl_name") for r in results if wl_side(r) and r.get("wl_name")), "")
+    return (f"Test ID 7 · 每頻點 Workload 效能（{name}；{k.capitalize()} MB/s；"
+            + (f"沒打 noise = 開跑前 {base:.0f} MB/s；" if base else "")
+            + "過熱 = 那一輪碟溫超過 WCTEMP，變慢可能是降速、不一定是 noise；只記錄不判定）", head, rows, {})
+
+
+def fix_perf_tables(tables, results):
+    """0.167：All in Test 正式表是照「寫」做的、基準用 Initial → 讀的時候「Sequential」表整張 N/A、降幅跟過熱的 Initial 比。
+    這裡只換這三張的內容（All in Test 的報告格式不動）：讀就填讀的數字；有開跑前基準就跟它比"""
+    base, k = perf_base(results), next((wl_side(r) for r in results or [] if wl_side(r)), None)
+    if not k:
+        return tables
+    SV, b, out = _SV(), base.get(k), []
+    for t, h, rows, o in tables:
+        if h == SV.ID7_XL_SW_HEAD and k == "read":
+            h, new = [x.replace("Write", "Read") for x in h], []
+            b_ = b or next(((r.get("wl_perf") or {}).get(k) for r in results if r.get("case") == 0), None)
+            for r, old in zip(results, rows):
+                v = (r.get("wl_perf") or {}).get(k)
+                bad = r.get("link_rec") == "FAIL" or r.get("cycle_rec") == "FAIL" or "失敗" in str(r.get("wl_note") or "")
+                new.append(list(old[:2]) + [round(v) if v else NA, f"{(v / b_ - 1) * 100:+.2f} %" if v and b_ else NA,
+                                            NA if not v else "Error" if bad else "No Error"])
+            rows = new
+            if b:
+                t = t.replace("fio JSON 讀回", "fio JSON 讀回；Degradation 跟開跑前沒打 noise 比")
+        elif h == SV.ID7_PERF_HEAD and b:
+            i = h.index("與 Initial 差 %")
+            h = [x if j != i else "與沒打 noise 差 %" for j, x in enumerate(h)]
+            rows = [[x if j != i else (f"{((r.get('wl_perf') or {})[k] / b - 1) * 100:+.1f} %" if (r.get("wl_perf") or {}).get(k) else NA)
+                     for j, x in enumerate(row)] for r, row in zip(results, rows)]
+        elif h == SV.ID7_PERF_SUM_HEAD and b:
+            h = [x.replace("Initial（不加干擾）", "沒打 noise（開跑前）") for x in h]
+            t = t.replace("Initial 對注入雜訊各 case", "開跑前沒打 noise 對注入雜訊各 case")
+            rows = SV.id7_perf_summary_rows([{"case": 0, "wl_perf": base}] + [r for r in results if r.get("case") != 0])
+        out.append((t, h, rows, o))
+    return out
 
 
 SUM_HEAD = ["Case", "Frequency", "注入", "VIN 實測 Vpp", "注入到位", "噪訊中 PCIe link", "Idle 相對 VIN 衰減最小",
             "Workload", "判定", "說明"]
+
+
+def inj_desc(r):
+    """報告「注入」：自動補償過的寫 T3AFG 實際輸出（不是寫目標 120 mVpp）"""
+    c = (r or {}).get("comp") or {}
+    if not c.get("out_v"):
+        return (r or {}).get("inj_text") or NA
+    return f"T3AFG 正弦 {c['out_v'] * 1e3:.0f} mVpp → VIN " + ("打到最大" if c.get("max") else f"目標 {r.get('inj_target_mv') or 0:g} mVpp")
+
+
+def vin_desc(r):
+    """報告「VIN 實測」：注入頻率成分（不含底噪）＋整體 max−min；舊資料沒有成分 → 只有整體"""
+    inj, vpp = (r or {}).get("vin_inj_mv"), (r or {}).get("vin_vpp_mv")
+    if inj is None:
+        return NA if vpp is None else f"{vpp:.1f} mVpp"
+    return f"{inj:.1f} mVpp" + ("" if vpp is None else f"（整體含底噪 {vpp:.0f}）")
+
+
+def conclusion_notes(results):
+    """報告結論要補的話（PASS 只代表 link／認碟沒掉，不代表注入量夠、也不代表跑過 Workload）→ [句子]"""
+    res = [r for r in results or [] if r.get("rec") != NA or r.get("comp")]
+    if not res:
+        return []
+    out = []
+    low = {}
+    for r in res:
+        v, t = r.get("vin_inj_mv"), r.get("inj_target_mv")
+        if v is not None and t and v < 0.9 * t:
+            low.setdefault((r.get("freq_label"), t), []).append(v)
+    if low:
+        t = next(iter(low))[1]
+        out.append(f"VIN 注入不到 {t:g} mVpp 的有 {len(low)} 個頻點（" + "、".join(f"{f} {min(v):.0f}" for (f, _t), v in low.items()) + " mVpp）")
+    lows = [r for r in res if r.get("vin_low")]
+    if lows:
+        v = min((r.get("vin_dc") or {}).get("Workload", {}).get("mean") or 99 for r in lows)
+        out.append(f"Workload 時 VIN 平均低於 −5 % 的有 {len(lows)} 點（最低 {v:.3f} V，供電線壓降）")
+    if not any(r.get("wl_perf") for r in res):
+        why = next((str(r["wl_note"]).split("：", 1)[-1] for r in res if r.get("wl_note")), "")
+        out.append("只驗證 Idle，Workload 沒有跑" + (f"（{why}）" if why else ""))
+    return out
 
 
 def summary_rows(results):
@@ -864,12 +1765,12 @@ def summary_rows(results):
     for r in results:
         idle = (r.get("phases") or {}).get("Idle") or {}
         w = worst_atten(idle.get("ffts"))
-        p = r.get("wl_perf") or {}
-        wl = (f"Write {p['write']:.0f} MB/s" if p.get("write") else "") or (r.get("wl_note") or NA)
+        wl = wl_text(r)
+        if r.get("wl_s") and wl_side(r):
+            wl += f"（{r['wl_s']:.0f} s）"
         rows.append([f"{int(r['case']):02d}" if r.get("case") is not None else NA,
                      SV.id7_freq_text(r.get("freq_hz"), r.get("freq_label")),
-                     r.get("inj_text") or NA,
-                     NA if r.get("vin_vpp_mv") is None else f"{r['vin_vpp_mv']:.1f} mVpp",
+                     inj_desc(r), vin_desc(r),
                      r.get("inj_ok") or NA, r.get("link_disp") or NA,
                      NA if w is None else f"{w[1]} {w[0]:.1f} dB", wl, r.get("rec") or NA, r.get("notes") or ""])
     return rows
@@ -882,11 +1783,23 @@ def report_tables(caps, log=None):
         return []
     out = [("Test ID 7 · Noise on VIN 總表（每個頻點：注入、VIN 實測、噪訊中 PCIe link、各 rail 相對 VIN 衰減、Workload）",
             list(SUM_HEAD), summary_rows(res), {"verdict_col": 8, "wrap": {2, 9}})]
+    out += [t for t in (wl_cond_table(caps, res), perf_freq_table(res)) if t]
+    rr_ = ref_rows(res)
+    if rr_:
+        out.append(("Test ID 7 · 有／無 noise 比對（無 noise → 有 noise；Idle 比 Idle、Workload 比 Workload；無 noise = 開跑前 3 次平均，最低取 3 次最低；Vp-p 單位 mV；只記錄不判定）",
+                    list(REF_HEAD), rr_, {}))
     try:                                                # 同 All in Test plpspecs 報告：正式表 → 結果表前兩張 → FFT 表
         SV = _SV()
         out += [(t, h, rr, {}) for t, h, rr in SV.id7_official_tables(res)]
         out += [tuple(x) if len(x) == 4 else tuple(x) + ({},) for x in SV.id7_report_tables(res)[:2]]
         out += [tuple(x) if len(x) == 4 else tuple(x) + ({},) for x in SV._id7_fft_table(res)]
+        if any("Read" in str(r.get("wl_name")) for r in res):  # 0.164：Workload 是讀 → 「Sequential Write script」標題照實寫
+            out = [(t.replace("Sequential Write script", WL_READ_NAME), h, rr, o) for t, h, rr, o in out]
+        out = fix_perf_tables(out, res)
+        if any(r.get("base_wl") for r in res):                # 0.161：Workload 段的基準不再是「沒跑 Workload」那一份 → 標題照實寫
+            fix = (("打 noise 前、沒跑 Workload；", "打 noise 前、Idle；"),
+                   ("Workload 段含 Workload 本身的漣波", "Workload 段跟「有跑 Workload、沒打 noise」的原始 FFT 比"))
+            out = [(functools.reduce(lambda t_, ab: t_.replace(*ab), fix, t), h, rr, o) for t, h, rr, o in out]
     except Exception as e:  # noqa: BLE001
         if log:
             log(f"⚠ Test ID 7 All in Test 正式表失敗：{type(e).__name__}: {e}")
@@ -1129,22 +2042,28 @@ def run_begin(cap):
     vin = vin_of(p)
     sup, ch = vin_supply(p, ch0)
     ch = ch or ch0
-    st = {"p": p, "ch": ch, "vin": vin, "mb": sup == "mb", "tb": {}, "base": None, "skip": tuple(), "lim": atten_limit(p),
+    st = {"p": p, "ch": ch, "vin": vin, "mb": sup == "rb", "rb": sup == "rb", "tb": {}, "base": None, "skip": tuple(), "lim": atten_limit(p),
           "freqs": [f for _n, f, _l in cases(p) if f], "dwell": dwell_s(p), "wl": wl_on(p), "fg_on": False, "n6705_sin": False,
           "brd": board_ch(p), "brd_gap": board_gap(p), "brd_on": None, "fft": None, "results": []}
     cap._n7 = st
     sel = [int(i) for i in ((cap.cfg.get("arb") or {}).get("cases") or [])]
     cs = tid_cases(p)
     use = [cs[i] for i in sel if 0 <= i < len(cs)] or cs
+    st["cal"] = cal_mode(p)
+    miss = cal_missing(use, p)
+    if miss:
+        raise RuntimeError(cal_missing_text(miss))
     srcs = {c["src"] for c in use} - {None}
     cap.log(f"〰 Test ID 7 Noise on VIN：{len(use)} 個頻點（{'、'.join(c['freq_label'] for c in use[:8])}"
             f"{'…' if len(use) > 8 else ''}）；{freq_line(p)}；每頻點停留 {st['dwell']:g} s；"
-            f"{'每個頻點 Idle 後再跑 Workload（fio ' + WL_NAME + '）' if st['wl'] else '只量 Idle（不跑 Workload）'}；"
+            f"{'每個頻點 Idle 後再跑 Workload（fio ' + wl_name(p) + (f'，noise 全程 {wl_secs(p):g} s' if wl_secs(p) else '') + '）' if st['wl'] else '只量 Idle（不跑 Workload）'}；"
             + (f"FFT 相對 VIN 衰減下限 {st['lim']:g} dB" if st['lim'] else "FFT 只記錄不判定"))
     fg = getattr(cap, "fg", None)
     if "fgen" in srcs:
         if fg is None or not fg.wait_up(15.0, cap.stop_evt):
             raise RuntimeError("Test ID 7：這些頻點要用訊號產生器 T3AFG 注入，但 T3AFG 沒有連線（① 儀器連線 → T3AFG）")
+    if st["rb"] and st["brd"] is None:
+        raise RuntimeError("Test ID 7：VIN 由 ripple board 供電時，「AC ripple board relay CH」不能填 0（要用它開 DUT 的電）")
     if fg is not None and fg.up:
         try:
             fg.call(lambda d: d.output(False))
@@ -1155,47 +2074,99 @@ def run_begin(cap):
         if getattr(cap, "board_fn", None) is None:
             raise RuntimeError(f"Test ID 7：AC ripple board relay 設 CH{st['brd']}，但沒有 USB 繼電器可用（④ 測試主機／繼電器沒連；"
                                "不控制請把「AC ripple board relay CH」填 0）")
-        cap.log(f"AC ripple board relay CH{st['brd']}（COM–NO，吸合 = ON）：T3AFG 注入的頻點 ripple board 先開、{st['brd_gap']:g} s 後 "
-                f"T3AFG 輸出 ON；關的時候 T3AFG 先關、{st['brd_gap']:g} s 後 ripple board 關；N6705 注入、Initial 不開")
+        cap.log(f"AC ripple board relay CH{st['brd']}（COM–NO，吸合 = ON）：" + ("整輪保持吸合供 DUT VIN，只開關 T3AFG" if st["rb"] else f"T3AFG 注入的頻點 ripple board 先開、{st['brd_gap']:g} s 後 "
+                f"T3AFG 輸出 ON；關的時候 T3AFG 先關、{st['brd_gap']:g} s 後 ripple board 關；N6705 注入、Initial 不開"))
         if cap.stop_evt.wait(st["brd_gap"]):              # 剛關 T3AFG → 隔一段再關 ripple board（同關的順序）
             pass
-        _board(cap, st, False, why="開始前確認 OFF")
+        if not st["rb"]:                                  # ripple board 供電：可能正在供 DUT，不先關
+            _board(cap, st, False, why="開始前確認 OFF")
     else:
         cap.log("AC ripple board relay：0（不控制）")
-    if "fgen" in srcs:
+    if "fgen" in srcs and not st["rb"]:
         cap.log("⚠ " + getattr(_SV(), "ID7_BOARD_DC_NOTE", "AC ripple board 輸出自帶 DC，跟 N6705 並聯會把 ripple 壓小"))
     for ln in (cap.links["master"], cap.links["slave"]):
         try:
             st["tb"][ln.model] = (ln.q("TIME_DIV?"), ln.q("TRIG_DELAY?"))
-            ln.w(f"TIME_DIV {TDIV_S:g}")
+            ln.w(f"TIME_DIV {tdiv_s(p):g}")
         except Exception as e:  # noqa: BLE001
             cap.log(f"⚠ {ln.model} 時基設定失敗：{e}")
-    cap.log(f"兩台示波器時基 {TDIV_S * 1e3:g} ms/div（同 All in Test Test ID 7；畫面 {TDIV_S * 10 * 1e3:g} ms；"
+    cap.log(f"兩台示波器時基 {tdiv_s(p) * 1e3:g} ms/div（畫面 {tdiv_s(p) * 10 * 1e3:g} ms；"
             "要看到 20 MHz 取樣率要 ≥ 40 MS/s）")
     mem_setup(cap, st)
-    fft_setup(cap, st)
+    if not st["cal"]:
+        v_setup(cap, st)
+        fft_setup(cap, st)
     _run_info_fix(cap)
-    if st["mb"]:                                       # 12-16「驗證 m2 時，還是 vin 要來自主機板」
-        if cap.psu is not None and cap.psu.up:          # N6705 不供 VIN：② 輸出通道關掉（不跟主機板搶；轉接板沒切到主機板供電會認不到碟）
-            try:
-                cap.psu.call(lambda d: N.abort(d, [ch0], output_off=True))
-            except Exception as e:  # noqa: BLE001
-                cap.log(f"⚠ N6705 CH{ch0} 關輸出失敗：{e}")
-        cap._arb_end.pop(ch0, None)
-        cap.log(f"VIN 由主機板供電（{'M.2 槽 3.3 V' if vin < 6 else '主機板／背板'}；N6705 CH{ch0} 輸出 OFF、整輪不輸出）："
-                "T3AFG 經 AC ripple board 把正弦疊到主機板的 VIN 上；測試主機開著，DUT 跟主機一起有電")
+    if st["rb"]:
+        _rb_on(cap, st, ch0)
     elif cap.psu is not None and cap.psu.up:
         v = cap.psu.call(lambda d: N.set_dc(d, ch, vin, output=True))
         cap._arb_end[ch] = vin
         cap.log(f"N6705 CH{ch} VIN {vin:g} V DC 輸出 ON" + (f"（讀回 {v:.3f} V）" if v is not None else "")
                 + "：Test ID 7 整輪 DUT 一直有電、測試主機開著；T3AFG 經 AC ripple board 把正弦疊到 VIN 上")
     nv = getattr(cap, "_nv", None)
+    if st["cal"] and nv is not None:                      # DUT 拔開：不認碟、不救主機
+        nv.cfg = dict(nv.cfg or {}, on=False)
+        cap.log("空載校正：DUT 拔開 → 這一輪不認碟、不碰測試主機")
     if nv is not None and (getattr(nv, "n", None) or {}).get("remove_first"):
         nv.n["remove_first"] = False                  # 噪訊中認碟：fio 可能在跑、DUT 一直有電 → 不先把碟從 PCIe 樹移除
         cap.log("Test ID 7：噪訊中主機開著認碟不勾「rescan 前先移除」（Workload 在跑，只 rescan＋讀 link）")
     bus = sim_bus(cap)
     if bus is not None:
-        bus.steady = {"vin": vin, "noise": None}
+        bus.steady = {"vin": vin, "noise": None, "ripple_out": st["cal"]}
+    if not st["cal"]:
+        watch_start(cap, st)
+
+
+def _rb_on(cap, st, ch):
+    """0.153 VIN 由 ripple board 供電：N6705 輸出 OFF → 等 1 s → relay 吸合（兩路 3.3 V 不能並聯）"""
+    from . import n6705 as N
+    if cap.psu is None or not cap.psu.up:
+        raise RuntimeError("Test ID 7：VIN 由 ripple board 供電，但 N6705 沒連線 → 無法確認它已經關掉（兩路 3.3 V 不能並聯）")
+    cap.psu.call(lambda d: N.abort(d, [ch], output_off=True))
+    cap._arb_end.pop(ch, None)
+    cap.stop_evt.wait(RB_CHECK_S)                         # N6705 輸出電容放掉再接另一路
+    cap.log(f"N6705 CH{ch} 輸出 OFF（整輪不輸出）→ AC ripple board 單獨供 DUT VIN；N6705 的線不要再接在 VIN 上，轉接板不要切到主機板供電")
+    if not _board(cap, st, True, why="空載校正，DUT 要拔開" if st.get("cal") else "供 DUT VIN，整輪保持吸合"):
+        raise RuntimeError("Test ID 7：AC ripple board relay 開不了 → DUT 沒有電")
+
+
+RB_CHECK_S = 1.0
+RB_TOL = 0.05            # VIN 平均超出標稱 ±5 % → 停止（M.2 3.3 V ±5 %；ripple board 帶不動或設錯電壓）
+
+
+RB_LOW_WL = 0.10         # 0.165（12-17 使用者同意）：Workload 時低邊放寬到 −10 % 才停，−5～−10 % 只警告、記在結果；高邊照舊 +5 %
+
+
+def vin_low(st, m):
+    """Workload 時 VIN 平均低於標稱 −5 %（還沒到停止線）→ 說明；沒有 → None"""
+    if m is None or m >= st["vin"] * (1 - RB_TOL):
+        return None
+    return f"VIN 平均 {m:.3f} V 低於 {st['vin']:g} V −{RB_TOL * 100:g} %（{st['vin'] * (1 - RB_TOL):.3f} V）：ripple board 到 DUT 的線壓降，供電低於規格"
+
+
+def rb_vin_check(st, waves_named, wl=False):
+    """ripple board 供電：這次擷取的 VIN 平均在標稱 ±5 % 內？→ 說明；不合 → RuntimeError（停止，保護 DUT）；量不到 VIN → RuntimeError"""
+    w = (waves_named or {}).get("VIN")
+    if w is None:
+        raise RuntimeError("Test ID 7：VIN 由 ripple board 供電，但 6104B C1 VIN 沒開 → 看不到電壓，停止")
+    m = float(np.mean(w[1]))
+    low = RB_LOW_WL if wl else RB_TOL
+    if m > st["vin"] * (1 + RB_TOL) or m < st["vin"] * (1 - low):
+        raise RuntimeError(f"Test ID 7：ripple board 供的 VIN 平均 {m:.3f} V，超出 {st['vin']:g} V +{RB_TOL * 100:g}／−{low * 100:g} % → 停止"
+                           "（板子帶不動 DUT 電流，或輸出電壓不對）")
+    return m
+
+
+def rb_cycle(cap):
+    """重開主機時 DUT 也斷電再上電：ripple board OFF → 停 off_s（PLP 放電）→ ON"""
+    st = cap._n7
+    hold = float((cap.cfg.get("arb") or {}).get("off_s", 5.0))
+    if not _board(cap, st, False, why="重開主機：DUT 斷電"):
+        return "ripple board 關不掉，DUT 沒斷電"
+    cap.stop_evt.wait(hold)
+    _board(cap, st, True, why="重開主機：DUT 上電")
+    return f"⏬ 主機斷電期間 DUT 也上下電：ripple board OFF {hold:g} s → ON"
 
 
 def _run_info_fix(cap):
@@ -1207,7 +2178,7 @@ def _run_info_fix(cap):
         with open(p, encoding="utf-8") as f:
             ri = json.load(f)
         ri["trig"] = "不等觸發：每個頻點注入中兩台 arm → 主強制擷取（FRTR，AUX OUT 帶輔一起）"
-        ri["timebase"] = f"{TDIV_S * 1e3:g} ms/div（兩台；Test ID 7 固定，跑完還原）"
+        ri["timebase"] = f"{tdiv_s(cap._n7['p']) * 1e3:g} ms/div（兩台；Test ID 7 欄位「時基」，跑完還原）"
         with open(p, "w", encoding="utf-8") as f:
             json.dump(ri, f, ensure_ascii=False, indent=1)
     except Exception:  # noqa: BLE001
@@ -1215,14 +2186,27 @@ def _run_info_fix(cap):
 
 
 def run_end(cap):
-    """結束（含停止／錯誤）：T3AFG 輸出 OFF、N6705 停正弦回 VIN DC、時基還原、示範 SimBus 回一般模式"""
+    """結束（含停止／錯誤）：T3AFG 輸出 OFF、（0.153 ripple board 供電：relay 保持吸合，DUT 繼續有電）N6705 停正弦回 VIN DC、時基還原、示範 SimBus 回一般模式"""
     from .capture import _num
     st = getattr(cap, "_n7", None) or {}
+    watch_stop(st)
     _inject_off(cap, st, why="結束")
-    if st.get("brd") is not None and st.get("brd_on") is not False:   # 狀態不確定（開始前關失敗等）→ 結束再關一次
+    if st.get("cal"):                                     # 空載校正完 → 關 ripple board，才可以把線接回 DUT
+        time.sleep(st.get("brd_gap", BRD_GAP_DEF))
+        if _board(cap, st, False, why="空載校正結束"):
+            cap.log("空載校正結束：ripple board 已關 → 可以把 ripple out 接回 DUT VIN；「空載校正」改回 0 再跑正式測試")
+    elif st.get("rb"):
+        if st.get("brd_on"):
+            cap.log(f"AC ripple board relay CH{st['brd']} 保持吸合：DUT 繼續有電（要斷電或改線前，請先關主機、再關 ripple board）")
+    elif st.get("brd") is not None and st.get("brd_on") is not False:   # 狀態不確定（開始前關失敗等）→ 結束再關一次
         _board(cap, st, False, why="結束確認 OFF")
+    try:
+        view_end(cap, st)
+    except Exception as e:  # noqa: BLE001
+        cap.log(f"⚠ 6104B 小時基還原失敗：{e}")
     fft_restore(cap, st)
     mem_restore(cap, st)
+    v_restore(cap, st)
     for ln in (cap.links["master"], cap.links["slave"]):
         tb = (st.get("tb") or {}).get(ln.model)
         if not tb:
@@ -1287,7 +2271,7 @@ def _inject_off(cap, st, why="", res=None):
             t_fg_off = time.monotonic()
         except Exception as e:  # noqa: BLE001
             cap.log(f"⚠ T3AFG 關輸出失敗（{why}）：{e} — 請手動關 T3AFG 輸出")
-    if st.get("brd_on"):                                   # 12-16：T3AFG 先關 → 間隔 → ripple board 關（停止中也照等，不搶快）
+    if st.get("brd_on") and not st.get("rb"):              # 0.153：ripple board 供電時不能關；12-16：T3AFG 先關 → 間隔 → ripple board 關（停止中也照等，不搶快）
         if t_fg_off is not None:
             time.sleep(max(0.0, st.get("brd_gap", BRD_GAP_DEF) - (time.monotonic() - t_fg_off)))
         if _board(cap, st, False, why=why) and res is not None and t_fg_off is not None:
@@ -1315,13 +2299,18 @@ def _inject_on(cap, st, case, res):
         return False
     p = st["p"]
     if src == "fgen":
+        cp = cal_point(f, p)
+        if cp == {}:                                  # run_begin 已擋；跑到一半校正檔被刪／改 → 不亂打
+            res["na"] = f"{case['freq_label']} 沒有空載校正值 → 不注入（N/A）"
+            return False
         try:
-            out = fg_out_vpp(p, vpp)
+            learned = (st.get("comp_out") or {}).get(f) if comp_on(p) else None      # 第 2 輪起直接從上一輪補好的振幅開始
+            out = float(cp["out_v"]) if cp else learned or fg_out_vpp(p, vpp)
         except ValueError as e:                      # 注入增益太小 → 要的輸出超過 T3AFG 安全上限：這個頻點不注入
             res["na"] = f"{e} → 不注入（N/A）"
             return False
         cap.fg.call(lambda d: d.program(f, out))
-        if st.get("brd") is not None:                      # 12-16：ripple board 先開 → 間隔 0.5 s → T3AFG 輸出 ON
+        if st.get("brd") is not None and not st.get("rb"): # 12-16：ripple board 先開 → 間隔 0.5 s → T3AFG 輸出 ON
             _board(cap, st, True, why=f"{case['freq_label']} 注入前")
             t_b = time.monotonic()
             if cap.stop_evt.wait(st["brd_gap"]):
@@ -1329,9 +2318,13 @@ def _inject_on(cap, st, case, res):
                 raise Stopped()
         cap.fg.call(lambda d: d.output(True))
         st["fg_on"] = True
-        if st.get("brd") is not None:
+        res["fg_out_v"] = out
+        if st.get("brd") is not None and not st.get("rb"):
             res["board"] = {"ch": st["brd"], "gap_s": st["brd_gap"], "on_gap_s": round(time.monotonic() - t_b, 3)}
-        cap.log(f"T3AFG 正弦 {case['freq_label']}（{f:g} Hz）{out * 1e3:g} mVpp 輸出 ON（VIN 目標 {vpp * 1e3:g} mVpp ÷ 增益 {gain(p):g}）")
+        cap.log(f"T3AFG 正弦 {case['freq_label']}（{f:g} Hz）{out * 1e3:g} mVpp 輸出 ON（"
+                + (f"空載校正 {cp['meas_mv']:.1f} mVpp，{cp.get('time', '')}" if cp else f"VIN 目標 {vpp * 1e3:g} mVpp ÷ 增益 {gain(p):g}") + "）")
+        if cp:
+            res["cal"] = dict(cp)
         return True
     cfg = arb_cfg(st["ch"], p, f, "n6705", vpp)
     from u2core.robust import EnvError, InstrumentLost
@@ -1376,6 +2369,7 @@ def _shot(cap, seq, phase, folder, wpre, prog, main=False, save=True):
     from .capture import SLAVE_WAIT_S, Stopped, TriggerTimeout, arm_single, pretrig_s, wait_idle, wait_trig
     c = cap.cfg
     ms, ss = cap.links["master"], cap.links["slave"]
+    view_end(cap, getattr(cap, "_n7", None))
     prog("arming", msg=f"{phase}：兩台 arm → 強制擷取")
     arm_single(ss, cap.stop_evt)
     arm_single(ms, cap.stop_evt)
@@ -1406,6 +2400,8 @@ def _shot(cap, seq, phase, folder, wpre, prog, main=False, save=True):
             t, y, meta, raw = cap._read_wave(ln, ch, nm, seq)
             waves[(ln.model, ch)] = (t, y)
             raws[(ln.model, ch)] = (raw, meta, nm)
+            if not getattr(getattr(ln, "dev", None), "sim", False):
+                gain_jump(cap, ln.model, ch, nm, (meta or {}).get("gain"))
     if not save:
         return waves, files, pngs, None, t_trig, s_ok
     tag = "" if main else f"{phase}_"
@@ -1435,7 +2431,7 @@ VIN_BACK_S = 3.0          # N6705 VIN 被關掉後補回 → 等 DUT 上電再�
 
 def _vin_back(cap, st, seq):
     """0.146：N6705 供 VIN 時（U.2），中途 PWR_SW 救主機會把 N6705 設 0 V（_dut_zero_now，主機斷電時 DUT 先斷電）
-    → 之後的頻點 DUT 都沒電。每個頻點開始前看 N6705 該通道是不是還在 VIN，不是就補回 DC、等 VIN_BACK_S。主機板供電不動"""
+    → 之後的頻點 DUT 都沒電。每個頻點開始前看 N6705 該通道是不是還在 VIN，不是就補回 DC、等 VIN_BACK_S。ripple board 供電不動"""
     if st.get("mb") or cap.psu is None or not getattr(cap.psu, "up", True):
         return False
     ch, vin = st["ch"], st["vin"]
@@ -1478,11 +2474,14 @@ def run_case(cap, seq, n_tot):
     tgt = case["vpp_v"] * 1e3 if case["vpp_v"] else None
     res = {"case": int(case["case"]), "freq_hz": case["freq_hz"], "freq_label": case["freq_label"], "point": case["point"],
            "rec": NA, "notes": "", "phases": {}, "skip": list(st.get("skip") or ()), "inj_src": case["src"],
-           "inj_target_mv": tgt, "inj_text": "不注入（基準）" if case["freq_hz"] is None else src_text(case["src"], case["vpp_v"] or 0),
-           "vin_src": ("主機板供電（N6705 不輸出）" if st.get("mb") else f"N6705 CH{st['ch']} DC {st['vin']:g} V"),
-           "wl_name": WL_NAME if st["wl"] else "Idle"}
+           "inj_target_mv": tgt, "inj_text": "不注入（基準）" if case["freq_hz"] is None else src_text(case["src"], case["vpp_v"] or 0)
+           + ("（自動補償到最大）" if comp_max(p) and case["src"] == "fgen" else "") + ("（空載校正）" if st.get("cal") or cal_point(case["freq_hz"], p) else ""),
+           "vin_src": ("DUT 拔開（空載校正，只量 ripple out）" if st.get("cal") else "AC ripple board 單獨供電（N6705 不輸出）" if st.get("rb") else f"N6705 CH{st['ch']} DC {st['vin']:g} V"),
+           "wl_name": wl_name(p) if st["wl"] else "Idle"}
     folder = os.path.join(cap.run_dir, cap._seq_folder(seq))
     os.makedirs(folder, exist_ok=True)
+    if st.get("cal"):
+        return cal_case(cap, seq, n_tot, case, de, res, folder, prog)
     pre = f"{seq:04d}_"
     wpre = pre + cap._file_tag(seq)
     tag = f"Case {de['case']} {de['case_label']}"
@@ -1491,55 +2490,74 @@ def run_case(cap, seq, n_tot):
     try:
         _vin_back(cap, st, seq)
         baseline(cap, st, seq, prog)                        # 0.150：第一個頻點前抓原始 FFT（之後直接回）
+        res["ref"], res["base_wl"] = st.get("ref") or {}, bool(st.get("base_wl"))
+        res["busy"] = idle_wait(cap, st, prog, seq, tag) if case["freq_hz"] and not res.get("cal") else ""      # 0.166
         injected = _inject_on(cap, st, case, res)
         if res.get("na"):
             cap.log(f"〰 第 {seq} 次 {tag}：{res['na']}")
+        if injected and case["src"] == "fgen" and comp_on(p) and not res.get("cal"):
+            compensate(cap, st, case, res, prog, seq, tag)
         prog("waiting", msg=f"{tag}：{'注入中，' if injected else ''}停留 {st['dwell']:g} s")
         if cap.stop_evt.wait(st["dwell"]):
             raise Stopped()
         phases = [("Idle", True)] + ([("Workload", False)] if st["wl"] else [])
         for ph, main in phases:
             if ph == "Workload":
-                host, why = _host(cap)
-                if host is not None:
-                    devs = wl_devs(getattr(cap, "_n7_nv", None) or getattr(cap, "_pre_nvme", None))
-                    if not devs:                           # 還沒認過碟（開始前沒認碟）→ 直接列一次
-                        try:
-                            from . import nvmehost as NH
-                            devs = wl_devs({"drives": NH.list_drives(host)})
-                        except Exception as e:  # noqa: BLE001
-                            cap.log(f"⚠ Workload 找碟失敗：{e}")
-                    ok, why = wl_start(host, devs, log=cap.log)
-                else:
-                    ok = False
+                host, ok, why = wl_begin(cap)
                 if not ok:
                     res["wl_note"] = why
                     res["phases"][ph] = {"note": why}
                     cap.log(f"〰 第 {seq} 次 {tag} · Workload：{why} → Workload 段 N/A")
                     continue
-                res["wl_started"] = True
+                res["wl_started"], res["_t_wl"] = True, time.monotonic()
                 if cap.stop_evt.wait(WARMUP_S):
                     raise Stopped()
             waves, fl, pngs, stack, t_trig, s_ok = _shot(cap, seq, ph, folder, wpre, prog, main=main)
             fs_check(cap, st, waves)
             files += fl
-            sigs = named(waves, c["chans"], ms.model, ss.model)
+            sigs = drop_bad(cap, named(waves, c["chans"], ms.model, ss.model), res, ph)
+            sigs = drop_shift(cap, sigs, (st.get("ref") or {}).get(ph) or (st.get("ref") or {}).get("Idle"), res, ph)
+            if sigs.get("VIN") is not None:                     # 0.158：DUT 寫入時 VIN 會被拉低，記下來才看得出餘量
+                y_ = np.asarray(sigs["VIN"][1], float)
+                vdc = {"mean": round(float(y_.mean()), 4), "min": round(float(y_.min()), 4), "max": round(float(y_.max()), 4)}
+                res.setdefault("vin_dc", {})[ph] = vdc
+                cap.log(f"第 {seq} 次 {tag} · {ph}：DUT VIN 平均 {vdc['mean']:.3f} V（{vdc['min']:.3f}–{vdc['max']:.3f} V）")
+            if st.get("rb"):
+                low_ = vin_low(st, rb_vin_check(st, sigs, wl=ph == "Workload" or bool(st.get("busy"))))
+                if low_:
+                    res["vin_low"] = low_
+                    cap.log(f"⚠ 第 {seq} 次 {tag} · {ph}：{low_} → 只警告，不停")
+            pf = p_freq(cap, sigs, s_ok)
             d = measure(sigs, case["freq_hz"] if injected else None, skip=st.get("skip"), limit_db=st.get("lim"),
-                        base=st.get("base") if injected else None, scope=read_scope(cap, st, s_ok))
+                        base=(st.get("base_wl") if ph == "Workload" else st.get("base")) if injected else None,
+                        scope=read_scope(cap, st, s_ok))
+            res.setdefault("levels", {})[ph] = levels(sigs)
             if st.get("fft"):                                         # 示波器 FFT 疊圖（Zoom 到注入頻率；All in Test 同一張）
                 c_ = st["fft"]
                 files += [x for _c, x in c_["F"].shot_plan(c_["devs"], c_["items"], d["ffts"], case["freq_hz"] if injected else None,
                                                            folder, f"{wpre}{ph}", log=cap.log)]
+            if injected:                                              # FFT 都讀完了才切小時基（示波器停在這張給人看）
+                vp, vf = view_shot(cap, st, case["freq_hz"], folder, f"{wpre}{ph}_VIN_VBUS放大", seq, f"第 {seq} 次 {tag} · {ph}：")
+                files += vp
+                d["freq_view"] = vf
             spng = spectrum_png(os.path.join(folder, f"{wpre}FFT_{ph}.png"), sigs, case["freq_hz"] if injected else None,
                                 title=f"#{seq} Test ID 7 {tag} · {ph}（本機 FFT）", ffts=d["ffts"])
             if spng:
                 files.append(spng)
             d["sync"] = getattr(cap, "_n7_sync", "")
+            d["freq"] = pf
+            if pf:
+                cap.log(f"第 {seq} 次 {tag} · {ph}：{freq_text(pf)}")
+            v_fix(cap, st, sigs)
             res["phases"][ph] = d
             cap.log(f"〰 第 {seq} 次 {tag} · " + phase_text(ph, d))
+            if injected and (st.get("ref") or {}).get(ph):
+                cap.log(f"第 {seq} 次 {tag} · " + ref_text(ph, res["levels"][ph], st["ref"][ph]))
             if main:
                 out_main, waves_main, pngs_main, t0, s_ok0 = stack, waves, pngs, t_trig, s_ok
                 res["vin_vpp_mv"] = vin_vpp(sigs)
+                if injected and sigs.get("VIN") is not None:
+                    res["vin_inj_mv"] = inj_vpp(sigs["VIN"][0], sigs["VIN"][1], case["freq_hz"])
                 try:
                     from . import figs as FG
                     wp = os.path.join(folder, f"{wpre}波形.png")
@@ -1548,6 +2566,8 @@ def run_case(cap, seq, n_tot):
                     files.append(wp)
                 except Exception as e:  # noqa: BLE001
                     cap.log(f"⚠ 第 {seq} 次波形圖失敗：{type(e).__name__}: {e}")
+        if res.get("wl_started"):                          # 0.164：noise 開著把 Workload 跑滿，最後才查 link
+            res["wl_s"] = round(wl_hold(cap, st, res["_t_wl"], prog, tag), 1)
         # 噪訊中（關注入前）主機開著 rescan 認碟：PCIe link、SMART——只看、不救（0.149：同 All in Test 噪訊中查 link）
         cap._env_snap(seq)
         if cap._nv is not None and cap._nv.enabled:
@@ -1560,8 +2580,11 @@ def run_case(cap, seq, n_tot):
             h_ = host or _host(cap)[0]
             perf, note = wl_stop(h_) if h_ is not None else (None, "測試主機斷線，讀不到 fio 結果")
             res["wl_perf"], res["wl_note"] = perf, note
+            res["wl_perf0"], res["wl_s0"] = st.get("wl_perf0"), st.get("wl_s0")
+            res["wl_cmd"], res["wl_fill_ok"] = getattr(cap, "_n7_cmd", None), getattr(cap, "_n7_fill", None)
             res.pop("wl_started", None)
-            cap.log(f"〰 第 {seq} 次 {tag} · Workload 結束 → {perf if perf else note}")
+            sec = time.monotonic() - res.pop("_t_wl", time.monotonic())
+            cap.log(f"〰 第 {seq} 次 {tag} · Workload 結束（跑了 {sec:.0f} s{'，noise 全程開著' if st.get('fg_on') else ''}）→ {perf if perf else note}")
         _inject_off(cap, st, why=f"第 {seq} 次", res=res)
     # ---- 0.149（12-17 使用者：「其他流程統一」，同 All in Test 0.334）：注入關掉後主機開著 rescan 認碟；
     # 認不到 → link reset → 還是認不到 → 照「認不到時」：PWR_SW 重開主機（OS 關機 → PWR_SW 開機）跑下一個頻點／停止
@@ -1588,18 +2611,27 @@ def run_case(cap, seq, n_tot):
             fails.append(f"噪訊中 {link_disp.replace('FAIL — ', '')}")
         if cyc == "FAIL":
             fails.append(cyc_note)
-    vmv = res.get("vin_vpp_mv")
+    vmv = res.get("vin_inj_mv")                            # 0.154：看注入頻率的成分，不看整體 Vpp（底噪 30–50 mVpp 會讓沒打進去的也算到位）
     if tgt is not None and not res.get("na"):
         if vmv is None:                                    # 0.152（12-17 實機：C1–C3 關掉還判 PASS）：量不到 VIN = 不知道有沒有打進去
             res["inj_ok"] = "ERROR（VIN 量不到：示波器通道沒開）"
             res["env"] = "VIN 量不到（6104B C1 沒開），無法確認注入有沒有到位"
             notes.append(res["env"] + "（測試環境，不是 DUT FAIL）")
+        elif res.get("cal"):                               # 0.154：空載校正的頻點，VIN 上剩多少由 DUT 電容決定 → 只記錄
+            res["inj_ok"] = f"空載校正 {res['cal']['meas_mv']:.0f} mVpp（接 DUT 後 VIN 注入成分 {vmv:.1f} mVpp，只記錄）"
+            notes.append(res["inj_ok"])
+        elif (res.get("comp") or {}).get("max"):            # 0.156 打到最大：沒有目標，只記錄
+            res["inj_ok"] = f"最大 {vmv:.1f} mVpp（整體 {res.get('vin_vpp_mv') or 0:.0f} mVpp；{res['comp']['text']}）"
+            notes.append(res["inj_ok"])
         else:
             ok_i, why = inject_check(vmv, tgt)
-            res["inj_ok"] = ("到位" if ok_i else "ERROR") + f"（{why}）"
+            cm = res.get("comp")
+            res["inj_ok"] = ("到位" if ok_i else "ERROR") + f"（{why}" + (f"；{cm['text']}" if cm else "") + "）"
+            if cm and cm.get("stop"):
+                notes.append(f"補償沒到 {tgt:g} mVpp：{cm['stop']}，VIN 注入成分 {vmv:.1f} mVpp")
             if not ok_i:
-                notes.append(f"VIN 實測 {vmv:.1f} mVpp：{why}（測試環境，不是 DUT FAIL）")
-                res["env"] = f"VIN 實測 {vmv:.0f} mVpp，注入不到位（目標 {tgt:g} mVpp）"
+                notes.append(f"VIN 實測 注入成分 {vmv:.1f} mVpp：{why}（測試環境，不是 DUT FAIL）")
+                res["env"] = f"VIN 注入成分 {vmv:.0f} mVpp，注入不到位（目標 {tgt:g} mVpp）"
     elif case["freq_hz"] is None:
         res["inj_ok"] = "基準（不注入）"
     bad = [f"{ph}：" + "、".join(f"{f['src']} {f['atten_db']:.1f} dB" for f in d.get("ffts") or [] if f.get("verdict") == "FAIL")
@@ -1611,6 +2643,12 @@ def run_case(cap, seq, n_tot):
         fails.append(f"FFT 衰減 < {st['lim']:g} dB（" + "；".join(bad) + "）")
     if res.get("wl_note") and not res.get("wl_perf"):
         notes.append(f"Workload：{res['wl_note']}")
+    if res.get("busy"):
+        notes.append(res["busy"])
+    if res.get("vin_low"):
+        notes.append(f"Workload {res['vin_low']}")
+    for ph, b_ in (res.get("bad_wave") or {}).items():
+        notes.append(f"{ph} {'、'.join(b_)} 讀值無效（探棒／示波器），這次 N/A")
     res["rec"], res["notes"] = rec, "；".join(n for n in notes if n)
     # 本工具的 case 判定（TestID_結果.csv、case 表、HTML 一頁總結）：注入不到位又沒 FAIL → ERROR（測試環境，不計入 DUT；
     # 同 All in Test 這一列標 ERROR）；All in Test 正式表照 rec（噪訊中 link）
@@ -1648,6 +2686,203 @@ def run_case(cap, seq, n_tot):
     return {"forced": True, "seq": seq, "N": n_tot, "time": (t0.strftime("%H:%M:%S") if t0 else ""), "folder": folder,
             "files": files, "stack": out_main, "pngs": pngs_main or {}, "waves": waves_main, "slave_ok": s_ok0, "direction": "",
             "rail_rows": None, "design_png": None, "pmeas": [], "nvme": nvme_res, "verdict": res["verdict"]}
+
+
+IDLE_DROP_V = 0.06        # 0.166：打 noise 前 VIN 平均比 Idle 基準低這麼多 → 碟自己在忙（12-18 實測：忙 3.21 V、閒 3.33 V；工具預設）
+IDLE_WAIT_S = 60.0       # 最多等碟忙完這麼久；忙不完 → 低邊照 Workload 放寬到 −10 %，照打、記在結果
+IDLE_POLL_S = 5.0
+
+
+def idle_wait(cap, st, prog, seq, tag):
+    """0.166（12-18 整晚 147 次有 23 次、每 9 個頻點一次：沒跑 fio，碟自己忙、VIN 掉 120 mV → 補償誤判超出 −5 %、注入不足 ERROR）
+    打 noise 前先看 VIN：比 Idle 基準低 > IDLE_DROP_V → 等它忙完。→ 說明；碟是閒的／沒有基準／不是 ripple board 供電 → ''"""
+    from .capture import Stopped
+    st["busy"] = False
+    ref = (((st.get("ref") or {}).get("Idle") or {}).get("VIN") or {}).get("mean")
+    if not st.get("rb") or ref is None:
+        return ""
+    n, m0 = int(IDLE_WAIT_S / IDLE_POLL_S), None
+    for k in range(n + 1):
+        t, y = _cal_shot(cap, seq, VIN_CH, "VIN")
+        m = rb_vin_check(st, {"VIN": (t, y)}, wl=True)
+        if ref - m <= IDLE_DROP_V:
+            if k:
+                cap.log(f"{tag}：等 {k * IDLE_POLL_S:g} s 碟忙完，VIN 平均 {m0:.3f} → {m:.3f} V（Idle 基準 {ref:.3f} V）→ 開始打 noise")
+            return ""
+        if m0 is None:
+            m0 = m
+            cap.log(f"⏳ {tag}：沒跑 Workload，VIN 平均卻只有 {m:.3f} V（Idle 基準 {ref:.3f} V）→ 碟自己在忙，最多等 {IDLE_WAIT_S:g} s")
+        if k < n:
+            prog("waiting", msg=f"{tag}：碟自己在忙（VIN {m:.3f} V），等它閒下來 {k * IDLE_POLL_S:g}／{IDLE_WAIT_S:g} s")
+            if cap.stop_evt.wait(IDLE_POLL_S):
+                raise Stopped()
+    st["busy"] = True
+    txt = f"Idle 時碟自己在忙：VIN 平均 {m:.3f} V，比 Idle 基準 {ref:.3f} V 低 {(ref - m) * 1e3:.0f} mV"
+    cap.log(f"⚠ {tag}：等了 {IDLE_WAIT_S:g} s 還在忙 → 照打，補償低邊放寬到 −{RB_LOW_WL * 100:g} %（同 Workload）")
+    return txt
+
+
+def compensate(cap, st, case, res, prog, seq, tag):
+    """0.155 振幅自動補償：DUT 接著，量 VIN（6104B C1）注入成分 → 按比例調 T3AFG → 再量，到目標 ±3 % 為止（0.156 填 2 → 一直加到最大）。
+    每一級先檢查再往上：VIN 峰值超出標稱 ±5 % → 退回前一級（第一級就超出 → 減半再量）；失真只記錄"""
+    from .capture import Stopped
+    f, tgt, vin = case["freq_hz"], case["vpp_v"] * 1e3, st["vin"]
+    out, tr, stop, good = float(res["fg_out_v"]), [], "", None
+    mx, base = comp_max(st["p"]), None
+    low = RB_LOW_WL if st.get("busy") else RB_TOL          # 0.166：碟自己在忙 → 低邊同 Workload
+    lim = f"{vin:g} V ±{RB_TOL * 100:g} %" if low == RB_TOL else f"{vin:g} V +{RB_TOL * 100:g}／−{low * 100:g} %"
+    if mx:
+        tgt = float("inf")
+
+    def drive(v):
+        cap.fg.call(lambda d: d.program(f, v))
+        cap.fg.call(lambda d: d.output(True))
+        st["fg_on"] = True
+    for k in range(COMP_N):
+        prog("waiting", msg=f"{tag}：補償第 {k + 1} 級，T3AFG {out * 1e3:.0f} mVpp")
+        if cap.stop_evt.wait(COMP_SETTLE_S):
+            raise Stopped()
+        t, y = _cal_shot(cap, seq, VIN_CH, "VIN")
+        rb_vin_check(st, {"VIN": (t, y)}, wl=bool(st.get("busy")))
+        m = inj_vpp(t, y, f)
+        if not m:
+            stop = "這個頻率算不出 VIN 注入成分（取樣率不夠或讀值無效）"
+            break
+        d, lo, hi = distortion(t, y, f, m), float(y.min()), float(y.max())
+        base = float(np.mean(y)) if base is None else base
+        x = {"out_v": round(out, 4), "meas_mv": round(m, 2), "vpp_mv": round((hi - lo) * 1e3, 1), "thd": None if d is None else round(d, 4), "min_v": round(lo, 4), "max_v": round(hi, 4)}
+        tr.append(x)
+        cap.log(f"補償 {case['freq_label']} 第 {k + 1} 級：T3AFG {out * 1e3:.0f} mVpp → VIN 注入成分 {m:.1f} mVpp、整體 {(hi - lo) * 1e3:.0f} mVpp"
+                + (f"、失真 {d * 100:.1f} %" if d is not None else "") + f"、{lo:.3f}–{hi:.3f} V")
+        bad = f"VIN {lo:.3f}–{hi:.3f} V 超出 {lim}" if hi > vin * (1 + RB_TOL) or lo < vin * (1 - low) else ""
+        if bad:
+            if good is None and out > 0.02:                 # 第一級就超出 → 減半再量
+                out /= 2
+                drive(out)
+                stop = bad
+                continue
+            stop = bad + "，退回前一級"
+            if good is not None:
+                out = good["out_v"]
+                drive(out)
+            break
+        if stop and good is None:                           # 減半後才合格：不再往上加
+            good = x
+            break
+        good = x
+        if abs(m / tgt - 1) <= COMP_TOL:
+            break
+        room = comp_room(lo, hi, base, vin, low)
+        if m < tgt and room < 1.03:
+            stop = f"VIN {lo:.3f}–{hi:.3f} V，已到 {lim} 邊界"
+            break
+        new = comp_next(out, m, tgt, room)
+        if new <= out * 1.001 and m < tgt:
+            stop = f"T3AFG 已到上限 {COMP_MAX_V:g} Vpp"
+            break
+        if k == COMP_N - 1:
+            stop = f"補了 {COMP_N} 級還沒到"
+            break
+        out = new
+        drive(out)
+    res["fg_out_v"] = out
+    if good is not None:
+        st.setdefault("comp_out", {})[f] = out
+    thd = (good or {}).get("thd")
+    dist = f"，失真 {thd * 100:.0f} %" if thd is not None and thd > COMP_THD else ""
+    res["comp"] = {"steps": tr, "out_v": round(out, 4), "stop": stop, "max": mx, "thd": thd,
+                   "text": f"T3AFG 補償到 {out * 1e3:.0f} mVpp{dist}" + (f"，{stop}" if stop else "")}
+    cap.log(f"補償 {case['freq_label']} 完成：T3AFG {out * 1e3:.0f} mVpp" + (f"（{stop}）" if stop else ""))
+
+
+def _cal_shot(cap, seq, ch=CAL_CH, name="ripple out"):
+    """空載校正／自動補償：只用輔 6104B，強制擷取、只讀一個通道 → (t, y)"""
+    from .capture import SLAVE_WAIT_S, TriggerTimeout, Stopped, arm_single, pretrig_s, wait_idle
+    ss = cap.links["slave"]
+    view_end(cap, getattr(cap, "_n7", None))
+    arm_single(ss, cap.stop_evt)
+    if cap.stop_evt.wait(pretrig_s(ss) + 0.2):
+        raise Stopped()
+    if not cap._force(ss, SLAVE_WAIT_S):
+        raise TriggerTimeout("空載校正：輔 6104B 強制擷取沒完成")
+    wait_idle(ss)
+    t, y, _m, _raw = cap._read_wave(ss, ch, name, seq)
+    return np.asarray(t, float), np.asarray(y, float)
+
+
+def cal_case(cap, seq, n_tot, case, de, res, folder, prog):
+    """0.154 空載校正一個頻點：T3AFG 由（目標 ÷ 注入增益）開始 → 量 ripple out 注入成分 → 按比例調 → 再量，到 ±5 % 內為止（最多 4 次）"""
+    import datetime as _dt
+    import json
+    import os
+    from .capture import Stopped
+    st, f, lab = cap._n7, case["freq_hz"], case["freq_label"]
+    tag = f"Case {de['case']} {lab}"
+    t0, tr, png = _dt.datetime.now(), [], None
+    cap._bad_w = set()
+    if case["src"] is None:
+        res["na"] = case["point"]
+    else:
+        tgt = case["vpp_v"] * 1e3
+        out = min(CAL_MAX_V, case["vpp_v"] / gain(st["p"]))
+        try:
+            for k in range(4):
+                cap.fg.call(lambda d, o=out: d.program(f, o))
+                cap.fg.call(lambda d: d.output(True))
+                st["fg_on"] = True
+                prog("waiting", msg=f"{tag}：空載校正第 {k + 1} 次，T3AFG {out * 1e3:.0f} mVpp")
+                if cap.stop_evt.wait(CAL_SETTLE_S):
+                    raise Stopped()
+                t, y = _cal_shot(cap, seq)
+                dc, m = float(np.mean(y)), inj_vpp(t, y, f)
+                if abs(dc - st["vin"]) > RB_TOL * st["vin"]:
+                    raise RuntimeError(f"空載校正：6104B C{CAL_CH} 平均 {dc:.3f} V，不是 ripple out 的 {st['vin']:g} V → 停止"
+                                       f"（C{CAL_CH} 要夾在 ripple board J5、GND 夾 J5 GND；ripple board 要有電）")
+                if m is None or m <= 0:
+                    raise RuntimeError(f"空載校正 {lab}：取樣率不夠或波形讀值無效，算不出注入成分")
+                tr.append({"out_v": round(out, 5), "meas_mv": round(m, 2), "dc_v": round(dc, 4)})
+                cap.log(f"空載校正 {lab} 第 {k + 1} 次：T3AFG {out * 1e3:.1f} mVpp → ripple out {m:.1f} mVpp（平均 {dc:.3f} V）")
+                if 20e3 <= f <= 200e3 and m / (out * 1e3) < 0.35:     # 空載應該約 0.5；接著 DUT：22K 0.32、33K 0.17
+                    raise RuntimeError(f"空載校正 {lab}：ripple out 只有 T3AFG 的 {m / (out * 1e3):.2f} 倍（空載約 0.5）→ DUT 好像還接著，停止。"
+                                       "請關主機、關 ripple board、從 J5 拔開 DUT 的線")
+                if abs(m / tgt - 1) <= 0.01 or (k and out >= CAL_MAX_V):
+                    break
+                if k < 3:
+                    out = min(CAL_MAX_V, out * tgt / m)
+            png = os.path.join(folder, f"{seq:04d}_空載校正_{lab}_6104B_實圖.png")
+            with open(png, "wb") as fh:
+                fh.write(cap.links["slave"].call(lambda d: d.screen_png()))
+        finally:
+            _inject_off(cap, st, why=f"空載校正 {lab}")
+        last = min(tr, key=lambda x: abs(x["meas_mv"] - tgt))
+        ok = abs(last["meas_mv"] / tgt - 1) <= CAL_TOL
+        rec = dict(last, target_mv=tgt, ok=ok, time=f"{_dt.datetime.now():%Y-%m-%d %H:%M}", label=lab)
+        cal_save(f, rec)
+        res["cal"] = dict(rec, tries=tr)
+        res["inj_ok"] = (f"{'校正 OK' if ok else '校正不到位'}：ripple out {last['meas_mv']:.1f} mVpp（目標 {tgt:g} ±{CAL_TOL * 100:g} %），"
+                         f"T3AFG {last['out_v'] * 1e3:.1f} mVpp")
+        if not ok:
+            res["env"] = res["inj_ok"] + f"（T3AFG 上限 {CAL_MAX_V:g} Vpp）"
+    res["rec"] = NA                                        # 沒接 DUT，不能寫 PASS
+    res["verdict"] = "ERROR" if res.get("env") else NA
+    res["why"] = res.get("env") or ""
+    res["notes"] = "空載校正，沒有接 DUT，不是測試結果：" + (res.get("na") or res.get("inj_ok") or "")
+    res["wl_name"], res["wl_note"], res["link_disp"] = "—", "空載校正不跑", NA
+    files = [png] if png else []
+    info = {"seq": seq, "time": t0.isoformat(timespec="milliseconds"), "slave_triggered": True, "trig": cap._trig_how,
+            "gap_before": cap._gap_note, "channels": {m: cap.cfg["chans"][m] for m in cap.cfg["chans"]}, "direction": "", "means": {},
+            "arb": cap._arb_info, "noise7": _jsonable(res)}
+    pth = os.path.join(folder, f"{seq:04d}_info.json")
+    with open(pth, "w", encoding="utf-8") as fh:
+        json.dump(info, fh, ensure_ascii=False, indent=1)
+    files.append(pth)
+    cap._summary(seq, t0, True, folder, "", len(files))
+    _tid_row(cap, seq, folder, res)
+    cap._gap_note = ""
+    cap.log(f"{'⚠' if res.get('env') else '✓'} 第 {seq}／{n_tot} 次 {tag}：{res['notes']}")
+    return {"forced": True, "seq": seq, "N": n_tot, "time": t0.strftime("%H:%M:%S"), "folder": folder, "files": files, "stack": None,
+            "pngs": {}, "waves": {}, "slave_ok": True, "direction": "", "rail_rows": None, "design_png": None, "pmeas": [],
+            "nvme": None, "verdict": res["verdict"]}
 
 
 def _tid_row(cap, seq, folder, res):

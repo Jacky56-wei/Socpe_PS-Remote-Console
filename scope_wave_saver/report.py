@@ -128,12 +128,16 @@ def _header(info, caps, end):
     """All in Test 報告表頭同樣的段落：受測裝置／陪測儀器／Linux 測試主機／中控電腦／測試資訊／測試說明"""
     from u2core import reporthdr as RH
     inst = info.get("instruments") or {}
-    scopes = [m for m in inst if m != "N6705"]
+    scopes = [m for m in inst if m not in ("N6705", "T3AFG")]
     env = [(("示波器" if i == 0 else f"示波器 {i + 1}"), f"{inst[m]}（{'主 MASTER' if i == 0 else '輔 SLAVE'}）")
            for i, m in enumerate(scopes)]
     arb = info.get("arb") or {}
+    rb = info.get("test_id") == 7 and "sup=2" in str(arb.get("params") or "").split("\u3000")      # Test ID 7 由 ripple board 供電：N6705 整輪不輸出
+    if "T3AFG" in inst:                                # 0.157：訊號產生器不是示波器
+        env.append(("訊號產生器", inst["T3AFG"]))
     if "N6705" in inst:
-        env.append(("電源供應器", inst["N6705"] + (f"（ARB {arb['channel']}）" if arb.get("channel") else "")))
+        env.append(("電源供應器", inst["N6705"] + ("（這輪輸出 OFF，VIN 由 AC ripple board 供電）" if rb else
+                                               f"（ARB {arb['channel']}）" if arb.get("channel") else "")))
     demo = bool(info.get("demo"))
     dut = _nvme_dut(caps) or [("受測裝置", "N/A（沒有啟用自動認碟，讀不到 NVMe）")]
     man = info.get("dut_manual") or {}                # 12-07：手動欄位（型號／容量／PCBA 版本），欄名同 All in Test
@@ -157,6 +161,10 @@ def _header(info, caps, end):
             ("報告產生", _dt.datetime.now().strftime("%Y-%m-%d %H:%M:%S")),
             ("工具", "Abnormal VIN test（ScopeWaveSaver）")]
     guide = [("目的", "N6705 ARB 改變 DUT VIN，兩台示波器（主 8208HD＋輔 6104B）抓上／下電波形，ARB 後測試主機（w2agent／u2agent）NVMe rescan 確認認盤")]
+    if tid == 7:                                       # 0.157：Test ID 7 不是上／下電測試
+        guide = [("目的", "DUT 一直有電、主機開著，把正弦 ripple 疊到 DUT VIN（" + ("AC ripple board 供 3.3 V，T3AFG 打 ripple" if rb else
+                  "N6705 供 VIN；≤ 150 kHz N6705 ARB 正弦、以上 T3AFG") + "），看每個頻率下 PCIe link 有沒有掉或降速、關掉後認不認得到碟，並記錄各 rail 的 ripple 和 FFT")]
+        guide += _NZ().wl_guide(caps)                  # 0.167：Workload 條件／設定
     return [("受測裝置（DUT）", dut), (RH.ENV_INST, env), (RH.ENV_LINUX, linux), ("中控電腦（主機板／CPU／記憶體／OS）", board),
             ("測試資訊（Test ID / 時間 / 版本）", rows), ("測試說明", guide)]
 
@@ -247,6 +255,9 @@ def _cases(run_dir, caps, s_rows, col, t_rows):
                                                                             "下電_fall_time.png"),
                                                                            ("各通道波形（PC 繪圖）", "波形.png"),
                                                                            # 0.144 Test ID 7（Noise on VIN）
+                                                                           # 0.162（12-17 使用者：「要把時間軸再調小 頻率越高越密不好確認」）
+                                                                           ("VIN／VBUS 小時基 · Idle（輔 6104B 實圖，約 5–12 個週期）", "Idle_VIN_VBUS放大.png"),
+                                                                           ("VIN／VBUS 小時基 · Workload（輔 6104B 實圖）", "Workload_VIN_VBUS放大.png"),
                                                                            ("各路 FFT · Idle（本機 Hann 窗 FFT，PC 繪圖；紅虛線 = 注入頻率）",
                                                                             "FFT_Idle.png"),
                                                                            # 0.150（12-17 使用者「加入」）：示波器 FFT 疊圖，同 All in Test
@@ -295,6 +306,11 @@ def _n7_board(b):
             + (f"（設定 {b['gap_s']:g} s）" if b.get("gap_s") is not None else ""))
 
 
+def _NZ():
+    from . import noise7
+    return noise7
+
+
 def _n7_kvs(n7):
     """0.144 Test ID 7 每個 case 段：注入、VIN 實測、噪訊中 link、Idle 衰減最小、Workload、說明"""
     if not n7:
@@ -302,14 +318,13 @@ def _n7_kvs(n7):
     idle = ((n7.get("phases") or {}).get("Idle") or {}).get("ffts") or []
     fs = [f for f in idle if f.get("atten_db") is not None]
     w = min(fs, key=lambda f: f["atten_db"]) if fs else None
-    p = n7.get("wl_perf") or {}
     return [("VIN 供電", n7.get("vin_src") or ""),
-            ("注入", n7.get("inj_text") or ""),
-            ("VIN 實測", (f"{n7['vin_vpp_mv']:.1f} mVpp　" if n7.get("vin_vpp_mv") is not None else "") + str(n7.get("inj_ok") or "")),
+            ("注入", _NZ().inj_desc(n7)),
+            ("VIN 實測", _NZ().vin_desc(n7) + "　" + str(n7.get("inj_ok") or "")),
             ("噪訊中 PCIe link", n7.get("link_disp") or ""),
             ("注入關掉後認碟", n7.get("cycle_note") or ""),          # 0.149：rescan → link reset → PWR_SW 重開
             ("相對 VIN 衰減最小（Idle）", f"{w['src']} {w['atten_db']:.1f} dB" if w else "—"),
-            ("Workload", f"{n7.get('wl_name', '')}　Write {p['write']:.0f} MB/s" if p.get("write") else (n7.get("wl_note") or "—")),
+            ("Workload", f"{n7.get('wl_name') or ''}　{_NZ().wl_text(n7)}" if _NZ().wl_side(n7) else (n7.get("wl_note") or "—")),
             ("AC ripple board", _n7_board(n7.get("board"))),
             ("主輔同步", "／".join(dict.fromkeys(f"{ph} {d.get('sync')}" for ph, d in (n7.get("phases") or {}).items()
                                                if isinstance(d, dict) and d.get("sync")))),
@@ -1833,9 +1848,11 @@ def _key_of(tid, label, jss):
 
 
 def _key_of_base(tid, label, jss):
-    if tid == 7:                    # 0.144 Test ID 7：VIN 實測 Vpp（注入目標）｜Idle 相對 VIN 衰減最小的 rail
+    if tid == 7:                    # 0.144 Test ID 7：VIN 注入成分（目標）｜Idle 相對 VIN 衰減最小的 rail
         n7 = [js.get("noise7") or {} for js in jss]
-        v = _rng([x.get("vin_vpp_mv") for x in n7], "{:.0f}", "mVpp")
+        mx = any((x.get("comp") or {}).get("max") for x in n7)
+        comp = [x.get("vin_inj_mv") for x in n7]                     # 0.157：注入頻率成分；舊資料沒有 → 整體 Vpp（含底噪）
+        v = _rng(comp if any(c is not None for c in comp) else [x.get("vin_vpp_mv") for x in n7], "{:.0f}", "mVpp")
         tg = sorted({x.get("inj_target_mv") for x in n7} - {None})
         att = []
         for x in n7:
@@ -1844,8 +1861,8 @@ def _key_of_base(tid, label, jss):
                 w = min(fs, key=lambda f: f["atten_db"])
                 att.append((w["src"], w["atten_db"]))
         a = (f"最小衰減 {att[0][0]} " + _rng([d for _s, d in att], "{:.1f}", "dB")) if att else ""
-        vt = (f"VIN {v}" + (f"（目標 {tg[0]:g}）" if len(tg) == 1 else "")) if v else ""
-        return "｜".join(x for x in (vt, a) if x)
+        vt = (f"VIN {v}" + ("（打到最大）" if mx else f"（目標 {tg[0]:g}）" if len(tg) == 1 else "")) if v else ""
+        return "｜".join(x for x in (vt, _NZ().perf_key(n7), a) if x)
     down = "down" in str(label).lower() or any(js.get("direction") == "下電" for js in jss)
     sl = [js.get("slew") or {} for js in jss]
     if tid == 3:
@@ -1925,12 +1942,12 @@ _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝
          10: "每個 VIN 準位主機重開後認到碟、link 不低於開始前＝PASS；VIN 實測為輔示波器 P Mean（穩態段）；"
              "BUSPG ↓ = RSTn ↑ 後 BUSPG 拉低的時間、H = BUSPG 拉高到被 UVLO 拉低維持多久（UVLO PG，只記錄不判）；"
              "BUSPG↑→RSTn↑ = RSTn 拉高 − BUSPG 拉高的時間（BUSPG > 1 V、RSTn 過 VIH 算 H，只記錄不判）。",
-         7: "Noise on VIN（同 All in Test Test ID 7）：DUT VIN 一直有電、主機開著；每個頻點注入正弦（M.2 全頻 T3AFG；"
-            "U.2 ≤ 150 kHz N6705 ARB 正弦、以上 T3AFG）→ 停留 → Idle／Workload 各強制擷取一次（示波器 FFT，本機 FFT 對照；跟打 noise 前的原始 FFT 比對）→ 噪訊中主機開著 rescan："
+         7: "Noise on VIN（同 All in Test Test ID 7）：DUT VIN 一直有電、主機開著；每個頻點注入正弦（ripple board 供電時全頻 T3AFG；"
+            "N6705 供電時 ≤ 150 kHz N6705 ARB 正弦、以上 T3AFG）→ 停留 → Idle／Workload 各強制擷取一次（示波器 FFT，本機 FFT 對照；跟打 noise 前的原始 FFT 比對）→ 噪訊中主機開著 rescan："
             "認到碟、link 不低於開始前＝PASS；掉碟／降速／要 link reset 才認到＝FAIL；"
-            "VIN 實測 Vpp（波形 max − min）在注入目標 0.5–1.5 倍外＝注入不到位，測試環境 ERROR（不計入 DUT）；"
+            "VIN 在注入頻率的成分（FFT，不含底噪）在目標 0.5–1.5 倍外＝注入不到位，測試環境 ERROR（不計入 DUT）；「打到最大」的頻點沒有目標，只記錄；"
             "有填 FFT 衰減下限才判 FFT（各 rail 相對 VIN 衰減 < 下限＝FAIL），沒填只記錄；> 20 MHz 不注入＝N/A。"
-            "關鍵實測 = VIN 實測 Vpp／注入目標、Idle 相對 VIN 衰減最小的 rail。",
+            "關鍵實測 = VIN 注入成分、Workload 效能（括號 = 跟開跑前沒打 noise 比，只記錄）、Idle 相對 VIN 衰減最小的 rail。",
          11: "主機在 OS、認到碟 → ARB（VIN → OFF t → 回到 VIN）→ 主機不重開直接重掃：認到碟、link 不低於開始前＝PASS；"
              "認不到 → 先 link reset（Secondary Bus Reset）再認碟：認到、link 不低於開始前＝PASS（註明 link reset 後認到、不用重開主機）；"
              "仍認不到＝FAIL（重開主機恢復，再跑下一個 case）；"
@@ -2067,9 +2084,15 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
     if n["REC"]:
         parts.append((False, f"；N/A {n['REC']} 個（不注入／超出範圍）" if tid == 7 else f"；只記錄 {n['REC']} 次（下電／不認碟）"))
     parts.append((False, "。"))
+    n7_notes = _NZ().conclusion_notes(_NZ().results_from_caps(caps)) if tid == 7 else []
+    if n7_notes:                                           # 0.157：PASS 只代表 link 沒掉，注入量不夠、Workload 沒跑要寫在結論
+        parts.append((True, "注意："))
+        parts.append((False, "；".join(n7_notes) + "。"))
     if not tot:
         parts = [(False, f"{len(order)} 個 case 只記錄波形，沒有認碟判定。")]
     cls = "fail" if n["FAIL"] else "warn" if n["ENV"] or n["WARN"] else "pass" if tot and n["PASS"] == tot else "na"
+    if n7_notes and cls == "pass":
+        cls = "warn"
     counts = [("PASS", n["PASS"], "pass"), ("WARN（AER／SMART）", n["WARN"], "env"), ("DUT FAIL", n["FAIL"], "fail"),
               ("環境異常", n["ENV"], "env")]
     if n["REC"]:

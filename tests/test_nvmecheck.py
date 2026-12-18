@@ -28,6 +28,23 @@ class ParseLink(unittest.TestCase):
 
 
 class Judge(unittest.TestCase):
+    def test_dead_link_is_drop(self):
+        """0.158（12-17 實機）：Workload 中掉碟，節點還在、link「Unknown x63」，之後 link 整個空白 → 都要判掉盤"""
+        b = NV.Baseline()
+        self.assertEqual(NV.judge([drv(link="32GT/s x4")], b, "Gen5 x4")["result"], NV.OK)
+        for lk in ("Unknown x63", "x63", "", None):
+            r = NV.judge([dict(drv(link=lk), capacity_b=0)], b, "Gen5 x4")
+            self.assertEqual((r["result"], r["ok"], r["found"]), (NV.DROP, False, 0), lk)
+            self.assertIn("PCIe 已經讀不到", r["detail"])
+        self.assertEqual(NV.judge([drv(link="Unknown x63")], NV.Baseline())["result"], NV.DROP)     # 第一次就這樣也不能當基準
+        r = NV.judge([drv("SN1", "x63"), drv("SN2", "32GT/s x4")], b, "Gen5 x4")                      # 兩顆掉一顆
+        self.assertEqual((r["result"], r["found"]), (NV.DROP, 1))
+        self.assertEqual(NV.judge([dict(drv(link=""), capacity_b=480103981056)], b, "Gen5 x4")["result"], NV.OK)   # 只有 link 偶爾讀不到、容量還在
+        b2 = NV.Baseline()                                                                          # 本來就讀不到 link 的主機不受影響
+        self.assertEqual(NV.judge([drv(link="")], b2)["result"], NV.OK)
+        self.assertEqual(NV.judge([drv(link="")], b2)["result"], NV.OK)
+        self.assertEqual(NV.judge([drv(link="32GT/s x4")], b, "Gen5 x4")["result"], NV.OK)            # 恢復
+
     def test_ok_sets_baseline(self):
         b = NV.Baseline()
         r = NV.judge([drv()], b)

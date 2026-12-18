@@ -1590,8 +1590,12 @@ class WaveSaverUI(tk.Tk):
         """Test ID 7 VIN 誰供電（說明列用；0.152 M.2、U.2 都是 N6705）"""
         from . import noise7 as NZ
         sup, ch = NZ.vin_supply(p, self._arb_sel_ch())
-        if sup == "mb":
-            return f"M.2 DUT VIN 一律由主機板供電（M.2 槽 3.3 V；N6705 CH{self._arb_sel_ch()} 開始時關掉、整輪不輸出）"
+        if NZ.cal_mode(p):
+            return (f"空載校正 → DUT 先拔開：關主機 → 關 ripple board → 從 J5 拔線；6104B C{NZ.CAL_CH} 和 GND 直接夾 J5。"
+                    f"N6705 CH{self._arb_sel_ch()} 開始時關掉。跑完 ripple board 會自動關，再把線接回 DUT")
+        if sup == "rb":
+            return (f"AC ripple board 輸出 → DUT VIN（單獨供電，relay 整輪保持吸合）；N6705 CH{self._arb_sel_ch()} 開始時關掉，"
+                    "線要從 VIN 拔掉，不能並聯")
         return f"N6705 CH{ch} → DUT VIN（DC {NZ.vin_of(p):g} V，整輪一直有電、測試主機開著）"
 
     def _n7_text(self):
@@ -1604,19 +1608,26 @@ class WaveSaverUI(tk.Tk):
             ln = getattr(self, "fg_link", None)
             fg = ("已連線" if ln is not None and ln.up else "連線中" if ln is not None and ln.state == "connecting" else "未連線")
             bch, gap = NZ.board_ch(p), NZ.board_gap(p)
-            brd = (f"AC ripple board：USB 繼電器 CH{bch}（COM–NO，吸合 = ON），T3AFG 注入的頻點 ripple board 先開、{gap:g} s 後 "
+            rb = NZ.rb_vin(p)
+            brd = (f"AC ripple board：USB 繼電器 CH{bch}（COM–NO，吸合 = ON），整輪保持吸合供電，每個頻點只開關 T3AFG。\n" if bch is not None and rb else
+                   f"AC ripple board：USB 繼電器 CH{bch}（COM–NO，吸合 = ON），T3AFG 注入的頻點 ripple board 先開、{gap:g} s 後 "
                    f"T3AFG 輸出 ON；T3AFG 先關、{gap:g} s 後 ripple board 關（N6705 注入、Initial 不開）。\n" if bch is not None else
                    "AC ripple board：不控制（relay CH 填 0）。\n")
             self.v_n7.set(
                 f"注入：{NZ.freq_line(p)}\n" + brd +
-                f"接線：{self._n7_vin_txt(p)}；> 150 kHz 才用 T3AFG CH1 → AC ripple board（輸出自帶約 3.3 V，要串隔直電容）→ DUT VIN；T3AFG 目前{fg}。"
-                + (f"打 noise 前先抓各路原始 FFT（沒注入、沒跑 Workload，3 次平均），之後每個頻點跟它比（只記錄）。"
+                f"接線：{self._n7_vin_txt(p)}；" + ("T3AFG CH1 → ripple board J2" if rb else
+                                               "> 150 kHz 才用 T3AFG CH1 → AC ripple board（輸出自帶約 3.3 V，要串隔直電容）→ DUT VIN")
+                + f"；T3AFG 目前{fg}。"
+                + ("" if NZ.cal_mode(p) else f"打 noise 前先抓沒打 noise 的基準（Idle{'、Workload 各一組' if NZ.wl_on(p) else ''}，3 次平均），之後每個頻點 {'Idle 比 Idle、Workload 比 Workload' if NZ.wl_on(p) else '跟它比'}（只記錄）。"
                    f"FFT：{'示波器 F1–F8（本機 FFT 對照；跑完還原 F 設定）' if NZ.scope_fft_on(p) else '只用本機 FFT'}。\n") +
-                f"每個頻點：注入 → 停留 → Idle 強制擷取（兩台 {NZ.TDIV_S * 1e3:g} ms/div）＋ FFT"
+                (f"每個頻點：T3AFG 輸出 → 讀 C{NZ.CAL_CH} 注入成分 → 按比例調振幅 → 再量（最多 4 次）→ 存校正值（{NZ.cal_path()}）。"
+                 "沒有接 DUT，不認碟、不判 PASS／FAIL。" if NZ.cal_mode(p) else
+                 f"每個頻點：注入{' → 自動補償 T3AFG Vpp' if NZ.comp_on(p) else ''} → 停留 → Idle 強制擷取（兩台 {NZ.tdiv_s(p) * 1e3:g} ms/div）＋ FFT"
                 + ("→ fio Workload 再擷取一次 ＋ FFT" if NZ.wl_on(p) else "") +
                 " → 噪訊中主機開著 rescan（PCIe link／SMART，只看）→ 關注入 → 再 rescan：認不到 → link reset → 還認不到 → "
                 "PWR_SW 重開主機（④「認不到時」）。判定同 All in Test：噪訊中 link 掉／降速、關注入後要 link reset 或重開才認到 = FAIL；"
-                "VIN 實測注入不到位（目標 0.5–1.5 倍外）= 測試環境 ERROR；有填 FFT 衰減下限才判 FFT。")
+                "VIN 注入成分不到位（目標 0.5–1.5 倍外）= 測試環境 ERROR"
+                 + ("，空載校正的頻點只記錄" if rb and NZ.cal_from(p) else "") + "；有填 FFT 衰減下限才判 FFT。"))
         except Exception as e:  # noqa: BLE001
             self.v_n7.set(f"（Test ID 7 說明讀不到：{e}）")
 
@@ -3342,6 +3353,16 @@ class WaveSaverUI(tk.Tk):
         self.nvme_tab = None
         self.tv_nvme = None
 
+    def _nvme_live(self, d):
+        """0.164（12-17 使用者：「Disk lose 上方資訊沒跟著同步更新」「要同步」）：掉碟 → 立刻紅；回來 → 換回上一次認碟結果"""
+        if not d.get("ok"):
+            self._banner_live_bad = True
+            self._banner_set(f"掉碟：{d.get('dev')} · {d.get('why')}", verdict="FAIL")
+        elif getattr(self, "_banner_live_bad", False):
+            self._banner_live_bad = False
+            t, tip, vd = getattr(self, "_banner_last", None) or (f"{d.get('dev')} 回來了", "", "PASS")
+            self._banner_set(t, tip, vd)
+
     def _nvme_fill(self, drives):
         """drives = list（手動 rescan）／{"error":..}／自動 rescan 結果 dict（有 "result" 與 "drives"）"""
         from . import nvmehost as NH
@@ -3355,6 +3376,7 @@ class WaveSaverUI(tk.Tk):
                 env.show_smart({"health": h})
         self._nvme_info_show(rows, res if res is not None else ({} if not err else None), err)
         text, tip, vd = NH.homepage_line(rows, err, res)
+        self._banner_last, self._banner_live_bad = (text, tip, vd), False
         self._banner_set(text, tip, vd)                          # 0.117：頂列大字橫幅（右半部拿掉了）
         if self.nvme_tab is None:
             if err:
@@ -4809,6 +4831,9 @@ class WaveSaverUI(tk.Tk):
                 return "Test ID 7 的 AC ripple board relay 要用 USB 繼電器，但共用設定還沒載入（④ 測試主機連線）；不控制請填 0"
         cs = NZ.tid_cases(x.get("p") or {})
         sel = [cs[i] for i in (arb.get("cases") or range(len(cs))) if 0 <= i < len(cs)]
+        miss = NZ.cal_missing(sel, x.get("p") or {})      # 0.154：要用空載校正的頻點還沒校正 → 不開始
+        if miss:
+            return NZ.cal_missing_text(miss)
         need = [c["freq_label"] for c in sel if c.get("src") == "fgen"]
         if not need:
             return ""
@@ -5244,6 +5269,8 @@ class WaveSaverUI(tk.Tk):
             self._nvme_fill(d["nvme"])
         elif kind == "nvme_pre":
             self._nvme_fill(d["nvme"])
+        elif kind == "nvme_live":                          # 0.164：測試中即時看碟（noise7.watch_start）→ 橫幅馬上變
+            self._nvme_live(d)
         elif kind == "host_hang":
             self._hang_popup(d)
         elif kind == "host_back":

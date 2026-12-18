@@ -677,6 +677,8 @@ class Capture:
                                  "看 BUSPG 跟 RSTn 差多少；PC 另算 BUSPG↑→RSTn↑ Δt）")
                 # 12-07：Mean 只算穩定段（觸發 ↑ → 觸發後到右緣；↓ → 左緣到觸發前），用這台目前的 T/div／Delay
                 gate = ln.call(lambda d, s=slope: PM.mean_gate(_tnum(d.q("TIME_DIV?")), _tnum(d.q("TRIG_DELAY?")), s))
+                if tpl == "SV7":                                # 0.160 Test ID 7：整輪一直有電、強制擷取 → Mean 看整個畫面
+                    gate = None
                 PM.apply_gate(slots, gate)
                 self.log(f"{m} P Mean 量測範圍：" + (f"第 {gate[0]:g}–{gate[1]:g} 格（觸發{'後' if not slope.upper().startswith('NEG') else '前'}"
                                                    f"穩定段 {gate[2][0] * 1e3:+.4g}～{gate[2][1] * 1e3:+.4g} ms）" if gate else "整個畫面"))
@@ -1671,11 +1673,11 @@ class Capture:
             return False
 
     def _n7_mb(self):
-        """0.146 Test ID 7 VIN 由主機板供電（M.2 自動；N6705 整輪不輸出）→ 重開主機、結束都不碰 N6705 的 DUT VIN"""
+        """Test ID 7 VIN 不是 N6705 供的（0.153 AC ripple board 單獨供電；N6705 整輪不輸出）→ 重開主機、結束都不碰 N6705 的 DUT VIN"""
         if not self._noise7():
             return False
         from . import noise7 as NZ
-        return NZ.mb_vin(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("p") or {})
+        return NZ.rb_vin(((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("p") or {})
 
     def _noise7(self):
         """0.144 Test ID 7 · Noise on VIN（noise7.py：每個頻點注入、強制擷取、本機 FFT）"""
@@ -2800,7 +2802,7 @@ class Capture:
         """12-10 使用者：「改這個擷取完 DUT 先回 0 V，PWR_SW 按下開機那一刻才上電」（今天 3 次主機卡 Q-code 31，
         每次都是主機 S5 時 DUT 已由 N6705 供電 → 懷疑 DUT pull-up 倒灌沒電的主機）→ 主機關著時上電的流程用：
         要停 0 V 的 ARB 通道 list；PWRDIS（M.2 由主機板供電）／沒有 N6705／nvme["dut_park"] = False → None（照舊）"""
-        if self.psu is None or self._is_pwrdis() or not (self.cfg.get("nvme") or {}).get("dut_park", True):
+        if self.psu is None or self._is_pwrdis() or self._n7_mb() or not (self.cfg.get("nvme") or {}).get("dut_park", True):
             return None
         chans = [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
         return chans or None
@@ -2942,7 +2944,8 @@ class Capture:
         if self.psu is None:
             return ""
         if self._n7_mb():                                   # 0.146 Test ID 7 VIN 主機板供電：N6705 本來就不輸出，不設 0 V ON（不跟主機板搶）
-            return "Test ID 7 VIN 由主機板供電：N6705 不輸出，DUT 跟主機一起斷電"
+            from . import noise7 as NZ                      # 0.153：救主機時 DUT 先斷電再上電
+            return NZ.rb_cycle(self)
         for x in (self.cfg.get("arb") or {}).get("chans") or []:
             ch = int(x["ch"])
             try:
@@ -3403,7 +3406,10 @@ class Capture:
         → 主機斷電期間 DUT VIN 也放電到 0 V、停 off_s（12-07 起預設 5 s，PLP 放電），再回到這個 case 結束時的電壓，SSD 跟主機一起重新開機。"""
         from . import n6705 as N
         chans = [int(x["ch"]) for x in (self.cfg.get("arb") or {}).get("chans") or []]
-        if not chans or self._n7_mb():                       # 0.146 Test ID 7 VIN 主機板供電：DUT 跟主機一起上下電，N6705 不動
+        if chans and self._n7_mb():                          # 0.153 ripple board 供電：用 relay 讓 DUT 斷電再上電
+            from . import noise7 as NZ
+            return lambda: NZ.rb_cycle(self)
+        if not chans:
             return None
         hold = float((self.cfg.get("arb") or {}).get("off_s", OFF_S_DEF))   # 12-07：PLP 放電，0 V 停滿 off_s（預設 5 s）
 

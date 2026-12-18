@@ -6,6 +6,7 @@ PCIe link 判定、T3AFG 指令、Workload 指令、報告表、接線圖、示�
 """
 from __future__ import annotations
 
+import re
 import os
 import sys
 import unittest
@@ -393,7 +394,7 @@ class VinSupplyTest(unittest.TestCase):
         for vin in ("3.3", "12"):
             self.assertEqual(NZ.vin_supply(_p(vin=vin, vsrc="主機板"), 1), ("n6705", 1))
             self.assertEqual(NZ.vin_supply(_p(vin=vin), 3), ("n6705", 3))
-            self.assertFalse(NZ.mb_vin(_p(vin=vin)))
+            self.assertFalse(NZ.rb_vin(_p(vin=vin)))
         from scope_wave_saver import arbtpl as AT
         self.assertNotIn("vsrc", [f[0] for f in AT.FIELDS["SV7"]])
 
@@ -505,6 +506,78 @@ class VinSupplyTest(unittest.TestCase):
         self.assertFalse(cap._n7_mb())
         self.assertEqual(cap._end_nominal(), {1: 12.0})
 
+    # ---- 0.153（12-17 使用者：「接下來測ripple out 至vin」）：AC ripple board 單獨供 VIN
+    def _rb(self, **kw):
+        from unittest import mock
+        cap = self._cap("3.3")
+        p = cap.cfg["arb"]["chans"][0]["p"]
+        p.update(dict(sup="2", brd="2", freq="Initial/1K/20M/30M", gain="0.5", cal_from=""), **kw)
+        cap.board, cap._env_snap = [], lambda *_a: None
+        cap.board_fn = lambda on, log: cap.board.append((on, "OUTP OFF,(@1)" in cap.psu.sent)) or "CH2"
+        cap.fg = mock.Mock(up=True)
+        cap.fg.wait_up.return_value = True
+        return cap, p
+
+    def test_rb_sources_and_text(self):
+        p = _p(vin="3.3", sup="2", gain="0.5")
+        self.assertEqual(NZ.vin_supply(p, 1), ("rb", None))
+        cs = {c["freq_label"]: c for c in NZ.tid_cases(p)}
+        for k in ("1K", "10K", "150K", "20M"):                              # 全頻 T3AFG（N6705 沒供電，不能由它打）
+            self.assertEqual((cs[k]["src"], round(cs[k]["vpp_v"], 3)), ("fgen", 0.12), k)
+        self.assertIsNone(NZ.source(30e6, p)[0])
+        self.assertIn("AC ripple board 單獨供電", NZ.freq_line(p))
+        self.assertFalse(NZ.rb_vin(_p(vin="12", sup="2")))                 # U.2 12 V 不可用 3.3 V 的板子供電
+        self.assertEqual(NZ.tid_cases(_p(vin="12", sup="2"))[1]["src"], "n6705")
+
+    def test_rb_run_holds_relay_and_n6705_off(self):
+        from unittest import mock
+        cap, p = self._rb()
+        with mock.patch.object(NZ, "RB_CHECK_S", 0):
+            NZ.run_begin(cap)
+        self.assertEqual(cap.board, [(True, True)])                        # 先關 N6705 才吸合；開始前不先關板子
+        self.assertFalse([c for c in cap.psu.sent if c.startswith(("VOLT ", "OUTP ON"))], cap.psu.sent)
+        case = next(c for c in NZ.tid_cases(p) if c["freq_label"] == "1K")
+        res = {}
+        self.assertTrue(NZ._inject_on(cap, cap._n7, case, res))
+        NZ._inject_off(cap, cap._n7, why="t", res=res)
+        self.assertEqual(cap.board, [(True, True)])                        # 每個頻點只開關 T3AFG，DUT 不斷電
+        self.assertFalse(NZ._vin_back(cap, cap._n7, 2))
+        self.assertEqual(cap._end_nominal(), {})                           # 結束 N6705 不可回 3.3 V（會並聯）
+        self.assertIsNone(cap._dut_park_chans())
+        cap.cfg["arb"]["off_s"] = 0
+        self.assertIn("ripple board OFF", cap._dut_cycle_fn()())           # 重開主機：DUT 用 relay 上下電
+        self.assertEqual([b[0] for b in cap.board], [True, False, True])
+        self.assertIn("ripple board OFF", cap._dut_zero_now())
+        NZ.run_end(cap)
+        self.assertTrue(cap.board[-1][0])                                  # 結束 DUT 繼續有電
+        self.assertFalse([c for c in cap.psu.sent if c.startswith(("VOLT ", "OUTP ON"))], cap.psu.sent)
+
+    def test_rb_refuses_unsafe(self):
+        from unittest import mock
+        cap, _p1 = self._rb(brd="0")
+        with self.assertRaisesRegex(RuntimeError, "不能填 0"):
+            NZ.run_begin(cap)
+        cap, _p1 = self._rb()
+        cap.psu.up = False                                                # N6705 沒連線 → 不知道有沒有關
+        with mock.patch.object(NZ, "RB_CHECK_S", 0), self.assertRaisesRegex(RuntimeError, "不能並聯"):
+            NZ.run_begin(cap)
+        self.assertEqual(cap.board, [])
+        t = [0.0, 1.0]
+        self.assertAlmostEqual(NZ.rb_vin_check({"vin": 3.3}, {"VIN": (t, [3.29, 3.30], "B", 1)}), 3.295)
+        for bad in ({"VIN": (t, [3.0, 3.1], "B", 1)}, {"VIN": (t, [3.6, 3.6], "B", 1)}, {}):
+            with self.assertRaises(RuntimeError):
+                NZ.rb_vin_check({"vin": 3.3}, bad)
+
+    def test_rb_wiring(self):
+        from scope_wave_saver import wiringspec as WS
+        cfg = {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="3.3", sup="2")}], "nsweep": 30}}
+        sp = WS.build_spec(cfg)
+        self.assertIn("輸出 OFF", next(g for g in sp["groups"] if g.get("name") == "N6705C")["lines"][0][0])
+        self.assertTrue(any("兩路 3.3 V 不能並聯" in n for n in sp["notes"]), sp["notes"])
+        txt = "\n".join(x for _t, ls in WS.guide_sections(cfg) for x in ls)
+        self.assertIn("ripple out → ", txt)
+        self.assertNotIn("隔直電容", txt)
+
     def test_n6705_sine_limits(self):
         """12-17 實機：N6754A 正弦上限 10 kHz → 150K 回 -222 → 這點 N/A、回 VIN DC，不整輪停掉；別的錯誤照丟"""
         from unittest import mock
@@ -550,6 +623,227 @@ class VinSupplyTest(unittest.TestCase):
             self.assertIn("隔直電容", txt)
         self.assertTrue(any("轉接板切到外部供電" in n for n in WS.build_spec(
             {"arb": {"chans": [{"ch": 1, "tpl": "SV7", "p": _p(vin="3.3")}], "nsweep": 30}})["notes"]))
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class BoardCalTest(VinSupplyTest):
+    """0.154（12-17 使用者：「照你建議」）：22 kHz 以上用空載校正；15 kHz 以下看 VIN 注入成分（不含底噪）"""
+    __test__ = True
+
+    def setUp(self):
+        import tempfile
+        from unittest import mock
+        self.dir = tempfile.mkdtemp()
+        e = mock.patch.dict(os.environ, SCOPE_ID7_CAL=os.path.join(self.dir, "sub", "cal.json"))
+        e.start()
+        self.addCleanup(e.stop)
+
+    def _sig(self, f, vpp, ppm=0.0, noise=0.0, dc=3.26, n=200000, win=20e-3):
+        t = np.arange(n) * (win / n)
+        rng = np.random.default_rng(1)
+        return t, dc + vpp / 2 * np.sin(2 * np.pi * f * (1 + ppm * 1e-6) * t + 0.7) + noise * rng.standard_normal(n)
+
+    def test_inj_vpp(self):
+        for f in (1e3, 1.5e3, 22e3, 33e3, 1e6):
+            for ppm in (0, 13, 50):
+                self.assertAlmostEqual(NZ.inj_vpp(*self._sig(f, 0.120, ppm), f), 120, delta=1.0, msg=(f, ppm))
+        t, y = self._sig(20e6, 0.120, 30, n=1000000)                          # 實機 1 M 點、50 MS/s
+        self.assertAlmostEqual(NZ.inj_vpp(t, y, 20e6), 120, delta=1.0)
+        t, y = self._sig(22e3, 0.038, noise=0.006)                            # 12-17 實機 22K：整體 Vpp 66 mV 判到位，其實只有 38
+        self.assertGreater(NZ.vin_vpp({"VIN": (t, y)}), 60)
+        self.assertAlmostEqual(NZ.inj_vpp(t, y, 22e3), 38, delta=1.0)
+        self.assertFalse(NZ.inject_check(NZ.inj_vpp(t, y, 22e3), 120)[0])
+        self.assertIsNone(NZ.inj_vpp(*self._sig(1e3, 0.1), 9e6))              # 超過取樣率一半 → 不亂猜
+
+    def test_which_points_use_cal(self):
+        self.assertEqual(NZ.cal_missing(NZ.tid_cases(_p(vin="3.3", sup="2")), _p(vin="3.3", sup="2")), [])   # 0.155 預設不用空載校正
+        p = _p(vin="3.3", sup="2", cal_from="22K")
+        self.assertIsNone(NZ.cal_point(15e3, p))
+        self.assertEqual(NZ.cal_point(22e3, p), {})                           # 要用、還沒校正
+        self.assertIsNone(NZ.cal_point(22e3, _p(vin="3.3")))                  # N6705 供電不受影響
+        self.assertIsNone(NZ.cal_point(22e3, dict(p, cal_from="")))
+        self.assertIsNone(NZ.cal_point(30e6, p))                              # > 20 MHz 本來就不注入
+        NZ.cal_save(22e3, {"out_v": 0.24, "meas_mv": 120.2, "target_mv": 120.0, "ok": True, "time": "t"})
+        self.assertEqual(NZ.cal_point(22e3, p)["out_v"], 0.24)
+        self.assertEqual(NZ.cal_point(22e3, dict(p, fg_mv="100")), {})        # 目標改了 → 舊校正不能用
+        NZ.cal_save(33e3, {"out_v": 0.8, "meas_mv": 90, "target_mv": 120.0, "ok": False})
+        self.assertEqual(NZ.cal_point(33e3, p), {})
+        self.assertEqual(NZ.cal_point(22e3, p)["out_v"], 0.24)                # 存別的頻點不會洗掉
+        self.assertIn("33K", NZ.cal_missing_text(NZ.cal_missing(NZ.tid_cases(dict(p, freq="15K/22K/33K")), p)))
+        cp = dict(p, cal="1", freq="Initial/22K")
+        self.assertEqual([c["freq_label"] for c in NZ.tid_cases(cp)], ["22K"])
+        self.assertIn("DUT 要拔開", NZ.tid_cases(cp)[0]["point"])
+        self.assertFalse(NZ.cal_mode(_p(vin="3.3", cal="1")))                 # 只有 ripple board 供電才有
+
+    def test_run_refuses_without_cal(self):
+        cap, p = self._rb(freq="15K/22K", cal_from="22K")
+        with self.assertRaisesRegex(RuntimeError, "22K 還沒有空載校正值"):
+            NZ.run_begin(cap)
+        self.assertEqual(cap.board, [])
+        cap.fg.call.assert_not_called()
+
+    def _cal(self, freq, ratio):
+        """假的 ripple board：ripple out = T3AFG × ratio(f)"""
+        from unittest import mock
+        cap, p = self._rb(freq=freq, cal="1", cal_from="22K")
+        cap.run_dir, cap._cur_case, cap._trig_how, cap._gap_note, cap._arb_info = self.dir, {}, "", "", {}
+        cap.cfg["chans"], cap._nv = {}, mock.Mock(cfg={"on": True}, n={})
+        cap._summary, cap._tid_info = mock.Mock(), lambda: None
+        cap.links["slave"].call = lambda fn: b"png"
+        sent = []
+        cap.fg.call = lambda fn: fn(mock.Mock(program=lambda f, v: sent.append(v)))
+        with mock.patch.object(NZ, "RB_CHECK_S", 0):
+            NZ.run_begin(cap)
+        self.assertFalse(cap._nv.cfg["on"])                                  # 沒接 DUT：不認碟
+        case = NZ.tid_cases(p)[0]
+
+        def go():
+            with mock.patch.object(NZ, "CAL_SETTLE_S", 0), mock.patch.object(
+                    NZ, "_cal_shot", lambda c, s: self._sig(case["freq_hz"], sent[-1] * ratio)):
+                return NZ.cal_case(cap, 1, 1, case, {"case": "x"}, {"freq_label": case["freq_label"]}, self.dir, lambda *a, **k: None)
+        return cap, p, sent, go
+
+    def test_cal_case_converges_and_is_used(self):
+        cap, p, sent, go = self._cal("22K", 0.43)
+        r = go()
+        self.assertEqual(r["verdict"], "N/A")                                # 沒接 DUT，不能寫 PASS
+        self.assertAlmostEqual(sent[0], 0.24)
+        self.assertAlmostEqual(sent[-1], 0.12 / 0.43, delta=0.003)
+        self.assertFalse(cap._n7["fg_on"])
+        NZ.run_end(cap)
+        self.assertEqual(cap.board[-1][0], False)                            # 校正完關 ripple board 才能接回 DUT
+        q = dict(p, cal="0")
+        self.assertAlmostEqual(NZ.cal_point(22e3, q)["meas_mv"], 120, delta=1.5)
+        case = NZ.tid_cases(q)[0]
+        self.assertIn("空載校正 120 mVpp", case["point"])
+        res = {}
+        self.assertTrue(NZ._inject_on(cap, dict(cap._n7, p=q), case, res))
+        self.assertAlmostEqual(sent[-1], NZ.cal_point(22e3, q)["out_v"])     # 正式測試打校正過的振幅
+        self.assertAlmostEqual(res["cal"]["target_mv"], 120)
+
+    def test_cal_stops_when_dut_connected(self):
+        cap, p, sent, go = self._cal("33K", 0.14)                            # 12-17 實機接著 DUT：33K 只有 0.14 倍
+        with self.assertRaisesRegex(RuntimeError, "DUT 好像還接著"):
+            go()
+        self.assertEqual(len(sent), 1)                                       # 不會一直加大
+        self.assertFalse(cap._n7["fg_on"])
+        self.assertEqual(NZ.cal_point(33e3, dict(p, cal="0")), {})
+
+    def test_cal_limit(self):
+        cap, p, sent, go = self._cal("2.2M", 0.05)                            # 高頻推不上去：停在上限、記 ERROR、不給正式測試用
+        self.assertEqual(go()["verdict"], "ERROR")
+        self.assertLessEqual(max(sent), NZ.CAL_MAX_V)
+        self.assertEqual(NZ.cal_point(2.2e6, dict(p, cal="0")), {})
+
+
+    # ---- 0.155（12-17 使用者：「用補償電壓方式修改」）：DUT 接著，自動補 T3AFG Vpp
+    def _comp(self, freq, vin_of, start=0.24, busy=False, **kw):
+        """假的 DUT：VIN 波形 = vin_of(T3AFG Vpp) → (基本波 Vpp, 2 次諧波比例)"""
+        from unittest import mock
+        cap, p = self._rb(freq=freq, **kw)
+        case = NZ.tid_cases(p)[0]
+        sent = []
+        cap.fg.call = lambda fn: fn(mock.Mock(program=lambda f, v: sent.append(v)))
+        st = {"p": p, "vin": 3.3, "rb": True, "busy": busy}
+        res = {"fg_out_v": start}
+        sent.append(start)
+
+        def shot(_c, _s, ch, _n):
+            self.assertEqual(ch, 1)                                          # 看 VIN，不是 ripple out
+            v, h2 = vin_of(sent[-1])
+            t, y = self._sig(case["freq_hz"], v)
+            return t, y + v * h2 / 2 * np.sin(4 * np.pi * case["freq_hz"] * t)
+        with mock.patch.object(NZ, "COMP_SETTLE_S", 0), mock.patch.object(NZ, "_cal_shot", shot):
+            NZ.compensate(cap, st, case, res, lambda *a, **k: None, 1, "x")
+        return res, sent, st
+
+    def test_comp_reaches_target(self):
+        res, sent, st = self._comp("22K", lambda v: (v * 0.27, 0.01))        # 只剩 0.27 倍 → 要補到 0.44 Vpp
+        self.assertAlmostEqual(sent[-1] * 0.27, 0.12, delta=0.004)
+        self.assertEqual(res["comp"]["stop"], "")
+        self.assertTrue(all(b <= a * NZ.COMP_STEP + 1e-6 for a, b in zip(sent, sent[1:])), sent)     # 一級一級加
+        self.assertEqual(st["comp_out"][22e3], sent[-1])                     # 下一輪從這裡開始
+
+    def test_comp_overshoot_goes_down(self):
+        res, sent, _st = self._comp("6.8K", lambda v: (v * 0.65, 0.01))      # 諧振變大 → 往下補
+        self.assertLess(sent[-1], sent[0])
+        self.assertAlmostEqual(res["comp"]["steps"][-1]["meas_mv"], 120, delta=4)
+
+    def test_comp_stops(self):
+        res, sent, _st = self._comp("100K", lambda v: (v * 0.026, 0.0))      # 12-17 實機 100K：0.026 倍 → 到 T3AFG 上限
+        self.assertAlmostEqual(max(sent), NZ.COMP_MAX_V)
+        self.assertIn("上限 2 Vpp", res["comp"]["stop"])
+        res, sent, _st = self._comp("22K", lambda v: (v * 0.26, 0.02 if v < 0.4 else 0.2))      # 0.156：失真只記錄、照補到目標
+        self.assertEqual(res["comp"]["stop"], "")
+        self.assertIn("失真 20 %", res["comp"]["text"])
+        self.assertEqual(res["fg_out_v"], sent[-1])
+        res, sent, _st = self._comp("1K", lambda v: (v * 2.5, 0.0))          # 第一級就超出 ±5 % → 減半，不再加
+        self.assertIn("超出 3.3 V", res["comp"]["stop"])
+        self.assertLess(sent[-1], sent[0])
+
+    # ---- 0.166（12-18 整晚：每 9 個頻點一次，沒跑 fio 碟自己忙、VIN 掉 120 mV → 補償誤判、注入不足 ERROR）
+    def _idle(self, means, ref=3.332):
+        """假 VIN：每量一次換下一個平均（用完停在最後一個）→ (說明, st, 等了幾次)"""
+        from unittest import mock
+        cap, p = self._rb(freq="1.5K")
+        st = {"p": p, "vin": 3.3, "rb": True, "ref": {"Idle": {"VIN": {"mean": ref}}} if ref else {}}
+        seq, waits = list(means), []
+        cap.stop_evt = mock.Mock(wait=lambda s: waits.append(s) and False)
+
+        def shot(*_a):
+            m = seq.pop(0) if len(seq) > 1 else seq[0]
+            t = np.arange(1000) * 2e-8
+            return t, np.full(1000, m)
+        with mock.patch.object(NZ, "_cal_shot", shot):
+            return NZ.idle_wait(cap, st, lambda *a, **k: None, 1, "x"), st, len(waits)
+
+    def test_idle_wait(self):
+        self.assertEqual(self._idle([3.33])[0::2], ("", 0))                  # 碟閒著 → 馬上打
+        txt, st, n = self._idle([3.212, 3.212, 3.33])                        # 忙完再打
+        self.assertEqual((txt, st["busy"], n), ("", False, 2))
+        txt, st, n = self._idle([3.212])                                     # 一直忙 → 等滿 60 s 照打、記下來
+        self.assertTrue(st["busy"])
+        self.assertEqual(n, 12)
+        self.assertIn("低 120 mV", txt)
+        self.assertEqual(self._idle([3.212], ref=None)[0::2], ("", 0))       # 沒有基準 → 不等
+        with self.assertRaises(RuntimeError):
+            self._idle([3.52])                                               # 12-18 08:27 實機 VR3 調太高 → 照樣停
+
+    def test_comp_busy_low_side(self):
+        """12-18 00:01 實機 1.5K：忙的時候 VIN 中心 3.21 V、120 mVpp ＋ 碟自己的抖動 → 不再減半；高邊不放寬"""
+        from unittest import mock
+        real = self._sig
+
+        def low(f, v, *a, **k):
+            t, y = real(f, v, *a, **k)
+            return t, y - y.mean() + 3.18
+        for busy, n in ((False, 1), (True, 0)):
+            with mock.patch.object(self, "_sig", low):
+                res, sent, _st = self._comp("1.5K", lambda v: (v * 0.5, 0.0), busy=busy)
+            self.assertEqual("超出" in res["comp"]["stop"], bool(n), res["comp"])
+        self.assertAlmostEqual(res["comp"]["steps"][-1]["meas_mv"], 120, delta=4)
+
+    def test_comp_max(self):
+        """0.156（12-17 使用者：「先試最大打到多少」）：填 2 → 加到 VIN ±5 % 邊界或 T3AFG 2 Vpp"""
+        res, sent, _st = self._comp("1K", lambda v: (v * 0.5, 0.0), comp="2")
+        self.assertIn("±5 % 邊界", res["comp"]["stop"])
+        x = res["comp"]["steps"]
+        self.assertTrue(all(3.135 <= s["min_v"] and s["max_v"] <= 3.465 for s in x), x)      # 過程中也不超出 ±5 %
+        self.assertGreater(x[-1]["meas_mv"], 235)                            # 中心 3.26 V → 往下只剩 125 mV
+        self.assertTrue(res["comp"]["max"])
+        res, sent, _st = self._comp("100K", lambda v: (v * 0.026, 0.0), comp="2")
+        self.assertAlmostEqual(sent[-1], 2.0)
+        self.assertFalse(NZ.comp_max(_p(vin="3.3", sup="2")))
+        self.assertIn("打到最大", NZ.freq_line(_p(vin="3.3", sup="2", comp="2")))
+
+    def test_comp_only_for_ripple_board(self):
+        self.assertTrue(NZ.comp_on(_p(vin="3.3", sup="2")))
+        for kw in (dict(vin="3.3"), dict(vin="12", sup="2"), dict(vin="3.3", sup="2", comp="0"), dict(vin="3.3", sup="2", cal="1")):
+            self.assertFalse(NZ.comp_on(_p(**kw)), kw)
+
+
+for _n in [n for n in dir(VinSupplyTest) if n.startswith("test_")]:          # 只借 _rb／_cap，不重跑父類別的測試
+    setattr(BoardCalTest, _n, None)
 
 
 @unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
@@ -645,6 +939,43 @@ class ScopeFftTest(unittest.TestCase):
             NZ.baseline(cap, st, 1, lambda *_a, **_k: None)
             NZ.baseline(cap, st, 2, lambda *_a, **_k: None)                          # 只抓一次
         return n
+
+    def test_workload_has_own_baseline(self):
+        """0.161（12-17 使用者：「workload也要有無noise on ，才可比對」）：Idle、Workload 各 3 次沒打 noise；Workload 抓完一定停 fio"""
+        from unittest import mock
+        cap, st, logs, _bus = self._cap()
+        st["wl"] = True
+        NZ.fft_setup(cap, st)
+        with mock.patch.object(NZ, "wl_begin", return_value=("H", True, "Seq")), mock.patch.object(NZ, "WARMUP_S", 0.0), \
+                mock.patch.object(NZ, "wl_stop", return_value=({"write": 1595.5}, "")) as stop:
+            self.assertEqual(self._base(cap, st), [True, False, False] * 2)
+        stop.assert_called_once_with("H")
+        for d in ("原始FFT", "原始FFT_Workload"):
+            self.assertEqual(len([x for x in os.listdir(os.path.join(cap.run_dir, d)) if x.endswith(".csv")]), 11)
+        self.assertEqual((set(st["ref"]), st["wl_perf0"]["write"]), ({"Idle", "Workload"}, 1595.5))
+        self.assertIsNot(st["base_wl"], st["base"])
+        self.assertAlmostEqual(st["ref"]["Workload"]["VIN"]["mean"], 3.3, delta=0.02)
+        cap, st, logs, _bus = self._cap()                                            # 沒有測試主機 → Idle 照抓、Workload N/A
+        st["wl"] = True
+        with mock.patch.object(NZ, "wl_begin", return_value=(None, False, "沒有測試主機")):
+            self.assertEqual(self._base(cap, st), [True, False, False])
+        self.assertEqual(st["base_wl"], {})
+        self.assertTrue(any("Workload 段比對 N/A" in x for x in logs), logs)
+
+    def test_ref_table(self):
+        lv = lambda m, lo, v: {"VIN": {"mean": m, "min": lo, "vpp_mv": v}, "CORE": {"mean": 0.74, "min": 0.7, "vpp_mv": v / 2}}   # noqa: E731
+        r = {"case": 1, "freq_hz": 1e3, "freq_label": "1K", "rec": "PASS", "base_wl": True,
+             "levels": {"Idle": lv(3.325, 3.25, 146), "Workload": lv(3.19, 3.05, 230)},
+             "ref": {"Idle": lv(3.331, 3.31, 40), "Workload": lv(3.192, 3.126, 103)},
+             "wl_perf": {"write": 1580.0}, "wl_perf0": {"write": 1595.0}}
+        rows = NZ.ref_rows([r, {"case": 0, "freq_hz": None}])
+        self.assertEqual([x[2] for x in rows], ["Idle", "Workload"])
+        self.assertEqual(rows[1][3:6], ["3.192 → 3.190", "3.126 → 3.050", "103 → 230"])
+        self.assertEqual((rows[0][-1], rows[1][-1]), ("—", "1595 → 1580（-0.9 %）"))
+        self.assertEqual({len(x) for x in rows}, {len(NZ.REF_HEAD)})
+        self.assertIn("VIN 最低", "".join(NZ.REF_HEAD))
+        self.assertIn("最低 3.050／3.126 V", NZ.ref_text("Workload", r["levels"]["Workload"], r["ref"]["Workload"]))
+        self.assertEqual(NZ.ref_rows([dict(r, ref={})]), [])                        # 舊結果沒有基準 → 不出這張表
 
     def test_baseline_then_compare_scope_to_scope(self):
         cap, st, logs, bus = self._cap()
@@ -956,8 +1287,349 @@ class ReportTest(unittest.TestCase):
         self.assertEqual([r[0] for r in rows], ["00", "07"])        # 照 case 編號排
         self.assertEqual(rows[1][8], "PASS")
 
+    def test_report_wording(self):
+        """0.157：注入寫實際輸出、VIN 寫注入成分、結論寫注入不足與 Workload 沒跑"""
+        r = dict(self._res(13, 100e3, "100K")["noise7"], inj_target_mv=120.0, vin_inj_mv=40.6, vin_vpp_mv=84.0,
+                 comp={"out_v": 2.0, "max": True}, wl_note="/dev/nvme0n1：這顆碟有分割區")
+        self.assertEqual(NZ.inj_desc(r), "T3AFG 正弦 2000 mVpp → VIN 打到最大")
+        self.assertEqual(NZ.inj_desc(dict(r, comp={"out_v": 0.24})), "T3AFG 正弦 240 mVpp → VIN 目標 120 mVpp")
+        self.assertEqual(NZ.inj_desc({"inj_text": "不注入（基準）"}), "不注入（基準）")
+        self.assertEqual(NZ.vin_desc(r), "40.6 mVpp（整體含底噪 84）")
+        self.assertEqual(NZ.vin_desc({"vin_vpp_mv": 120.0}), "120.0 mVpp")
+        n = NZ.conclusion_notes([r])
+        self.assertIn("100K 41 mVpp", n[0])
+        self.assertIn("Workload 沒有跑（這顆碟有分割區）", n[1])
+        self.assertEqual(NZ.conclusion_notes([dict(r, vin_inj_mv=119.0, wl_perf={"write": 1600.0})]), [])
+        from scope_wave_saver import report as RP
+        k = RP._key_of_base(7, "100K", [{"noise7": r}])
+        self.assertTrue(k.startswith("VIN 41 mVpp（打到最大）"), k)
+
+    # ---- 0.167（12-18 使用者「報告會記錄每頻點 效能」「Workload 條件/設定，也要加入報告說明」）
+    def _rd(self, seq, case, f, lab, mb, temp=60, crit=0, wt=(5, 5), **kw):
+        js = self._res(case, f, lab)
+        js["seq"] = seq
+        js["noise7"].update({"wl_name": NZ.WL_READ_NAME, "wl_s": 300.4, "wl_note": "fio JSON bw_bytes（Workload 擷取期間平均）",
+                             "wl_perf": {"write": None, "read": mb, "read_iops": mb * 7.63, "read_lat_us": 8.36e6 / mb},
+                             "wl_perf0": {"write": None, "read": 10217.0, "read_iops": 77947.0, "read_lat_us": 818.0}}, **kw)
+        js["nvme"] = {"health": {"smart": {"temp": temp, "crit_warn": crit, "warn_temp": wt[1]}},
+                      "health_prev": {"smart": {"warn_temp": wt[0]}}, "drives": [{"dev": "/dev/nvme0n1"}]}
+        js["arb"] = {"channels": [{"wl": "1", "wl_rw": "R", "wl_s": "300"}]}
+        return js
+
+    def _caps_rd(self):
+        return [self._rd(1, 0, None, "Initial", 8813.0, 76, 2, (0, 4)), self._rd(2, 1, 1e3, "1K", 9764.0, 61, 0, (4, 5)),
+                self._rd(3, 0, None, "Initial", 10210.0), self._rd(4, 1, 1e3, "1K", 10215.0)]
+
+    def _tab(self, caps, key):
+        t = [x for x in NZ.report_tables(caps) if key in x[0]]
+        self.assertEqual(len(t), 1, key)
+        return t[0]
+
+    def test_perf_per_freq(self):
+        """一個頻點一列、各輪並排；基準 = 開跑前沒打 noise，不是過熱的 Initial；過熱的那一輪標出來"""
+        _t, h, rows, _o = self._tab(self._caps_rd(), "每頻點 Workload 效能")
+        self.assertEqual(h[2:4], ["第 1 輪", "第 2 輪"])
+        self.assertEqual([r[2:4] for r in rows], [["8813", "10210"], ["9764", "10215"]])
+        self.assertEqual(rows[1][h.index("最低比沒打 noise")], "-4.4 %")
+        self.assertEqual([r[-1] for r in rows], ["第 1 輪", "第 1 輪"])
+
+    def test_perf_many_rounds(self):
+        caps = [self._rd(i + 1, 1, 1e3, "1K", 10000.0 + i) for i in range(NZ.PERF_ROUNDS + 1)]
+        _t, h, rows, _o = self._tab(caps, "每頻點 Workload 效能")
+        self.assertNotIn("第 1 輪", h)
+        self.assertEqual(rows[0][h.index("次數")], NZ.PERF_ROUNDS + 1)
+
+    def test_read_tables_not_na(self):
+        """讀的時候 All in Test「Sequential」表以前整張 N/A；摘要的降幅以前跟過熱的 Initial 比，衰減變成 +10.8 %"""
+        caps = self._caps_rd()
+        _t, h, rows, _o = self._tab(caps, "Test ID 7 · " + NZ.WL_READ_NAME)
+        self.assertEqual(h[2], "Read Performance MB/s")
+        self.assertEqual([r[2] for r in rows], [8813, 10210, 9764, 10215])
+        self.assertEqual(rows[2][3], "-4.43 %")
+        _t, h, rows, _o = self._tab(caps, "Workload performance")
+        self.assertEqual(rows[2][h.index("與沒打 noise 差 %")], "-4.4 %")
+        _t, h, rows, _o = self._tab(caps, "效能報告摘要")
+        self.assertEqual((rows[0][1], rows[0][4]), (10217.0, "-4.4 %"))
+        from scope_wave_saver import report as RP
+        self.assertEqual(dict(RP._n7_kvs(caps[1]["noise7"]))["Workload"], "Seq Read 128K QD64　Read 9764 MB/s")
+
+    def test_write_tables_unchanged(self):
+        """寫、沒有開跑前基準（舊資料）→ All in Test 正式表原樣"""
+        js = self._rd(1, 1, 1e3, "1K", 1.0)
+        js["noise7"].update(wl_name=NZ.WL_NAME, wl_perf={"write": 1605.0, "read": None}, wl_perf0=None)
+        _t, h, rows, _o = self._tab([js], "Sequential Write script")
+        self.assertEqual((h[2], rows[0][2]), ("Write Performance MB/s", 1605))
+        c = {r[0]: r[1:] for r in self._tab([js], "Workload 條件／設定")[2]}
+        self.assertEqual(c["Queue depth"][0], "32")
+        self.assertNotIn("開跑前準備", c)                              # 寫不用先填
+        self.assertIn("整顆", c["範圍"][0])
+
+    def test_wl_conditions(self):
+        caps = self._caps_rd()
+        c = {r[0]: r[1:] for r in self._tab(caps, "Workload 條件／設定")[2]}
+        self.assertIn("--rw=read --bs=128k", c["fio 指令"][0])
+        self.assertNotIn("--output", c["fio 指令"][0])
+        self.assertIn("還原", c["fio 指令"][1])                         # 舊資料沒存指令 → 註明
+        self.assertEqual((c["Block size"][0], c["Queue depth"][0]), ("128k", "64"))
+        self.assertIn("40 GiB", c["範圍"][0])
+        self.assertEqual(c["每頻點時間"][0], "設定 300 s；實際 300 s")
+        self.assertIn("10217", c["比較基準"][0])
+        for js in caps:                                               # 新資料：照存下來的指令寫
+            js["noise7"].update(wl_cmd=NZ.wl_cmd("/dev/nvme1n1", True).replace("--iodepth=64", "--iodepth=8 --numjobs=2"),
+                                wl_fill_ok=False, wl_s0=26.0)
+        c = {r[0]: r[1:] for r in self._tab(caps, "Workload 條件／設定")[2]}
+        self.assertEqual((c["Queue depth"][0], c["Queue depth"][1]), ("8", "numjobs 2"))
+        self.assertIn("nvme1n1", c["範圍"][0])
+        self.assertIn("沒有成功", c["開跑前準備"][0])
+        self.assertIn("實際下的指令", c["fio 指令"][1])
+        self.assertIn("跑 26 s", c["比較基準"][0])
+
+    def test_front_page(self):
+        """首頁：測試說明有 Workload 流程；關鍵實測有每頻點 MB/s"""
+        from scope_wave_saver import report as RP
+        caps = self._caps_rd()
+        g = dict(dict(RP._header({"test_id": 7, "arb": {"params": "sup=2"}}, caps, ""))["測試說明"])
+        self.assertIn("先循序寫 40 GiB", g["流程 1"])
+        self.assertIn("block size 128k、QD 64", g["流程 3"])
+        self.assertIn("設定 300 s", g["流程 3"])
+        self.assertIn("10217 MB/s", g["注意 1"])
+        self.assertIn("Read 9764–10215 MB/s（最低 -4.4 %）", RP._key_of_base(7, "1K", [caps[1], caps[3]]))
+        self.assertEqual(list(dict(dict(RP._header({"test_id": 7}, [], ""))["測試說明"])), ["目的"])
+
+    def test_no_workload_no_table(self):
+        t = [x[0] for x in NZ.report_tables([self._res(7, 10e3, "10K")])]
+        self.assertFalse([x for x in t if "條件／設定" in x or "每頻點" in x])
+
     def test_no_results_no_tables(self):
         self.assertEqual(NZ.report_tables([{"seq": 1}]), [])
+
+
+@unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
+class ZoomTest(unittest.TestCase):
+    """0.159（12-17 使用者）：「noise on，可以把vin/vbus clk 呈現在示波器p 上嗎?」「波形要放大」「改100mv」"""
+
+    def _cap(self, rows):
+        from types import SimpleNamespace as NS
+        sent = []
+        cur = {r["ch"]: dict(r) for r in rows}
+
+        def w(c):
+            sent.append(c)
+            m = re.match(r"C(\d):(VOLT_DIV|OFFSET) (\S+)V", c)
+            if m:
+                cur[int(m.group(1))]["vdiv" if m.group(2) == "VOLT_DIV" else "offset"] = float(m.group(3))
+        ln = NS(model="6104B", call=lambda fn: fn(NS(w=w, q=None)))
+        cap = NS(links={"slave": ln}, log=lambda s: logs.append(s), stop_evt=NS(is_set=lambda: False),
+                 cfg={"chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG")]}})
+        logs = []
+        return cap, sent, cur, logs
+
+    def _run(self, rows, p=None, fn=None):
+        from unittest import mock
+        from scope_wave_saver import settings as ST
+        cap, sent, cur, logs = self._cap(rows)
+        st = {"p": p or {}, "vin": 3.3}
+        with mock.patch.object(ST, "read_vdiv", lambda q, m, u: [dict(r) for r in cur.values()]):
+            NZ.v_setup(cap, st)
+            if fn:
+                fn(cap, st)
+        return st, sent, cur, logs
+
+    def test_plan_fits_measured_range(self):
+        for sig in ("VIN", "VBUS"):
+            vd, off = NZ.v_plan(sig, 3.3, 0.1)
+            self.assertEqual(vd, 0.1)
+            self.assertTrue(NZ.v_fits(vd, off, 3.053, 3.415), (sig, off))
+            self.assertTrue(NZ.v_fits(*NZ.v_plan(sig, 12.0, 0.1), 11.1, 12.4))        # U.2：自動換大檔位
+        a, b = NZ.v_plan("VIN", 3.3, 0.1)[1], NZ.v_plan("VBUS", 3.3, 0.1)[1]
+        self.assertAlmostEqual((a - b) / 0.1, 2.5)                                     # 兩路錯開
+
+    def test_setup_from_1v(self):
+        old = [{"ch": 1, "vdiv": 1.0, "offset": -1.02}, {"ch": 2, "vdiv": 1.0, "offset": -2.035}, {"ch": 3, "vdiv": 1.0, "offset": -1.475}]
+        st, sent, cur, logs = self._run(old)
+        self.assertEqual((cur[1]["vdiv"], cur[2]["vdiv"], cur[3]["vdiv"]), (0.1, 0.1, 1.0))          # BUSPG 不動
+        self.assertFalse(any(c.startswith("C3") for c in sent))
+        _st, _s, cur, _l = self._run(old, fn=NZ.v_restore)
+        self.assertEqual([cur[1], cur[2]], old[:2])                                                   # 跑完還原
+
+    def test_user_setting_kept(self):
+        """使用者在示波器上已經調好 100 mV/div → 不動、結束也不改"""
+        st, sent, _cur, logs = self._run([{"ch": 1, "vdiv": 0.1, "offset": -3.1}, {"ch": 2, "vdiv": 0.1, "offset": -3.35}], fn=NZ.v_restore)
+        self.assertEqual(sent, [])
+        self.assertTrue(all("不動" in x for x in logs), logs)
+        self.assertEqual(self._run([{"ch": 1, "vdiv": 1.0, "offset": 0.0}], p={"vdiv": ""})[1], [])    # 欄位空白 = 不管
+
+    def test_clipped_goes_wider(self):
+        t = np.arange(100) / 1e6
+        cap_rows = [{"ch": 1, "vdiv": 0.1, "offset": -3.1}]
+        st, sent, cur, logs = self._run(cap_rows, fn=lambda c, s: NZ.v_fix(c, s, {"VIN": (t, np.linspace(2.70, 3.3, 100))}))
+        self.assertEqual(cur[1]["vdiv"], 0.2)
+        self.assertTrue(any("碰到畫面邊緣" in x for x in logs), logs)
+
+    def test_freq(self):
+        from scope_wave_saver import pmeas as PM
+        rng = np.random.default_rng(7)
+        t = np.arange(500000) / 50e6
+        for f in (1e3, 10e3, 100e3):
+            y = 3.3 + 0.06 * np.sin(2 * np.pi * f * t) + rng.normal(0, 0.005, len(t))
+            self.assertAlmostEqual(PM.freq_of(t, y) / f, 1.0, delta=0.01)
+        self.assertIsNone(PM.freq_of(t, np.full(len(t), 3.3)))
+        r = PM.fixed_rows("6104B", tpl="SV7")
+        self.assertEqual([(x["src1"], x["param"]) for x in r[6:]], [("C1", "FREQ"), ("C2", "FREQ")])   # P7、P8，沒超過 6104B 的 8 個
+        self.assertEqual([(x["src1"], x["param"]) for x in r[3:6]], [("C1", "PKPK"), ("C2", "PKPK"), ("C3", "PKPK")])   # 「把vin vbus rise 拿來抓p vp-p」「最後一個p 給BUSPG Vp-p」
+        self.assertEqual(len(r), 8)
+        self.assertEqual(PM.fixed_rows("6104B", tpl="SV4")[5]["param"], "DTLEV")
+        self.assertEqual(PM.fixed_rows("8208HD", tpl="SV7"), PM.fixed_rows("8208HD"))                  # 主機不變
+        self.assertEqual([x["param"] for x in PM.fixed_rows("6104B", tpl="SV4")[3:5]], ["RISE", "RISE"])   # 其他 Test ID 照舊
+        self.assertEqual(NZ.freq_text({"VIN": {"vpp_p": 4, "vpp_scope": 0.146, "vpp_pc": 0.1462, "p": 7, "scope": 1e3, "pc": 1e3}}),
+                         "P4 VIN Vp-p 146.0 mV（PC 146.2 mV）、P7 VIN 1 kHz（PC 1 kHz）")
+        self.assertEqual(NZ.freq_text({"VIN": {"p": 7, "scope": 1000.0, "pc": 1000.2}, "VBUS": {"p": 8, "scope": None, "pc": 2.2e6}}),
+                         "P7 VIN 1 kHz（PC 1 kHz）、P8 VBUS —（PC 2.2 MHz）")
+
+    def test_view_tdiv(self):
+        """0.162（12-17 使用者：「要把時間軸再調小 頻率越高越密不好確認」）：每個頻點畫面 5–12.5 個週期"""
+        for lab in ("1.5K", "3.3K", "10K", "22K", "68K", "150K", "470K", "1M", "4.7M", "13M", "20M"):
+            f = float(lab[:-1]) * {"K": 1e3, "M": 1e6}[lab[-1]]
+            n = NZ.view_tdiv(f, 1e-3) * 10 * f
+            self.assertTrue(4.9 <= n <= 12.6, (lab, n))
+        self.assertEqual(NZ.view_tdiv(1e3, 1e-3), 5e-4)
+        self.assertEqual(NZ.view_tdiv(20e6, 1e-3), 5e-8)
+        self.assertIsNone(NZ.view_tdiv(None, 1e-3))
+        self.assertIsNone(NZ.view_tdiv(100.0, 1e-3))                                     # 原時基就看得清楚 → 不多抓
+        self.assertEqual([NZ.fmt_t(x) for x in (5e-8, 2e-5, 1e-3)], ["50 ns", "20 µs", "1 ms"])
+
+    def _view(self, f, fail=False):
+        import tempfile
+        from types import SimpleNamespace as NS
+        sent, logs, t = [], [], np.arange(500) / 1e9
+        ans = {"TIME_DIV?": "1E-3", "TRIG_DELAY?": "-84E-3", "TRIG_MODE?": "SINGLE", "INR?": "0"}
+
+        def q(c):
+            return ans.get(c) or ("VBS FixedSampleRate" if "Maximize" in c else "VBS 50000000" if "SampleRate" in c else "VBS -1")
+        ln = NS(model="6104B", w=sent.append, q=q, call=lambda fn: fn(NS(q=q, w=sent.append, screen_png=lambda: b"png")))
+        st = {"p": {}, "fft": {"items": [{"scope": "A", "slot": "F1"}, {"scope": "B", "slot": "F1"}, {"scope": "B", "slot": "F2"}]}}
+        cap = NS(links={"slave": ln}, log=logs.append, cfg={"chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG")]}}, _n7=st, _pm_slots={},
+                 stop_evt=NS(is_set=lambda: False, wait=lambda _s: False), _force=lambda _l, _w: not fail,
+                 _read_wave=lambda _l, _c, _n, _s: (t, 3.3 + 0.06 * np.sin(2 * np.pi * f * t), {}, b""))
+        out = NZ.view_shot(cap, st, f, tempfile.mkdtemp(), "x")
+        n0 = len(sent)
+        NZ.view_end(cap, st)
+        NZ.view_end(cap, st)                                                              # 第二次不動
+        return out, sent[:n0], sent[n0:], logs
+
+    def test_view_shot_and_restore(self):
+        (pngs, _pf), a, b, logs = self._view(20e6)
+        self.assertEqual(len(pngs), 1)
+        self.assertTrue(os.path.isfile(pngs[0]))
+        self.assertLess(a.index("TRIG_DELAY 0"), a.index("TIME_DIV 5e-08"))
+        self.assertIn("VBS 'app.Acquisition.Horizontal.SampleRate = 1e+09'", a)
+        self.assertEqual(b, ["VBS 'app.Acquisition.Horizontal.SampleRate = 5e+07'", "TIME_DIV 0.001", "TRIG_DELAY -0.084",
+                             "VBS 'app.Math.F1.View = True'", "VBS 'app.Math.F2.View = True'"])
+        self.assertTrue(any("50 ns/div（10 個週期" in x for x in logs), logs)
+        _o, a, b, _l = self._view(10e3)                                                   # 1 MHz 以下：50 MS/s 就夠，取樣率不動
+        self.assertFalse(any("SampleRate" in x for x in a + b))
+        (pngs, pf), _a, b, logs = self._view(10e3, fail=True)                             # 抓不到 → 測試照跑、設定一樣還原
+        self.assertEqual((pngs, pf), ([], {}))
+        self.assertIn("TIME_DIV 0.001", b)
+        self.assertTrue(any("小時基擷取失敗" in x for x in logs), logs)
+
+    def test_read_workload_300s(self):
+        """0.164（12-17 使用者：「用seq 128K read 極速測noise on 5分鐘」）"""
+        self.assertEqual((NZ.wl_read({}), NZ.wl_secs({}), NZ.wl_name({})), (True, 300.0, "Seq Read 128K QD64"))
+        self.assertEqual((NZ.wl_read({"wl_rw": "W"}), NZ.wl_secs({"wl_s": ""}), NZ.wl_name({"wl_rw": "w"})), (False, 0.0, NZ.WL_NAME))
+        c = NZ.wl_cmd("/dev/nvme0n1", True)
+        self.assertIn("--rw=read --bs=128k", c)
+        self.assertIn("u2_id7_wl", c)                                                     # 停 fio 靠這個字認
+        self.assertNotIn("rw=write", c)
+        self.assertIn("--rw=write", NZ.wl_cmd("/dev/nvme0n1"))
+
+    def test_workload_low_vin_only_warns(self):
+        """0.165（12-17 使用者同意）：全速讀 VIN 平均 3.140 V，離 −5 % 只差 5 mV → Workload 低邊 −10 % 才停"""
+        st, t = {"vin": 3.3}, np.arange(100) / 1e6
+        w = lambda v: {"VIN": (t, np.full(100, v), "B", 1)}   # noqa: E731
+        self.assertIsNone(NZ.vin_low(st, NZ.rb_vin_check(st, w(3.140), wl=True)))
+        self.assertIn("3.120 V 低於", NZ.vin_low(st, NZ.rb_vin_check(st, w(3.120), wl=True)))
+        for v, wl in ((3.120, False), (2.96, True), (3.47, True), (3.47, False)):            # Idle 低邊、Workload −10 %、高邊都照停
+            with self.assertRaises(RuntimeError):
+                NZ.rb_vin_check(st, w(v), wl=wl)
+        r = {"rec": "PASS", "vin_low": "x", "vin_dc": {"Workload": {"mean": 3.121}}, "wl_perf": {"read": 1.0}}
+        self.assertIn("最低 3.121 V", NZ.conclusion_notes([r])[0])
+
+    def test_live_judge(self):
+        """0.164（12-17 使用者：「Disk lose 上方資訊沒跟著同步更新」「要同步」）"""
+        ok = "S=live\nV=32.0 GT/s PCIe\nW=4\nB=937703088\n"
+        self.assertEqual(NZ.live_judge(ok), "")
+        self.assertIn("不見了", NZ.live_judge("S=\nV=\nW=\nB=\n"))
+        self.assertIn("PCIe 讀不到", NZ.live_judge("S=live\nV=Unknown\nW=63\nB=937703088\n"))
+        self.assertIn("dead", NZ.live_judge("S=dead\nV=32.0 GT/s PCIe\nW=4\nB=937703088\n"))
+        self.assertIn("容量", NZ.live_judge("S=live\nV=32.0 GT/s PCIe\nW=4\nB=0\n"))
+        self.assertIsNone(NZ.live_judge("AGENT: busy"))                                   # 主機沒回 → 不判
+        self.assertIn("/sys/class/nvme/nvme1/state", NZ.live_cmd("/dev/nvme1n1"))
+
+    def test_watch_emits_on_change_and_hold_ends_early(self):
+        import threading
+        import time
+        from types import SimpleNamespace as NS
+        from unittest import mock
+        good, bad = "S=live\nV=32.0 GT/s PCIe\nW=4\nB=9\n", "S=live\nV=Unknown\nW=63\nB=9\n"
+        seq, ev, logs = [good, good, bad, bad, "AGENT: x", good], [], []
+        host = NS(run=lambda _c, _t: (0, seq.pop(0) if len(seq) > 1 else seq[0], ""))
+        cap = NS(log=logs.append, emit=lambda k, d: ev.append((k, d["ok"])), stop_evt=threading.Event(),
+                 _n7_nv={"drives": [{"dev": "/dev/nvme0n1"}]})
+        st = {"p": {"wl_s": "5"}}
+        with mock.patch.object(NZ, "_host", return_value=(host, "")), mock.patch.object(NZ, "WATCH_S", 0.03):
+            NZ.watch_start(cap, st)
+            time.sleep(0.6)
+            NZ.watch_stop(st)
+            st["watch"].join(2)
+        self.assertEqual(ev, [("nvme_live", False), ("nvme_live", True)])                 # 只在變化時更新
+        self.assertTrue(any("掉碟（即時）" in x for x in logs), logs)
+        st["live_bad"] = "PCIe 讀不到"
+        t0 = time.monotonic()
+        NZ.wl_hold(cap, st, t0, lambda *_a, **_k: None, "Case 01")
+        self.assertLess(time.monotonic() - t0, 1.0)                                       # 掉碟 → 不等滿
+        st["live_bad"], st["p"] = "", {"wl_s": "0.3"}
+        self.assertGreaterEqual(NZ.wl_hold(cap, st, time.monotonic(), lambda *_a, **_k: None, "Case 01"), 0.3)
+
+    def test_mean_gate_offscreen(self):
+        """0.160（12-17 使用者：「6104 mean 卻量不到」）：1 ms/div、Delay −84 ms → 觸發點不在畫面內 → 不設 Gate（整個畫面）"""
+        from scope_wave_saver import pmeas as PM
+        self.assertIsNone(PM.mean_gate(0.001, -0.084, "EITHER"))
+        self.assertIsNone(PM.mean_gate(0.001, 0.084, "NEG"))
+        self.assertEqual(PM.mean_gate(0.05, -0.084, "EITHER")[:2], (3.62, 5.62))                 # 畫面內照舊
+
+    def test_bad_wave_dropped(self):
+        """0.160（12-17 實機）：8208HD 整段同一個值 → N/A，不能寫成 Vpp 0 mV"""
+        from types import SimpleNamespace as NS
+        logs, t = [], np.arange(4096) / 2e6
+        cap = NS(log=logs.append, _n7={})
+        res = {}
+        s = NZ.drop_bad(cap, {"VIN": (t, 3.3 + 0.06 * np.sin(2e4 * np.pi * t), "B", 1), "CORE": (t, np.full(4096, 3.0), "A", 1)}, res, "Idle")
+        self.assertEqual(list(s), ["VIN"])
+        self.assertEqual(res["bad_wave"], {"Idle": ["CORE"]})
+        d = NZ.measure(s, 1e4)
+        self.assertNotIn("CORE", d["vpp"])
+        for g in (1.4e-4, 1.4e-4, 1.4e-3, 1.4e-3, 1.4e-5):
+            NZ.gain_jump(cap, "8208HD", 1, "CORE", g)
+        j = [x for x in logs if "刻度變成" in x]
+        self.assertEqual(len(j), 2, j)
+        self.assertIn("10 倍", j[0])
+
+    def test_mean_shift_dropped(self):
+        """0.163（12-17 實機）：CORE 0.745 → 0.081 V，波形不飽和、刻度沒變 → 只有平均看得出來"""
+        from types import SimpleNamespace as NS
+        logs, res, t = [], {}, np.arange(1000) / 1e6
+        ref = {"VIN": {"mean": 3.33}, "CORE": {"mean": 0.742}, "GPIO": {"mean": 1.784}, "X": {"mean": 0.01}}
+        w = lambda v: (t, np.full(1000, v), "A", 1)   # noqa: E731
+        s = NZ.drop_shift(NS(log=logs.append), {"VIN": w(1.0), "CORE": w(0.081), "GPIO": w(1.75), "X": w(0.05)}, ref, res, "Idle")
+        self.assertEqual(sorted(s), ["GPIO", "VIN", "X"])
+        self.assertEqual(res["bad_wave"], {"Idle": ["CORE"]})
+        self.assertIn("CORE 平均 0.081 V（開跑前 0.742 V）", logs[0])
+        self.assertEqual(len(NZ.drop_shift(None, {"CORE": w(0.081)}, {}, {}, "Idle")), 1)                # 沒有基準 → 不判
+
+    def test_fields(self):
+        self.assertEqual((NZ.tdiv_s({}), NZ.tdiv_s({"tdiv": "2"}), NZ.tdiv_s({"tdiv": ""})), (1e-3, 2e-3, 2e-3))
+        self.assertEqual((NZ.zoom_vdiv({}), NZ.zoom_vdiv({"vdiv": "200"}), NZ.zoom_vdiv({"vdiv": "0"})), (0.1, 0.2, None))
 
 
 @unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")

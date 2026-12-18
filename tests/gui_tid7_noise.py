@@ -106,7 +106,7 @@ class Tid7NoiseGuiTest(unittest.TestCase):
                 self.assertTrue(self._shown(w) or not str(w.cget("text") if w.winfo_class() == "TLabel" else "x"),
                                 f"參數欄沒顯示：{w}")
         self.assertIn("示波器 F1–F8", a.v_n7.get())                                # 0.150
-        self.assertIn("原始 FFT", a.v_n7.get())
+        self.assertIn("沒打 noise 的基準", a.v_n7.get())
         self.assertIn("AC ripple board", a.v_n7.get())
         self.assertIn("CH2", a.v_n7.get())
         # 0.149：舊設定檔留下的「VIN 供電」值不讀、不擋
@@ -128,6 +128,63 @@ class Tid7NoiseGuiTest(unittest.TestCase):
         a._pick_tpl("SV7")
         self._spin(0.3)
         self.assertTrue(self._shown(lbs[0]))                                      # 再切回來還在（只建一次）
+
+    def _run(self, want):
+        a = self.app
+        a.start_arb_capture(loops=1)
+        t = time.time()
+        while (a.cap is None or a.cap.running or getattr(a, "_report_busy", False)) and time.time() - t < 300:
+            self._spin(0.2)
+        self.assertEqual(a.cap.done, want)
+        return [json.load(open(p, encoding="utf-8"))["noise7"]
+                for p in sorted(glob.glob(os.path.join(a.cap.run_dir, "*", "*_info.json")))]
+
+    def test_demo_cal_then_test(self):
+        """0.154：沒校正不准跑 → 空載校正（拔 DUT）→ 校正值給 22K 用、15K 以 VIN 實測為準"""
+        from unittest import mock
+        with mock.patch.dict(os.environ, SCOPE_ID7_CAL=os.path.join(self.tmp, "cal.json")):
+            a = self.app
+            self._reveal()
+            a.v["folder"].set(self.tmp)
+            a._pick_tpl("SV7")
+            self._spin(0.8)
+            for k, v in dict(vin="3.3", sup="2", freq="15K/22K", dwell="0.2s", wl="0", gain="2", cal_from="22K").items():
+                a.v[f"arb_SV7_{k}"].set(v)
+            self._spin(0.6)
+            for k in ("comp", "cal", "cal_from"):                                     # 新欄位真的看得到
+                w = next(x for x in a.arb_par.winfo_children() if x.winfo_class() == "TEntry"
+                         and str(x.cget("textvariable")) == str(a.v[f"arb_SV7_{k}"]))
+                self.assertTrue(self._shown(w), k)
+            self.assertNotIn("隔直電容", a.v_n7.get())                        # ripple board 供電時不該再寫舊接法
+            a.start_arb_capture(loops=1)
+            self._spin(0.5)
+            self.assertIsNone(a.cap)
+            self.assertIn("22K 還沒有空載校正值", a.v_status.get())
+            a.v["arb_SV7_cal"].set("1")
+            self._spin(0.6)
+            self.assertIn("J5 拔線", a.v_n7.get())
+            self.assertGreaterEqual(a.lb_n7.winfo_height(), a.lb_n7.winfo_reqheight())
+            n7 = self._run(2)
+            self.assertEqual({x["verdict"] for x in n7}, {"N/A"})
+            self.assertTrue(all(x["inj_ok"].startswith("校正 OK") for x in n7), [x["inj_ok"] for x in n7])
+            self.assertFalse(a._sim_board[-1][1])
+            a.v["arb_SV7_cal"].set("0")
+            self._spin(0.6)
+            n7 = {x["freq_label"]: x for x in self._run(2)}
+            self.assertNotIn("cal", n7["15K"])
+            self.assertTrue(n7["15K"]["inj_ok"].startswith("到位"), n7["15K"]["inj_ok"])
+            self.assertIn("T3AFG 補償到", n7["15K"]["inj_ok"])                # 0.155：起始 60 mVpp → 自動補到 120
+            self.assertAlmostEqual(n7["15K"]["vin_inj_mv"], 120, delta=6)
+            self.assertNotIn("comp", n7["22K"])
+            self.assertIn("空載校正 120 mVpp", n7["22K"]["inj_ok"])
+            self.assertEqual(n7["22K"]["verdict"], n7["22K"]["rec"])          # 空載校正的頻點不會因 VIN 量少變 ERROR
+            a.v["arb_SV7_comp"].set("2")                                      # 0.156 打到最大：只記錄，不因為跟 120 差很多變 ERROR
+            a.v["arb_SV7_freq"].set("15K")
+            self._spin(0.6)
+            n7 = self._run(1)[0]
+            self.assertTrue(n7["inj_ok"].startswith("最大 "), n7["inj_ok"])
+            self.assertGreater(n7["vin_inj_mv"], 200)
+            self.assertNotEqual(n7["verdict"], "ERROR")
 
     def test_demo_run_report(self):
         from scope_wave_saver import report as RP
