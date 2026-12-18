@@ -51,11 +51,11 @@ class RailStatTest(unittest.TestCase):
         rs.add(_rows("down", 2), 2)
         rows = rs.rows()
         self.assertEqual(len(COLS), len(HEAD))
-        self.assertEqual([r[0] for r in rows][:4], ["VIN", "VBUS", "IBUS (A)", "BUSPG"])   # 輔機在前
+        self.assertEqual([r[0] for r in rows][:4], ["VIN", "VBUS", "VSTR", "BUSPG"])        # 輔機在前（0.171 C4 = VSTR）
         vin = rows[0]
         self.assertEqual((vin[8], vin[9], vin[10], vin[11]), ("參考", "參考", "參考", "參考"))
-        ibus = rows[2]
-        self.assertEqual(ibus[8:12], ["", "", "", ""])                                    # 電流沒有 Δt
+        vstr = rows[2]
+        self.assertTrue(all(vstr[8:12]))                                                  # VSTR 是電源 rail：有 Δt
         self.assertTrue(all(r[5] and r[7] for r in rows))
         self.assertTrue(all(r[2] and r[3] for r in rows))                                  # 每條都有電壓本次、平均                                  # 每條都有 Rise、Fall 平均
         p = os.path.join(tempfile.mkdtemp(), "r.csv")
@@ -66,6 +66,23 @@ class RailStatTest(unittest.TestCase):
         self.assertIn("Rise time 平均 ms", lines[1])
         self.assertIn("電壓 平均 V", lines[1])
         self.assertEqual(len(lines), 2 + 12)
+
+    def test_old_ibus_rows(self):
+        """0.170 以前的資料（輔 C4 = IBUS 電流）：列名「IBUS (A)」、沒有 Δt（報告照樣打得開）"""
+        from scope_wave_saver import rails as R
+        old = {"8208HD": list(R.NAMES["8208HD"]), "6104B": ["VIN", "VBUS", "BUSPG", "IBUS"]}
+        rs = RailStats()
+        for d, seed in (("up", 1), ("down", 2)):
+            w = {}
+            for m in ("8208HD", "6104B"):
+                for ch, tw in sim_waves(m, t0=-8e-3, t1=10e-3, rng=np.random.default_rng(seed), direction=d).items():
+                    w[(m, ch)] = tw
+            t, _y = w[("6104B", 4)]
+            w[("6104B", 4)] = (t, 0.15 + 0.8 * np.exp(-np.clip(t, 0, None) / 1e-3) * (t > 0))
+            rs.add(SQ.analyze(w, SQ.default_rails(names=old)), seed)
+        rows = rs.rows()
+        self.assertEqual([r[0] for r in rows][:4], ["VIN", "VBUS", "IBUS (A)", "BUSPG"])
+        self.assertEqual(rows[2][8:12], ["", "", "", ""])                                 # 電流沒有 Δt
 
     def test_voltage_mean(self):
         """12-02「每個 rail voltage mean 值」：上電取最後 5 %、下電取最前 5 % 的平均；跨次數平均＝各次平均"""

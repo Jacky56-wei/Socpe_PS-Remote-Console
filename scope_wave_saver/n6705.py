@@ -84,6 +84,9 @@ class SimN6705(N6705):
         self.mode = {}                    # 各通道 transient 模式（VOLT:MODE；預設 FIX，同實機）
         self.errq = []                    # SYST:ERR? 錯誤佇列
         self.sent = []
+        self.run = {}                     # 0.135：*TRG 後各 ARB 通道 {ch: (t0, t[], v[])}（MEAS 讀回跟著 ARB 走）
+        self.rng = {}                     # 0.135：SENS:CURR:RANG（模擬照寫入值讀回）
+        self.sin = {}                     # 0.144 Test ID 7：ARB:VOLT:SIN:AMPL／FREQ／OFFS（照寫入值讀回）
 
     def _chk(self):
         if self.bus is not None and self.bus.is_down(self.model):
@@ -145,10 +148,32 @@ class SimN6705(N6705):
                     self.dc[ch] = float(c.split()[1].split(",")[0])
             except (IndexError, ValueError):
                 pass
+        elif c.startswith("ARB:VOLT:SIN:") and chans and " " in c:
+            try:
+                node = c.split()[0].split(":")[3][:4]
+                for ch in chans:
+                    self.sin[(ch, node)] = float(c.split()[1].split(",")[0])
+            except (IndexError, ValueError):
+                pass
+        elif c.startswith("SENS:CURR:RANG") and chans:
+            try:
+                for ch in chans:
+                    self.rng[ch] = float(c.split()[1].split(",")[0])
+            except (IndexError, ValueError):
+                pass
         elif c == "*TRG":
+            from . import arbtpl as T
+            now = time.time()
+            for c_ in sorted(self.armed):
+                if c_ in self.loaded:
+                    try:
+                        tp, vp = T.profile(self.loaded[c_])
+                        self.run[c_] = (now, list(tp), list(vp))
+                    except Exception:  # noqa: BLE001
+                        pass
             ch = self._drive()
-            if ch is not None and self.bus is not None:
-                from . import arbtpl as T
+            if ch is not None and self.bus is not None and getattr(self.bus, "steady", None) is None:
+                from . import arbtpl as T                 # 0.144：Test ID 7 示範（steady）由 SimBus 自己疊正弦
                 tp, vp = T.profile(self.loaded[ch])
                 self.bus.arb_start(tp, vp)
             self.armed.clear()
@@ -171,8 +196,37 @@ class SimN6705(N6705):
             return "(@" + ",".join(str(ch) for ch in sorted(self.mods)) + ")"
         if c.startswith("MEAS:VOLT?"):
             ch = (_chans(c) or [1])[0]
-            return f"{self.dc.get(ch, 0.0) if self.out.get(ch) else 0.0:.4f}"
+            return f"{self._v_now(ch):.4f}"
+        if c.startswith("MEAS:CURR?"):
+            # 0.135 示範：PWRDIS 通道當成 DUT 端下拉 SIM_PWRDIS_R（模擬值，不是規格）
+            # 0.171 示範：其他通道當成 DUT VIN（定功率 SIM_DUT_W，VIN < 1 V 不吃電；模擬值，不是規格）→ PLP 設計 hold-up 有負載可算
+            ch = (_chans(c) or [1])[0]
+            v = self._v_now(ch)
+            if "PWRDIS" in str(self.labels.get(ch, "")).upper():
+                i = v / SIM_PWRDIS_R
+            else:
+                i = (SIM_DUT_W[0] if v < 6.0 else SIM_DUT_W[1]) / v if v >= 1.0 else 0.0
+            return f"{i:.6e}"
+        if c.startswith("ARB:VOLT:SIN:") and "?" in c:
+            ch = (_chans(c) or [1])[0]
+            node = c.split("?")[0].split(":")[3][:4]
+            return f"{self.sin.get((ch, node), 0.0):g}"
+        if c.startswith("SENS:CURR:RANG?"):
+            ch = (_chans(c) or [1])[0]
+            return f"{self.rng.get(ch, SIM_RANGE_A):g}"
         return "0"
+
+    def _v_now(self, ch):
+        """模擬輸出電壓：ARB 跑過（*TRG 起算，結束後停在最後一點）→ 依時間內插；否則 DC 設定值；輸出 OFF → 0"""
+        if not self.out.get(ch):
+            return 0.0
+        r = self.run.get(ch)
+        if r is not None and self.mode.get(ch) == "ARB":
+            t0, tp, vp = r
+            if tp:
+                import numpy as np
+                return float(np.interp(time.time() - t0, tp, vp))
+        return float(self.dc.get(ch, 0.0))
 
 
 def _chans(c):
@@ -319,6 +373,9 @@ def installed_channels(dev):
 
 
 SIM_MODS = {1: "N6762A", 2: "N6754A", 3: "N6762A", 4: "N6731B"}   # 示範模式的模組
+SIM_PWRDIS_R = 10e3      # 示範模式 PWRDIS 通道的負載（模擬值）
+SIM_DUT_W = (2.5, 8.0)   # 0.171 示範模式 DUT 吃的功率 W（M.2、U.2；模擬值，不是規格）
+SIM_RANGE_A = 3.06       # 示範模式 SENS:CURR:RANG? 初始讀回（模擬值）
 
 
 def module_models(dev, chans=None):
@@ -415,3 +472,41 @@ def wait_done(dev, seconds, stop_evt=None):
             return False
         time.sleep(min(0.05, max(t_end - time.time(), 0)))
     return True
+
+
+# ---------------------------------------------------------------- 0.135 Test ID 13：PWRDIS 通道電流
+# 12-15 使用者問「PWRDIS IOL IOH 是多少」（規格沒有 IOL／IOH：PWRDIS 是 SSD 的輸入腳）→「要」：實際量 PWRDIS H／L 吃多少電流。
+# N6705C Operating and Service Guide（quick reference）：
+#   MEASure[:SCALar]:CURRent[:DC]? (@chanlist)「Takes a measurement; returns the averaged current」（VOLTage 同）
+#   SENSe:CURRent[:DC]:RANGe[:UPPer] <value>, (@chanlist)「Selects a DC current measurement range」
+#   （N6700 User's Guide：N6761A／N6762A 才有多個電流量測檔；同 guide 的 HISTogram 量測檔說明：值 = 預計量到的最大值，
+#   儀器挑解析度最好的那一檔，*RST = MAX）→ 只對這兩型設量測檔，設完讀回、量完改回原本的值
+LOWRANGE_MODS = ("N6761A", "N6762A")
+PW_RANGE_A = 0.01        # PWRDIS 電流預計 < 1 mA（EDSFF SFF-TA-1009：裝置端下拉 ≥ 9 kΩ）→ 寫 10 mA，儀器挑涵蓋 10 mA 的最小檔
+
+
+def meas_vi(dev, ch):
+    """MEAS:VOLT? → MEAS:CURR?（各量一次、儀器回平均值）→ (V, A)"""
+    ch = int(ch)
+    v = float(str(dev.q(f"MEAS:VOLT? (@{ch})")).split(",")[0])
+    i = float(str(dev.q(f"MEAS:CURR? (@{ch})")).split(",")[0])
+    return v, i
+
+
+def curr_range(dev, ch):
+    """目前的電流量測檔（SENS:CURR:RANG? 讀回，A）；讀不到 → None"""
+    try:
+        return float(str(dev.q(f"SENS:CURR:RANG? (@{int(ch)})")).split(",")[0])
+    except Exception:  # noqa: BLE001
+        return None
+
+
+def set_curr_range(dev, ch, amps):
+    """SENS:CURR:RANG amps → SYST:ERR? 檢查 → 讀回實際的檔（A）；錯誤 → RuntimeError"""
+    from u2core.robust import syst_err
+    dev.w(f"SENS:CURR:RANG {float(amps):g},(@{int(ch)})")
+    errs = syst_err(dev)
+    if errs:
+        raise RuntimeError("；".join(errs))
+    return curr_range(dev, ch)
+

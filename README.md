@@ -5,11 +5,13 @@
 
 > **📘 操作手冊（圖文版）：[docs/操作手冊.md](docs/操作手冊.md)　｜　[PDF](docs/操作手冊.pdf)**
 
+> **主機開關機（2026-12-17 使用者：「Read me：pson 只用在 SPoR，其他 TId 都用正常開關機 PWRSW」）：PS_ON# 只用在 SPOR（FW 穩定後，All in Test）；本工具所有 Test ID 的測試主機開關機都用 PWR_SW 正常開關機——OS 關機 → PWR_SW 短按開機；主機沒回應才 PWR_SW 長按強制關機。4 路 USB 繼電器板：CH1 PS_ON#（COM–NC，只給 SPOR，本工具不切）、CH2 AC ripple board（Test ID 7，COM–NO）、CH4 PWR_SW（COM–NO）。All in Test 同一條規則。**
+
 ![主畫面（示範模式，Test ID 11 跑完）](screenshots/ui_main.png)
 
 ## 更新紀錄
 
-## 0.126 PJ2 實際量測對齊 designspec：超出 spec 的 case 判 WARN；Test ID 12／Test ID 5 的 PJ2 條件改由 designspec 算（2026-12-13）
+## 0.177 PJ2 實際量測對齊 designspec：超出 spec 的 case 判 WARN；Test ID 12／Test ID 5 的 PJ2 條件改由 designspec 算（2026-12-13）
 
 使用者：「PJ2 designspec」「實際量測需與 designspec 對齊」→ 選「修正不一致的地方」「超出 spec 判 WARN」「測試條件從 designspec 算」。
 
@@ -28,6 +30,615 @@
   - 舊資料重出報告：Test ID 12 case 5–10 先照當時的 case 名稱（「Dip 2.5V 100ms」），不用現在的 designspec 重算。
 - 測試：`tests/test_designspec_align.py`（新，8 項）：條件今天 = 原本值、designspec 改了條件跟著改、EQ1 不動、舊資料照名稱；rail 超出 → WARN、Test ID 10 means 超出 → WARN（VIN 不比）、FAIL 不會被蓋成 WARN、在 spec 內照舊 PASS。舊測試改新字串。全套 600 passed、`gui_dut_fields`／`gui_smoke_simple` OK。**實機未驗證。**
 - All in Test 還沒動（照之前：ScopeWaveSaver 實機 OK 再移植）。
+- 合併到 0.177 時：0.140 的 RSTn 表、0.171 的 Brownout VSTR 表維持「只當參考」，不會讓 case 變 WARN；只有表頭寫「超出 → WARN」的表才算（Reset 觸發、PLP IC、Brownout case、rail 電壓／時序、Test ID 10 各 rail 穩態）。
+
+## 0.175 Test ID 排程列排版同 PLP-MISC-IO-Lite，加 LOOP（2026-12-18）
+
+12-18 使用者貼 PLP-MISC-IO-Lite 的排程列（接續「要統一」）。
+
+- 排程列改成跟 Lite 一樣：淺藍底細框，「Test ID 排程｜輸入｜＋ 加入目前 Test ID｜清除｜LOOP｜▶ 排程開始」，右邊一句說明。0.117 的大字粗框拿掉，按鈕字「▶ 排程開始（ARB＋擷取）」改成 Lite 的「▶ 排程開始」；位置不變（② case 表下面），下面的預估完成時間照舊。
+- **LOOP（新）**：整個排程跑幾輪（1～99，預設 1）。例 排程 `10×1, 11×1`、LOOP 2 → 10、11、10、11，每一輪每個 Test ID 各存一份報告；預估完成時間含 LOOP。填錯不開始。原本的「10×3」寫法照用（單一 Test ID 的循環）。
+- 測試：`gui_smoke_progress_wiring`（1920×1080 各元件顯示、不重疊、字沒切；LOOP 展開、填錯不開始）。
+
+## 0.174 ⑤ 溫度環境改成跟 PLP-MISC-IO-Lite 一樣的卡片排版；GL840「通道…」（2026-12-18）
+
+12-18 使用者：「可跟 plp+misc io ui 一樣」「多一個channel name」「跟plp-misc IO 同步」「su-221/gl840 可參考PLP+MISC IO UI Lite ui 排版，要統一」。照 PLP-MISC-IO-Lite 0.7.2（`plp_misc_lite/envbar.py`）。
+
+- **排版**：一列三張卡片「溫度條件｜溫箱 SU-221｜溫度記錄 GL840」，標題旁邊是狀態標籤（人工設溫／自動控溫、未連線／已連線／模擬連線／連線失敗）。淺橘底大列、兩張大表格、說明文字都拿掉，⑤ 高度從約 520 px 變約 200 px。本工具多一張「NVMe SMART 溫度」卡（Lite 沒有），樣式相同。
+- **GL840「通道…」**：對話框勾要記錄的通道、改名稱、選熱電偶、看目前溫度；名稱重複不給存。卡片上直接顯示各通道溫度，放不下寫「另 N 路」。
+  - 通道設定改成跟 Lite、All in Test PLP 健康度**同一份**（20 ch）；以前本工具另存的 10 ch 第一次會搬過去。
+  - 「每個 case 記錄」勾選拿掉：GL840 連著就記；跑溫度點流程時沒連會先自動連一次。「安裝 USB 驅動」只在連線失敗時出現。
+- **操作同 Lite**：
+  - 「🌡 啟動溫箱環溫測試」改名「溫箱自動控溫」（同一個設定）。
+  - 沒勾、溫度點有多個 → 每個溫度開始前跳確認窗（人工設溫）；以前是只跑一輪。溫度點預設改 25；存檔是舊預設 0/25/38/50 又沒勾的，自動換成 25 一次（跑法不變）。
+  - 實機勾了自動控溫但溫箱沒連、或是模擬連線 → 不開始並寫原因；以前是照跑一輪。
+  - 溫度點寫錯或超出 −60～150 °C → 不開始。
+- **NVMe SMART 溫度**：「通道…」同一個對話框（沒有熱電偶欄）；卡片顯示最近一次認碟的各組溫度。
+- summary.csv、info.json、報告的環境欄不變。
+- 測試：`tests/gui_env_card.py`（1920×1080 卡片與對話框真的顯示、不超出、按鈕字沒切；通道改名／重複名稱；舊設定搬移；人工設溫每點確認／取消；實機沒連不開始）、`tests/test_env_4corner.py`、文字裁切檢查加兩個對話框。
+
+## 0.173 PJ2 儲能電容依容量（560／470 µF）；U.2 FBS 改回 27k（VSTR 31.55 V）；對過 PJ2、EQ1 線路圖（2026-12-18）
+
+12-18 使用者上傳 `PJ2-GW3T84P_V4A_0605_Final.pdf`、`EQ1_Circuit_20260717_1_PLP_DCN_EVT.pdf`，對 0.171 的 VSTR 設計值。
+
+- **PJ2 C_STR 依容量**：線路圖 p.1 HV_STORAGE EC1–EC10 共 10 顆，容量表寫 56 µF（4TB、960GB）、47 µF（2TB、480GB、240GB）。以前固定 560 µF，480GB 的設計 hold-up 會多算 19 %（3 A：27.3 → 22.9 ms），C_est 下限也偏高。
+  - 容量：④ 手動「容量」欄優先；沒填用最近一次認碟（NVMe）讀到的容量；都沒有用 560 µF，報告寫「容量不明」。
+  - 影響：PLP 對比表「PLP 撐住」設計值、「儲能電容估算 C_est」下限、「Brownout VSTR」設計預期最低值與回充估算。U.2 EQ1 不變（C387 一顆 1800 µF）。
+  - 擷取時把容量記在 info.json（`plp.dut_cap`、`plp.c_str_uf`），報告重產用同一個值。
+- **對過線路圖，工具值一致**：PJ2 FBS R117 300K／R118 12K（VSTR 31.2 V、STRPG ↑ 30.42／↓ 27.95 V）、FBR 150K／39K、FBD 100K／27K、OVP = GND、SS／DLY 10 nF；EQ1 FBR 43K／3K、FBD 39K／3K、C387 1800 µF／35 V、SS／DLY 100 nF（C390／C391）。
+- ④ 容量欄的提示文字加上「PJ2 依容量選儲能電容」。
+- **U.2 EQ1 FBS 改回 680k／27k**：EVT 線路圖第 16 頁 R247 是 **27K**；12-18 使用者也更正「U2 是上27K」（0.171 用的 30.1k 是同一天先給的值，PLP-MISC-IO-Lite 0.6.0 已改回）。
+  - VSTR 標稱 28.43 → **31.55 V**（最差組合 30.52–32.62 V），STRPG ↑／↓ 27.49／26.19 V，冷開機充到 STRPG ↑ 約 233 ms。
+  - Hold-up（3 A、1800 µF）約 14–20 → **18–26 ms**（typ 25.6／worst 18.1 ms）；Test ID 12 case 8 說明跟著改。
+  - 示波器 C4 標稱、VSTR 刻度、接線說明、PLP 對比表、Brownout VSTR 表都跟著；舊資料重產報告也用新設計值。說明在 `docs/VSTR比對評估.md` 第 3 節。
+
+## 0.172 示波器上的接線訊號名跟著改 VSTR（2026-12-18）
+
+12-18 使用者「要更新UI 接線訊號名」。
+
+- **示波器畫面上的 C4 名稱**：以前只有連線那一刻寫通道名稱（Alias＋Label）。0.170 以前寫的 IBUS 如果還留在 6104B 上（連線時寫失敗、前面板被改過），0.171 開始擷取時不會再改。
+  - 現在每次開始擷取都讀回 C4 的名稱。跟這輪接線不一樣 → 改成 VSTR（Test ID 13 是 PWRDIS），log 寫「C4 是「IBUS」→ 改成 VSTR」。
+  - 只讀 C4，C1–C3 連線時已經寫好。示範模式不讀。
+- **示範用 6104B 實圖**（`assets/placeholder_6104B.png`，示範模式的上下實圖、報告實圖）：C4 從「IBUS 200 mA/div」改成「VSTR 5.00 V/div、−17.0 V」，波形改成 Boost 充電斜坡。
+- 檢查：示範模式開 GUI，Test ID 3／4／5／7／10／11／12／13／自訂、三個 Test ID 的接線說明視窗、擷取完的畫面，逐個掃元件文字（含接線圖 Canvas），都沒有 IBUS。
+
+## 0.171 輔 6104B C4 改量 VSTR（Test ID 13 換 PWRDIS），不再量 IBUS；Brownout 加 VSTR 最低值、回復時間（2026-12-18）
+
+12-18 使用者「ScopeWave 的 6104B CH4 改成 VSTR（平常）／PWRDIS（Test ID 13），不再量 IBUS」「12根訊號 IBUS 改為VSTR or pwrdis」「然後評估VSTR 在各項目能比對哪些參考資訊」。
+
+- **通道**：輔 6104B C1 VIN、C2 VBUS、C3 BUSPG、**C4 VSTR**（PLP 儲能電壓，電壓探棒、單位 V）。只有 Test ID 13 換成 PWRDIS，跑完名稱改回 VSTR。
+  - C4 常開：開始擷取時關著就打開，跑完不關（以前 IBUS 平常關閉、Test ID 4／5／13 才打開、跑完關回去）。
+  - C4 刻度：開始時看不到 26–33 V（約 28–31 V）→ 自動設 5 V/div、Offset −17 V（畫面 −3～37 V）；看得到就不動。Test ID 13 PWRDIS 看不清楚 0–High → 1 V/div。Test ID 7 空載校正（C4 探棒改夾 ripple board J5）不動。
+  - VSTR 標稱：U.2 EQ1 28.43 V（SGM41664 FBS 680k／30.1k，最差組合 27.50–29.39 V）、M.2 PJ2 31.2 V，依 VIN 自動選。
+- **IBUS 拿掉**：通道名稱、單位 A、Auto scale、示範模式、接線圖、說明都改成 VSTR。**舊資料有 IBUS 照樣打得開**（排序、單位 A、電流列照舊）。
+- **PLP 設計 hold-up 的負載改用 N6705 讀**：ARB 跑的時候每 0.2 s 讀 N6705 VIN 通道 V／I，取 VIN 開始掉之前那個準位的電流中位數 × 輔 VIN。讀不到（VIN 在準位太短、沒連線、讀到零點）→ 報告寫原因、不算設計值。
+- **U.2 hold-up 改正**：舊的是 27k（VSTR 31.6 V、約 18–26 ms）→ 28.43 V、3 A 約 **14–20 ms**（1800 µF）。All in Test 不動，本工具算 EQ1 時把 FBS 下電阻蓋成 30.1k。
+- **PLP 實測／spec 對比表加 VSTR**：斷電前 VSTR 對設計範圍（低於 STRPG ↑ 標 ⚠ 沒充滿）、PLP 放完那一刻的 VSTR、儲能電容估算 C_est 對 C_STR −20 %、冷開機 VSTR 充到 STRPG ↑ 的時間對設計估算。
+- **Test ID 12 Brownout（Test ID 11 也算）**：新表「Brownout VSTR：放電最低值／回復時間」——放電最低值對設計預期（N6705 負載 × PLP 供電時間）、回復時間（VIN 回到 90 % → VSTR 回到 dip 前 − 2 %）對 Boost 回充估算、回充平均電流 = C_STR × dV/dt。結果總表主要實測多「VSTR 最低／回復」。
+- 合併波形圖：VSTR 放下面小圖（自己的電壓軸），上面 rail 的刻度不變。波形完整檢查不判 VSTR（充放電本來就慢）。
+- 評估文件：[docs/VSTR比對評估.md](docs/VSTR比對評估.md)（每個 Test ID 能比什麼、設計參考值、3 個設計疑點）。
+- 驗證：Linux Xvfb 1920×1080 示範模式；`tests/test_vstr_c4.py` 等。**實機（6104B C4 換電壓探棒後的 V/div 讀寫、N6705 ARB 中 MEAS:CURR?）未驗證。**
+
+## 0.170 Test ID 7：標準頻點加 50K、55K、58K、62K、65K（2026-12-18）
+
+12-18 使用者「再把47K之後加入50/55/58/62/65 Khz test case」。47K 的 VIN 注入是 66 mVpp（PASS），68K 是 50 mVpp（ERROR），60 mVpp 的分界在中間，加密來找。
+
+- 標準頻點 30 → 35 個。新頻點編號 30–34，排在 47K 後面跑；原本 00–29 的編號不變（跟 All in Test 一樣）。
+- 電腦上存的是舊的標準頻點 → 開工具時自動換成新的；自己改過的頻點不動。
+- 報告照頻率排，50K–65K 接在 47K 後面。
+- 每點跑 300 秒 Workload 時，一輪從約 2 小時 50 分變成約 3 小時 20 分。
+
+## 0.169 Test ID 7：每個頻點先認碟，碟正常才打 noise（2026-12-18）
+
+12-18 使用者「進行每個test case 前正常認碟後，才開始noise on 這樣才有意義」。以前只在上一個頻點結束時認碟，而且「認到就好」：降速、SMART 警告、重開主機後還認不到，都會照打下一個頻點。
+
+- 打 noise 前主機開著 rescan 一次。正常 = 認到碟、link 沒降速／降寬、SMART 沒有警告（開跑前就有的非溫度警告不算）。
+- 不正常 → 先不打：
+  - 過熱 → 等降溫，最多 300 秒（工具預設，非規範值）。
+  - 測試主機斷線 → 等連回，最多等「最多等」那個秒數。
+  - 掉碟、降速 → link reset；還是不正常，④ 選「記 FAIL、繼續下一個」的話用 PWR_SW 重開主機，最多 2 次。選「停止（留現場）」就不重開。
+- 救不回來 → 這個頻點不打，整輪停止、留現場，報告結論會寫。
+- 報告總表多一欄「打 noise 前認碟」；救回後才打的會標出來。舊資料用上一個頻點結束時那次認碟（隔約 1 秒），並註明。
+
+## 0.168 Test ID 7：VIN／VBUS 跑出示波器畫面 → 自己調回來（2026-12-18）
+
+12-18 測試中兩件事接在一起，33K 起 Workload 的 VBUS 連續沒量到：
+
+1. 開始時 VBUS 擺太高（畫面下緣 3.00 V），1K 就碰到邊緣 → 工具放寬成 200 mV/div、Offset −3.534 V（正常）。
+2. 33K 的 Idle 和 Workload 之間，V/div 變回 100（工具 log 沒有這個動作，推測是旋鈕）→ 畫面下緣變 3.134 V，Workload 時 VBUS 整條在畫面外。工具只寫警告、沒有處理。
+
+- 每次擷取後讀示波器現在的 V/div、Offset。跑出畫面：被改過 → 調回原來的位置；沒被改過 → 照舊放寬一檔。
+- 使用者自己移、波形還在畫面內 → 不動。
+- 開跑前要裝得下的範圍，低邊從 0.925 倍改 0.89 倍（實測 VBUS 最低 2.964 V），100 mV/div 一開始就擺得下。
+- 跑出畫面的那一次還是 N/A，下一張開始恢復。
+
+## 0.167 Test ID 7：報告加「Workload 條件／設定」和「每頻點效能」（2026-12-18）
+
+12-18 使用者「報告會記錄每頻點 效能」「Workload 條件/設定，也要加入報告說明」。
+
+- 新表「Workload 條件／設定」：fio 指令、block size、QD、範圍、開跑前先寫 40 GiB、每頻點秒數、noise 蓋住的時間、效能怎麼算、比較基準。數值從實際下的指令拆出來；舊資料沒存指令 → 用當輪設定還原並註明。
+- 新表「每頻點 Workload 效能」：一個頻點一列，各輪 MB/s 並排，加平均、最低、比沒打 noise 差多少、延遲、碟溫、哪一輪過熱。
+- 首頁：「測試說明」加 Workload 流程和注意事項；結果表「關鍵實測」加每頻點 MB/s。
+- 修正：Workload 是讀的時候，「Seq Read」表整張 N/A、每個 case 段只寫「fio JSON…」沒有數字 → 改成讀的數字。
+- 修正：降幅改跟「開跑前沒打 noise」比。以前跟 Initial 比，12-18 的 Initial 過熱降速（8813 MB/s），衰減 4.4 % 會被寫成 +10.8 %。
+- 已經跑完的資料重新匯出 HTML 就有，不用重測。
+
+## 0.166 Test ID 7：碟自己在忙時先等它閒下來，再打 noise（2026-12-18）
+
+12-18 整晚 147 次裡有 23 次，沒跑 fio 時 VIN 平均只有 3.21 V（平常 3.33 V）。大約每 9 個頻點（51 分鐘）出現一次，忙的時間超過 40 秒，是碟自己在做背景工作（推測，FW 沒確認）。工具把這個壓降當成「超出 −5 %」，T3AFG 減半 → 注入不足、1.5K–47K 偶爾誤判 ERROR。
+
+- 打 noise 前先量 VIN：比 Idle 基準低超過 60 mV → 等碟忙完，最多 60 秒（工具預設，非規範值）。
+- 60 秒還在忙 → 照打，補償的低邊放寬到 −10 %（同 0.165 的 Workload），備註寫「Idle 時碟自己在忙」。
+- 高邊照舊 +5 % 就停。
+
+## 0.165 Test ID 7：Workload 時 VIN 低於 −5 % 只警告，−10 % 才停（2026-12-17）
+
+全速讀時 DUT VIN 平均 3.140 V，離 −5 %（3.135 V）只差 5 mV，overnight 可能半夜自己停（12-17 使用者同意放寬）。
+
+- 只放寬 Workload 的低邊：−5～−10 % 寫警告、記在備註和報告結論；低於 −10 %（2.97 V）才停。
+- Idle、補償、所有高邊照舊 ±5 % 就停。
+
+## 0.164 Test ID 7：Seq Read 128K 全速、每點 300 秒；掉碟即時同步到上方（2026-12-17）
+
+12-17 使用者「用seq 128K read 極速測noise on 5分鐘」「Disk lose 上方資訊沒跟著同步更新」「要同步」。
+
+- 新欄位「Workload 種類」預設 R：Seq Read 128K QD64 全速；W = 以前的 Seq Write 128K QD32。
+- 新欄位「每頻點 Workload 秒數」預設 300：noise 一直開著，Workload 跑滿才查 link、停 fio、關 noise。空白 = 以前的做法（約 35 秒）。
+- 讀之前先寫 40 GB（約 30 秒，只在開跑前一次），之後只讀這一段。沒寫過的區域 SSD 直接回 0、不讀 NAND，速度和耗電都不是真的。一樣有系統碟保護。
+- 測試中每 3 秒看一次碟（只讀 sysfs，不 rescan）：裝置不見、link x63／Unknown、控制器不是 live、容量變 0 → 上方橫幅馬上變紅、log 寫時間；回來就換回綠色。Workload 中掉碟 → 不等滿秒數，直接進認碟判定。
+
+## 0.163 Test ID 7：rail 平均跳掉 → 警告、這次 N/A（2026-12-17）
+
+12-17 實機：8208HD C1 CORE 跑到一半從 0.745 V 變 0.081 V，V/div 沒變、碟照常寫入，是探棒問題。波形看起來正常，0.160 的檢查抓不到。
+
+- 每張 rail 的平均跟開跑前的基準差一半以上 → log 警告、這一路這次 N/A，備註寫明，不影響 PASS／FAIL。
+- VIN 不在這裡判，照舊用 ±5 % 保護。
+
+## 0.162 Test ID 7：時基隨頻率縮小，看得到單一週期（2026-12-17）
+
+12-17 使用者「要把時間軸再調小 頻率越高越密不好確認」。1 ms/div 在 10 kHz 以上會擠成一條帶子；0.159 的 Zoom 截圖實機沒有展開，拿掉。
+
+- 每個頻點 Idle、Workload 各多抓一張小時基：輔 6104B 的 T/div 自動選到畫面有 5–12 個週期（1K = 500 µs/div、10K = 50 µs/div、1M = 500 ns/div、20M = 50 ns/div）。
+- 1 MHz 以上，取樣率暫時拉到 1 GS/s（50 MS/s 在 20 MHz 一個週期只有 2.5 點）。
+- 示波器停在這張，下一次擷取前才還原時基、Delay、取樣率、FFT 顯示。log 另寫這張的 P4–P8。
+- FFT、有／無 noise 比對仍用「時基 ms/div」那張，跟以前一樣。
+- 報告每個頻點加這兩張圖。抓不到只提醒，不影響測試。
+
+## 0.161 Test ID 7：Workload 也有「沒打 noise」的基準（2026-12-17）
+
+12-17 使用者「workload也要有無noise on ，才可比對」。以前 Workload 段是跟「Idle、沒打 noise」比，分不出是寫入還是 noise 造成的。
+
+- 開跑前多抓一組：跑 Workload、不打 noise，3 次平均，存「原始FFT_Workload」，並記寫入速度。每輪測試多約 1 分鐘，只抓一次。
+- 每個頻點 Idle 比 Idle、Workload 比 Workload（FFT 增量）。
+- 報告新增「有／無 noise 比對」表：VIN 平均／最低／Vp-p、各 rail Vp-p、寫入 MB/s，格子寫「無 noise → 有 noise」。只記錄，不判定。
+- 沒有測試主機或 fio 起不來 → Workload 段比對 N/A。
+
+## 0.160 6104B Mean 量不到；無效波形不再算成 0 mV（2026-12-17）
+
+- 12-17 使用者「6104 mean 卻量不到」：輔 1 ms/div、Delay −84 ms 時，觸發點在第 −79 格，Mean 的量測範圍跟著跑到畫面外。改成觸發點不在畫面內 → 量整個畫面；Test ID 7 一律量整個畫面。
+- 示波器回整段同一個值（無效）的通道，這次寫 N/A，不列入 Vpp／FFT／原始 FFT。以前 CORE 會被寫成 0 mV。
+- 波形刻度在沒人改 V/div 的情況下差 10／100 倍 → log 提醒檢查那支探棒（12-17 實機：8208HD C1 CORE 742 mV 變成 74 mV）。
+
+## 0.159 Test ID 7：VIN／VBUS 波形放大、頻率顯示在示波器 P7／P8（2026-12-17）
+
+以前 VIN、VBUS 是 1 V/div，120 mVpp ripple 只有 0.12 格。
+
+- 新欄位「VIN／VBUS mV/div」預設 100：兩路錯開 2.5 格，裝得下 3.05–3.42 V（Workload 最低到 Idle 最高）。示波器上已經調成同一個值、範圍也裝得下 → 不動。波形碰到畫面邊緣 → 下一張自動放寬一檔。跑完還原。空白 = 不動。
+- 新欄位「時基 ms/div」預設 1（兩台；以前固定 2）：取樣率 50 → 100 MS/s。空白 = 2。
+- 6104B P4／P5（原本 Rise）、P6（原本 VIN→VBUS Δt）改成 VIN／VBUS／BUSPG Vp-p（整體，含底噪）；只有 Test ID 7 改，其他 Test ID 照舊。
+- 6104B P7 = VIN Frequency、P8 = VBUS Frequency；每張 log 寫示波器值和 PC 值，存 info.json。PC 的 Frequency 加 ±22 % 遲滯（沒有遲滯時，1 kHz ripple 會被底噪算成 417 kHz）。
+- 每個頻點多存一張「VIN_VBUS放大」實圖：6104B Zoom 展開約 5 個週期。
+- 示波器的 Frequency 在小 ripple（高頻注入不到、Workload）會受底噪影響，只記錄、不判定。
+
+## 0.158 認碟：節點還在、PCIe 讀不到 → 判掉碟；Test ID 7 記錄 Workload 時的 VIN（2026-12-17）
+
+12-17 實機：ripple board 供電跑 Workload，沒打 ripple 碟就掉了，`/dev/nvme0n1` 還在，link 讀回「Unknown x63」，**工具判成 PASS**。
+
+- `nvmecheck.judge`（所有 Test ID 共用）：link 寬度 > x32、速度 Unknown，或之前讀得到 link、現在 link 和容量都空白 → 一律判「掉盤」（只有 link 偶爾讀不到不算），照原流程 link reset／重開主機。
+- Test ID 7 每段（Idle／Workload）在 log 和 info.json 記 DUT VIN 平均、最低、最高。
+
+## 0.157 Test ID 7 報告文字修正（2026-12-17）
+
+- 「注入」寫 T3AFG 實際輸出（不再一律 120 mVpp）；「VIN 實測」「關鍵實測」改用注入頻率成分，整體 Vpp（含底噪）放括號。
+- 結論補兩句：哪些頻點 VIN 注入不到目標、Workload 有沒有跑；有這些情況時結論框用提醒色。
+- 測試目的改成 Noise on VIN 的說明；T3AFG 列為「訊號產生器」；N6705 沒輸出時照實寫。
+
+## 0.156 Test ID 7：自動補償加「打到最大」，失真只記錄（2026-12-17）
+
+使用者 12-17：「Ripple board 硬體不動，之前在其他 M.2 案子有打過 160 mV each freq」「先試最大打到多少」。
+
+- 「自動補償」填 **2**：每個頻點一直加大 T3AFG，到 VIN 峰值碰到 3.3 V ±5 % 或 T3AFG 2 Vpp 為止，記錄 VIN 注入成分、整體 Vpp、失真；不跟 120 mVpp 比，不會因注入量判 ERROR。
+- 填 1（預設）照舊補到目標；0.155 的「失真 > 10 % 就停」拿掉，改成只在說明寫失真多少。
+- 接近 ±5 % 時按剩餘空間縮小每一級，過程中不超出。
+
+## 0.155 Test ID 7：高頻衰減改用「自動補償 Vpp」，DUT 不用拔（2026-12-17）
+
+使用者 12-17：「用補償電壓方式修改」「之前高頻會衰減 也是補償vp-p」。
+
+- 新參數「**振幅自動補償**（1 開／0 關）」，預設開；只有 VIN 供電＝2（ripple board）才有作用。
+- 每個頻點：T3AFG 輸出 → 量 6104B C1 VIN 的注入成分 → 按比例調 T3AFG → 再量，補到目標 ±3 % 才正式擷取。每級最多加大 1.6 倍，上限 2 Vpp；跑多輪時從上一輪補好的振幅開始。
+- 停在前一級的條件：VIN 峰值超出標稱 ±5 %、2／3 次諧波合計 > 10 %（ripple board 拉不動 DUT 電容，工具預設值）、T3AFG 到上限。沒補到 120 mVpp 會寫原因和實際值；低於目標 0.5 倍照舊判測試環境 ERROR，不算 DUT FAIL。
+- 0.154 的空載校正保留但**預設不用**（「空載校正起點」空白）；填了起點的頻點用校正值、不補償。
+- 測試：`tests/test_noise7.py` 多 4 個，示範模式那個 GUI 測試一起驗。
+
+## 0.154 Test ID 7：22 kHz 以上改用「空載校正」，注入到位改看 FFT 成分（2026-12-17）
+
+使用者 12-17：「照你建議」（22 kHz 以上先拔開 DUT 校正 120 mVpp，再接回 DUT 測，VIN 實測只記錄）。
+
+- **原因（實測＋線路圖）**：ripple board J5 的線電感和 DUT 輸入電容形成 LC 低通，約 18 kHz 起掉；22K 加大 T3AFG 到 0.38 Vpp，VIN 只有 100 mVpp 而且開始失真。假設 DUT 電容 100 µF，100 kHz 要 120 mVpp 約需 3.8 A 峰值，接著 DUT 不可能打到。
+- 新參數「**空載校正**（0 測試／1 拔 DUT 校正）」、「**空載校正起點**」（空白＝不用；0.155 起預設空白）。只有 VIN 供電＝2（ripple board）才有作用。
+- **校正（填 1）**：關主機 → 關 ripple board → 從 J5 拔開 DUT 的線 → 6104B C4／GND 夾 J5 → 開始。每個頻點量 C4 注入成分，自動把 ripple out 調到 120 mVpp ±5 %，存 `%APPDATA%\scope_wave_saver\id7_ripple_board_cal.json`。這一輪不認碟、結果寫 N/A（不是測試結果），跑完自動關 ripple board。
+- **正式測試（填 0）**：起點以下照舊以 DUT VIN 實測 120 mVpp 為準；起點（含）以上打校正過的振幅，VIN 注入成分只記錄，不會因為量少判 ERROR。
+- **保護**：沒有校正值不開始；校正時發現 DUT 還接著（20–200 kHz 增益 < 0.35）、C4 不是 3.3 V → 停止；T3AFG 上限 0.8 Vpp（全部疊上去 VIN 仍在 +5 % 內）。
+- **注入到位判定**（所有供電方式）：改看 VIN 在注入頻率的成分，不再用整體 Vpp。原本底噪 30–50 mVpp 也算進去，22K 實際只有 38 mVpp 卻判到位。All in Test 還是舊算法，要另外更新。
+- ripple board 供電時，參數下面的說明拿掉「> 150 kHz 才用 T3AFG、要串隔直電容」的舊句子。
+- 測試：`tests/test_noise7.py` 多 7 個、`tests/gui_tid7_noise.py` 多 1 個（示範模式：沒校正不准跑 → 校正 → 測試）。
+
+## 0.153 Test ID 7：新增「AC ripple board 單獨供 VIN」（2026-12-17）
+
+使用者 12-17：「接下來測ripple out 至vin」「ripple board 是self power supply」。N6754A 正弦只到 10 kHz → 10 kHz 以上改由 ripple board 供電＋T3AFG。
+
+- 新參數「VIN 供電（1 N6705／2 ripple board）」，預設 1；2 只限 M.2（3.3 V）。
+- 選 2：開始先關 N6705 ② 通道 → ripple board relay 吸合供 DUT，**整輪不放開**；每個頻點只開關 T3AFG，1 kHz–20 MHz 全由 T3AFG 打。結束後 relay 保持吸合（DUT 繼續有電）。
+- 重開主機時用 relay 讓 DUT 斷電 → 停 → 上電。
+- 保護：N6705 沒連線、relay CH 填 0 → 不開始；VIN 平均超出 3.3 V ±5 %、或量不到 VIN → 停止。
+- 「注入增益」：12-17 空載 1K 量到約 0.49，其他頻率要實測。
+- 測試：`tests/test_noise7.py` 多 4 個。**未實機**；All in Test 還沒有這個模式。
+
+## 0.152 Test ID 7：M.2 VIN 改由 N6705 外供，流程跟 U.2 一樣（2026-12-17）
+
+使用者 12-17：「改為外供6705 跟u2 一樣」（取消 0.149「M2 一律主版供電」）。同 All in Test 0.339，**兩邊要一起更新**。
+
+- **原因（實測）**：ripple board 輸出自帶約 3.3 V DC（CH2 吸合空載 3.294 V、1K 58 mVpp），接到主機板供的 VIN 等於兩路電源並聯，VIN 上 1K 只剩約 5 mVpp。
+- **M.2**：開始時 N6705 ② 輸出通道供 3.3 V DC、整輪不關；≤ 150 kHz N6705 ARB 正弦、150 kHz–20 MHz T3AFG，兩段都 **120 mVpp**。轉接板要切到外部供電。
+- **> 150 kHz 仍有問題**：T3AFG 經 ripple board 一樣會跟 N6705 並聯；要先串隔直電容（log、接線說明都會提醒）。只跑 ≤ 150 kHz 時 ripple board 不要接 VIN。
+- 修正：有注入但量不到 VIN（6104B C1 關掉）→ 判 ERROR（以前會判 PASS）。
+- **12-17 實機試跑**（PJ2 480GB、Initial／1K／10K／150K）：認不到碟 → 自動重開主機後 OK；6104B 取樣率 50 MS/s；VIN 注入成分 1K 約 113 mVpp、10K 約 69 mVpp；**N6754A 正弦上限 10 kHz**，150K 儀器拒絕（-222）。
+- 試跑後再修：N6705 打不出的頻率 → 這點 N/A、繼續下一個（原本整輪停掉）；停正弦後等 0.3 s 再改電壓、查 +308 重試；8208HD FFT 偶發空波形／整段飽和（GPIO 讀成 8 V）→ 重讀一次，還是壞只有這次改用本機 FFT。
+
+## 0.151 Test ID 7 實機修正：FFT 疊圖後 Zoom 還原、6104B 取樣率不足（2026-12-17）
+
+12-17 實機第一輪（PJ2 480GB，跑到第 5 次停止）看到的問題：
+
+- **示波器 FFT 讀回只剩一小段**：疊圖把 FFT Zoom 到注入頻率 ±20 % 後沒還原，下一個頻點 `WAVEFORM?` 只回 Zoom 後那一段 → VBUS／BUSPG／DDRVPP「頻譜點數不足」、其他路讀不到注入頻率。改成設定後與每次疊圖截完都還原全頻（All in Test `u2core/id7fft.zoom_reset`，**All in Test 要一起更新**）；另外讀回不到 1/4 取樣頻寬 → 不採用，改用本機 FFT 並寫原因。
+- **6104B 取樣率只有 1 MS/s**（記憶體 20 kS），500 kHz 以上的 VIN 看不到。開始時兩台記憶體深度不到 1 M 點就加大到 1 M（2 ms/div → 50 MS/s），讀回確認、跑完還原；log 寫每台實際取樣率，不足最高注入頻率 2 倍會警告。
+- 未改：VIN 注入量只有 37–41 mVpp（目標 120）是注入路徑的問題，先查接線／ripple board 增益。
+- 測試：`tests/test_noise7.py` 多 4 個。**未實機**：Zoom 還原指令（HorZoom／HorPos）與記憶體深度要在機台上確認。
+
+## 0.150 Test ID 7：示波器開 FFT（F1–F8）、打 noise 前先抓原始 FFT，跟 All in Test 同步（2026-12-17）
+
+使用者 12-17：「Scopewave 同步 all in test」（前一題：TID7 測試示波器會不會開 FFT）。
+
+- **示波器 FFT**：開始時兩台數學通道設成 FFT(通道)、讀回確認（指令共用 All in Test `u2core/id7fft`）——8208HD 8 路（CORE…RSTn）、6104B 3 路（VIN、VBUS、BUSPG）。畫面看得到頻譜，注入頻率處振幅以示波器讀回為主，本機 FFT 對照。每段（Idle／Workload）多存兩台 FFT 疊圖（`…_A_FFT.png`／`…_B_FFT.png`）。P 量測功率用的 F（Product）有空位就避開；跑完或停止都還原原本的 F 設定。
+- **新參數「FFT（1 示波器 F1–F8／0 本機）」**：預設 1；填 0 = 同 0.149 只用本機 FFT。
+- **原始 FFT**：第一個頻點前（T3AFG、ripple board OFF、沒跑 Workload）連抓 3 次平均（共用 `u2core/id7base`），存 run 資料夾 `原始FFT/`；每個頻點 Idle／Workload 跟它比增量 dB，明細 `ID07_FFT_compare.csv`。取代原本用 Case 00 當基準，頻率沒填 Initial 也有基準。只記錄不判定。
+- 某一路示波器 FFT 讀不到 → 那一路之後改用本機 FFT（log 寫原因），不重複等逾時；衰減與比對都不混用兩種 FFT。
+- HTML 報告版面不變：原本的 FFT 表多了示波器讀值。**每個 case 段多放示波器 FFT 疊圖**（Idle／Workload × 主／輔；使用者 12-17 同意「加入」，同 All in Test）；內嵌前壓成 JPEG（寬 ≤ 1280），原圖照存。判定 N/A 的 case 照共用報告規則不放圖。中控的 All in Test 要更新到有 `u2core/id7base.py` 的版本，太舊 → 比對 N/A 並寫 log。
+- 測試：`tests/test_noise7.py` 多 4 個、`tests/gui_tid7_noise.py` 示範模式跑完整流程。**未實機**：要確認每個頻點多花的時間、F 槽位還原。
+
+## 0.149 Test ID 7：M.2 一律主機板供電、流程跟 All in Test 統一；PS_ON# 只用在 SPOR（2026-12-17）
+
+使用者 12-17：「M2 一律主版供電，其他流程統一」「都用 PWRSW 正常開關機」「PSON 只用在 SPOR（FW 穩定後）」「Read me：pson 只用在 SPoR，其他 TId 都用正常開關機 PWRSW」。
+
+- **M.2 一律主機板供電**：拿掉 0.146 的「VIN 供電」參數（不給選）。M.2（VIN < 6 V）→ 主機板供電（N6705 ② 輸出通道開始時關掉、整輪不輸出）；U.2 → N6705 ② 輸出通道整輪供 DC，≤ 150 kHz 由 N6705 ARB 疊正弦（注入來源同 All in Test `vinsv.id7_source`）。舊設定檔留下的值不讀、不擋。參數下面橘字、接線說明、接線圖第 6 步都寫「M.2 DUT VIN 一律由主機板供電」。
+- **流程跟 All in Test（0.334）統一**：每個頻點 **噪訊中** 主機開著 rescan 認碟只看（link、SMART；不 link reset、不重開、勾「掉盤時停止」也不停——注入還沒關）→ 停 fio → 關注入（T3AFG OFF → 0.5 s → AC ripple board OFF）→ **注入關掉後** 主機開著再 rescan：認不到 → link reset（Secondary Bus Reset）再認 → 還是認不到 → 照 ④「認不到時」：PWR_SW 重開主機（OS 關機 → PWR_SW 開機）跑下一個頻點／停止。`capture._nvme_collect(gate=False)` = 只看。
+- **判定**：噪訊中 link 掉／降速 = FAIL（照舊）；**注入關掉後要 link reset 或重開主機才認到 = FAIL**（`noise7.cycle_verdict`，同 All in Test「上下電認碟」那欄；重開只為了下一個頻點）；總判 `vinsv.id7_merge_verdict`。報告每個 case 段多一列「注入關掉後認碟」，info.json 多 `nvme_after`；case 表、summary.csv 的 NVMe 欄、SMART 溫度照「噪訊中」那次。
+- **PS_ON# 只用在 SPOR**：本工具 0.115 起就不切 PS_ON#；這版把字面寫清楚——④ 繼電器旁標「（CH1 = PS_ON# COM–NC，只給 SPOR）」、PWR_SW 通道提示、接線說明第 5 步、`_reboot_rescan`／`_no_hotplug` 說明改寫 PWR_SW。開機前仍會讀回 PS_ON#（`pson_check`），不是開機狀態才改回（保護，不是開關機）。README 開頭加這條規則。
+- 測試：`tests/test_noise7.py` 多 7 個（噪訊中只看不救不停、關注入後自己回來 PASS、link reset 才回來 FAIL、PWR_SW 重開才回來 FAIL、噪訊中掉／關注入後回來總判 FAIL、沒認碟 N/A、run_case 順序）、改 3 個（舊「VIN 供電」不讀、注入來源同 All in Test、接線第 6 步寫主機板供電），`tests/gui_tid7_noise.py`（1920×1080：說明寫「一律由主機板供電」、「VIN 供電」欄不見、舊值不擋）。
+
+## 0.148 拿掉 0.147 的繼電器 CH3 切 VIN 來源（2026-12-16）
+
+使用者 12-16 22:17：「這刪除好了」「Relay Ch3 不用控制」→ 整個 0.147（PR #141）還原，程式完全不碰繼電器 CH3：沒有「VIN 來源 relay CH」參數、開始前不讀回／不切 CH3、④ 旁邊不標、接線圖不畫 CH3。
+Test ID 7 回到 0.146：M.2 VIN 由主機板供電（轉接板自己切，N6705 開始時關掉、整輪不輸出），U.2 由 N6705 CH1 供電；AC ripple board（CH2）照舊。程式碼跟 0.146（PR #140 merge 後）完全一樣。
+
+## 0.146 Test ID 7：M.2 VIN 由主機板供電（N6705 不輸出）；治具名稱改「AC ripple board」（2026-12-16）
+
+使用者 12-16：「Test id 7 vin 一樣是 6705 ch1 給電，t3ag 透過 ac ripple board 接 vin」、「驗證 m2 時，還是 vin 要來自主機板」。
+
+- **新參數「VIN 供電」**（預設「自動」）：**M.2（VIN < 6 V）→ 主機板供電**——開始時把 N6705 ② 輸出通道關掉（ABOR ＋ OUTP OFF），整輪不輸出、不記結束電壓；重開主機不動 N6705（`_dut_cycle_fn` 回 None）、結束不回標稱（`_end_nominal` 空）、`_arb_safe` 只關輸出。**U.2 → N6705 ② 輸出通道（CH1）** 整輪供 DC（跟 0.144 一樣）。可填 主機板／0、CH1／1、CH3／3 指定；看不懂 → 不開始、寫原因。
+- 主機板供電時 N6705 沒接 DUT → U.2 ≤ 150 kHz 原本 N6705 ARB 打的頻點改由 T3AFG 打同樣振幅（`noise7.source`）。
+- **治具名稱統一「AC ripple board」**：T3AFG CH1 → AC ripple board（AC 耦合）→ DUT VIN；relay CH2 控制的就是這塊板（參數「AC ripple board relay CH」「ripple board ↔ T3AFG 間隔」，順序同 0.144）。接線圖 T3AFG 方塊的治具寫「AC ripple board」、目標寫「M.2 VIN（主機板 3.3 V）」；N6705 方塊 M.2 寫「VIN 由主機板供電，N6705 輸出 OFF」；接線說明第 1 步改成轉接板切主機板供電。
+- 參數下面橘字、報告每個 case 段多「VIN 供電」（主機板供電／N6705 CHx DC）；注入那一行改寫「經 AC ripple board 疊到 VIN」，主機板供電寫「VIN 由主機板供電、N6705 不輸出」（頻段、振幅照 All in Test 同一組數字）。
+- PWR_SW 自動救主機（主機斷電時 DUT 先斷電，`_dut_zero_now`）：主機板供電 → 不把 N6705 設 0 V ON（不跟主機板搶）；**U.2 N6705 供電 → 救完下一個頻點開始前看 N6705 是不是還在 VIN，不是就補回 DC、等 3 s 再注入**（以前救過一次之後的頻點 DUT 都沒電）。
+- 「VIN 供電」填了看不懂的值（例 CH2）→ 按開始時擋下、寫原因。
+- 操作手冊：接線表（T3AFG → AC ripple board、Test ID 7 的 VIN、AC ripple board 開關）、Test ID 7 段（VIN 供電）、新圖 4e Test ID 7 M.2 接線圖（`docs/img/19_TestID7_接線圖.png`）、PDF 重產。
+- 測試：`tests/test_noise7.py` 多 9 個（自動／指定／U.2 主機板低頻改 T3AFG／注入說明那一行／run_begin 主機板只送 OUTP OFF、不設結束電壓、重開與結束不碰 N6705／救主機不設 0 V／U.2 N6705 ON、救主機後補回 VIN／接線圖）、`tests/gui_tid7_noise.py`（1920×1080：M.2 說明寫主機板供電、U.2 寫 N6705 CH → DUT VIN、「VIN 供電」欄顯示、看不懂的值擋下）。
+
+## 0.145 Test ID 3 兩條觸發線都用：Ramp up 主 RSTn ↑ → 輔 EXT、Ramp down 輔 VIN ↓ 3.0 V → 主 EXT；慢時基強制擷取等收完（2026-12-16）
+
+使用者：「主輔示波器都有觸發線 所有 test id 確認這個功能都能正常」「Test id 3 兩條觸發線需確認」
+
+- **12-16 實機 Test ID 3（PJ2，52 case × 5 輪，跑到第 106 次）確認**：主 → 輔那條（8208HD AUX OUT → 6104B EXT）每次主觸發輔都跟著觸發（上電 50／50、下電 47／47，輔觸發 Y）；但 **反向那條（6104B AUX OUT → 8208HD EXT）Test ID 3 以前沒用到**，Ramp down 一律等主 RSTn ↓——前一個 Ramp up DUT 沒起來（t1 ≥ 990 ms 掉盤）時 RSTn 沒有下降沿，主等不到（#96、#98 ARB 重跑 3 次都沒觸發），慢時基強制擷取又只等 3 s（5 s/div、觸發點第 1.5 格，觸發後要收 42 s）→ 判「強制擷取也沒完成」、整次沒存波形（#8、#10、#96、#98、#99 共 5 次）。
+- **Test ID 3 Ramp down 改輔 VIN ↓ 觸發**（實機；同 Test ID 4 Power Off）：輔 6104B C1 VIN ↓ 3.0 V（U.2 同比例 10.9 V）→ 輔 AUX OUT ──BNC── 主 8208HD EXT，兩台同一瞬間觸發。VIN 一定會掉，DUT 有沒有起來都抓得到。
+  - 時基（新 `ramp_down_vin_timebase`）：觸發點靠左（0.5 格刻度、至少第 1 格），觸發前包住 VIN 穩態 0.8 格 ＋ ramp 開始那段（1.3 × 9 % t1），觸發後包住剩下的 ramp ＋ PLP 撐住 ＋ RSTn ↓ 後 VBUS 放電（1.3 倍，PLP／VBUS 照前幾次量到的學）；主時基跟輔一樣（時間格對齊）。輔 P Mean 量 VIN 開始掉之前那段。
+  - 分析：PLP 撐住時間、RSTn ↓ 後 VBUS 放電改以主 RSTn 掉下去的時間為 0 量（同 Test ID 4 Power Off）；畫面內 RSTn 沒掉（DUT 沒起來）→ 只量 fall time，log 寫原因。
+  - 反向那條線沒接（主沒收到輔 AUX OUT）→ 第一個 Ramp down 主強制擷取、log 提示，之後的 Ramp down 照舊主 RSTn ↓（時基、分析都舊做法）；兩台各自觸發的那次不學 PLP／VBUS 放電。
+  - **Ramp up 照舊**主 RSTn ↑ → 主 AUX OUT → 輔 EXT（RSTn 是上電要看的事件，觸發點第 7.5 格、前面整段 ramp）。
+  - 整輪結束主觸發改回 ③ 設定（同 Test ID 4）；Ramp up／down 交錯時每次 arm 前輔觸發在 EX10 ↔ VIN ↓ 之間切換。
+- **強制擷取（所有 Test ID）**：主 FRTR 後等「觸發後那段收完」（觸發後時間 × 1.3 ＋ 5 s，以前固定 3 s）；輔也一樣（主 FRTR → AUX OUT → 輔 EXT），沒觸發再強制擷取輔時也等收完。慢時基的 Ramp up DUT 沒起來（RSTn 不會升）時強制擷取的波形現在存得下來。
+- 接線圖／接線說明：反向那條 BNC 改寫「Test ID 3／4／5／11／12」，Test ID 3 的接線圖也畫出這條線。
+- P Mean Gate：0.138 起比對用的 key 多了主時基（第 4 欄），開跑設的上電 Gate 還是 3 欄 → 第一個 case 一定重送一次 Gate（`test_short_up_no_change` 從 0.138 起一直失敗）→ 改成 4 欄。
+- 示範模式（SimBus 沒有 EXT）照舊主 RSTn ↓。
+- 測試：`tests/test_tid3_dual_trig.py`（Ramp down 走反向線、U.2 準位、示範／線沒接照舊、Ramp up／down／up 觸發指令切換、新時基包住 ramp＋PLP＋VBUS、Mean gate、RSTn 時間平移、DUT 沒起來、各自觸發不學、強制擷取等 60 s、接線圖）；`test_tid4_vin_trig`／`test_tid12_rev_sync`／`gui_wiring_rev` 的反向線文字改成 3／4／5／11／12。
+
+## 0.144 Test ID 7 · Noise on VIN 加進本工具：T3AFG／N6705 正弦注入 VIN、每個頻點 Idle＋Workload 強制擷取＋本機 FFT、噪訊中主機開著認碟（2026-12-16）
+
+使用者：「也把 noise on test id 加入」「功能加入 scope ps Ui 內」「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off／test board 跟 T3AG 要有 0.5 時間差」
+
+- **② 新按鈕「∿ Test ID 7　Noise on VIN」**（在 Test ID 5 後面；`scope_wave_saver/noise7.py`）：做法、頻點、注入量、判定、報告表都跟 All in Test Test ID 7 一樣（共用 `u2core.vinsv`：`ID7_CASES`、`id7_source`、`id7_inject_check`、`id7_format_link`、`id7_merge_verdict`、`id7_fio_parse`、`id7_official_tables`／`id7_report_tables`、`_id7_fft_table`）。
+  - **頻點**：預設 30 個（Case 00 Initial 不注入、01 1K … 29 20M，編號同 All in Test），「注入頻率」欄 `/` 分隔可增減（1K、1.5K、20M、Initial；表外的頻率接在 30 以後）；> 20 MHz 不注入（N/A）。
+  - **注入來源（依 VIN 自動分）**：M.2（VIN < 6 V）全頻 **T3AFG 正弦 120 mVpp** 經 AC 耦合治具疊到 VIN；U.2 **≤ 150 kHz N6705 ARB 正弦 960 mVpp**（VIN 標稱為偏移）、**150 kHz–20 MHz T3AFG 150 mVpp**。參數「T3AFG Vpp mV」「N6705 Vpp mV」空白 = 預設；「注入增益」= 治具增益（T3AFG 輸出 = VIN 目標 ÷ 增益，> 2 Vpp 不送、這個頻點 N/A）。參數下面一行寫目前 VIN 用哪個來源（VIN 改了跟著換）。
+  - **每個頻點**：注入（T3AFG：設定後讀回 `BSWV?` 頻率／振幅差 > 1 % 不輸出；N6705：下載後讀回 `ARB:VOLT:SIN:FREQ?／AMPL?`，被模組限制 → 這個頻點 N/A、回 DC）→ 停留（預設 5 s）→ **Idle 強制擷取**（兩台 arm、主 FRTR、AUX OUT 帶輔；兩台時基 2 ms/div，跑完還原）→ 勾 Workload 再背景跑 **fio Seq Write 128K QD32**（All in Test 共用 Workload 清單；認碟結果裡的 NVMe 照順序試，有分割區／掛載點的（系統碟）略過，同 CDM 的保護）→ **Workload 強制擷取** → **噪訊中主機開著 rescan**（PCIe link、SMART；不先移除碟）→ 停 fio、讀 JSON 效能 → 關注入。DUT VIN 整輪一直有電、主機不重開（同 Test ID 11 的主機開著模式；認不到 → link reset，噪訊中要 link reset 才認到 = FAIL）。
+  - **本機 FFT**（同 All in Test `id7fft` 本機分析：去平均、Hann 窗、×4/n V-peak、注入頻率 ±5 %（至少 ±2 格）找峰，numpy 版、跟 `id7fft.pc_spectrum／analyze` 結果相同）：11 根（VIN、VBUS、BUSPG、CORE、DDRVPP、GPIO、DDRIO、PHYIO、NFIO、NFCORE、RSTn）注入頻率處振幅、相對 VIN 衰減 dB、對 Case 00 原始 FFT 的差；每段一張頻譜圖（`FFT_Idle.png`／`FFT_Workload.png`，紅虛線 = 注入頻率）。
+  - **判定**：噪訊中 link 掉／降速／要 link reset = FAIL；VIN 實測 Vpp（波形 max − min）在注入目標 0.5–1.5 倍外 = 注入不到位，**測試環境 ERROR**（不計入 DUT，case 表「! 環境 ERROR」）；「FFT 衰減下限 dB」有填才判 FFT（相對 VIN 衰減 < 下限 = FAIL），空白只記錄。
+- **Ripple 測試板繼電器（新參數「Ripple 測試板 relay CH」預設 CH2、「測試板 ↔ T3AFG 間隔」預設 0.5 s）**：USB 繼電器板另一路（4 路板 CH1 = All in Test PS_ON#、CH4 = PWR_SW → 預設 CH2；接 COM–NO，吸合 = 測試板 ON、繼電器板沒電 = OFF）。T3AFG 注入的頻點：T3AFG 先設定好（輸出還關著）→ **測試板 ON → 0.5 s → T3AFG 輸出 ON**；關的時候 **T3AFG 輸出 OFF → 0.5 s → 測試板 OFF**（按停止也照這個順序、等滿間隔）。N6705 注入、Case 00 Initial 測試板不開；開始前、結束都確認 T3AFG OFF → 測試板 OFF。填 0 = 不控制。跟 PWR_SW／PS_ON 同一路 → 不開始、寫原因；同一時間只跑一個繼電器動作、跟 PWR_SW 至少隔 5 s（同 PWR_SW 的規則），切完讀回整塊板。實際間隔寫進 info.json（`noise7.board`）與報告每個 case 段；接線圖的 USB 繼電器方塊多一行「CH2 COM／NO → Ripple 測試板 ON／OFF」。
+- **① 新增 T3AFG（雜訊）連線**：選 Test ID 7 才連（USB 自動找 Siglent／Teledyne VID，不掃 LeCroy）；連線先關輸出、對時（`u2core.timesync` Siglent SYST:DATE／TIME，讀回對得上才算成功）；⚙ 位址可填 VISA、按「連線」。開始前：要用 T3AFG 的頻點而 T3AFG 沒連 → 不開始、寫原因；結束／停止／錯誤一律關 T3AFG 輸出、N6705 停正弦回 VIN DC、時基還原。
+- **排程**可加 Test ID 7（`7×1`）；case 表「進度」欄寫 ✓ PASS／✗ FAIL／! 環境 ERROR／— N/A；case ARB 匯出／匯入／雙擊編輯不含 Test ID 7（正弦注入，沒有 ARB 點）。
+- **接線圖**：Test ID 7 多畫「訊號產生器 T3AFG120 → AC coupling fixture → 電源輸入（P_VIN）」（同 All in Test 接線圖方塊 `u2core.wiring.fg_group`）、接線說明第 1 步寫 T3AFG 接法與注入來源。
+- **記錄／報告**：info.json `noise7`（All in Test Test ID 7 result 同結構）；TestID_結果.csv 每個頻點一列；HTML 報告加「Test ID 7 · Noise on VIN 總表」（注入、VIN 實測、注入到位、噪訊中 link、Idle 衰減最小、Workload、判定）＋ All in Test Test ID 7 正式表（Test command、Sequential Write、Ripple Idle／Workload、PCIe 認碟明細、Workload performance、Ripple Vp-p／FFT、Noise on power rail with VIN、11 根 FFT），每個 case 段多 FFT 圖、Workload 實圖與注入／VIN 實測／衰減欄；一頁式總結的判定依據、關鍵實測（VIN 實測 Vpp／目標、最小衰減）改成 Test ID 7 的寫法。
+- 示範模式：模擬 T3AFG（輸出 ON 時模擬示波器 VIN 疊正弦）、模擬 N6705 讀回正弦參數、DC 穩態波形（各 rail 依示範增益帶一點注入）。
+- 測試：`tests/test_noise7.py`（頻點／來源／M.2 U.2、numpy FFT 跟 All in Test 同結果、衰減與原始 FFT、link 判定、fio 指令與系統碟保護、T3AFG 指令與讀回、**測試板繼電器順序與間隔（開：測試板先；關：T3AFG 先；繼電器開不了 → T3AFG 不輸出）**、報告表、接線圖、示範波形）、`tests/gui_tid7_noise.py`（1920×1080 按鈕／T3AFG／說明列真的顯示、VIN 換 U.2 說明跟著換、測試板通道跟 PWR_SW／PS_ON 同一路擋下、排程可加；示範跑 4 個頻點 → info.json、FFT 圖、TestID_結果.csv、HTML 表、每次 T3AFG ON 前 ≥ 0.5 s 測試板已開、OFF 後 ≥ 0.5 s 才關、跑完 T3AFG 輸出與測試板都關）；`test_testid_schedule` 改成 `7×3` 可以排。
+
+## 0.143 Abnormal VIN 4 corner：⑤ 溫度環境卡（溫箱 SU-221 0/25/38/50 °C、GL840 10 ch、SMART 多組溫度、AEN），所有 Test ID 與排程共用（2026-12-16）
+
+使用者：「這個 Ui 把 su221，gl840，smart 溫度，AEN/Warn 值全共用到所有測試內，計畫 4 corner 測試（溫度 0/25/38/50）」「Abnormal vin with 4 corner」「GL840 開 10ch 就可以」「要能輸入溫度通道名」「Smart 溫度可以參 all in test 可開多組 smart」「GL840 UI 要多一個安裝 USB driver」「用溫箱…改為啟動溫箱環溫測試要明顯直覺設定」「測試過程多一個目前溫箱溫度/SMART溫度」
+
+- **⑤ 溫度環境卡（新，所有 Test ID 共用；`scope_wave_saver/envcard.py`）**：
+  - **🌡 啟動溫箱環溫測試**（淺橘底大字一列）：溫度點預設 **0/25/38/50 °C**、到溫 ± °C 維持 s（共用元件 `u2core.chamberpanel.AutoBar`，到溫範圍跟 All in Test 同一份）；下面一行寫按開始後會怎麼跑（沒勾／勾了但溫箱沒連／已啟動）；下一列 SU-221 控制列（`CtlBar`）。溫箱從 Test ID 10 參數搬過來，`_tid10_temps` 留成轉呼叫。
+  - **單一 Test ID**：每個溫度點設溫、到溫才跑勾選的 case，每個溫度一個資料夾、一份報告（標題帶溫度）。**Test ID 排程**：每個溫度跑完整個排程再換下一個溫度（一個溫度只等一次到溫）；全部跑完／停止 → 溫箱轉待機。排程摘要寫溫度點進度。
+  - **GL840 10 ch**：通道表（量／CH／名稱可改／熱電偶／目前 °C）用 All in Test 的 `u2core.health.TempPanel`；「連線」（示範 = 模擬）、**「安裝 USB 驅動」**（同 All in Test `u2core.usbdriver.ensure`：libusbK，非管理員跳一次 UAC；連線失敗也提示按它）；連著每 5 s 讀一次；勾「每個 case 記錄」→ 開始前自動連、每個 case 讀一次。
+  - **NVMe SMART 溫度（多組，同 All in Test ③ 功耗）**：綜合＋Temperature Sensor 1～8＋* SSSTC 廠商 SoC／NAND CH0～7（Admin 0xF2，勾了才送、跟 smart-log 同一次往返、Win11 不送）；名稱可改、勾的才記；表格「目前 °C」跟著每次認碟更新。
+  - **AEN／Warn**：每個 case 認碟時一起記 WCTEMP／CCTEMP（id-ctrl，同一條連線讀一次）、AEN（kernel log async event，只列新出現的；解碼同 All in Test spor17）；SMART critical warning／Media errors／Error log／警告／臨界溫度時間原本就有。
+- **頂列溫度標籤**：「🌡 環溫測試 0/25/38/50 °C｜溫箱 25.1 °C（設 25）｜SMART 41 °C」——勾了環溫測試、溫箱連著、認過碟才出現，測試中一直更新（溫箱每 5 s 讀；SMART = 最近一次認碟）；點一下打開 ⑤。
+- **記錄**：summary.csv 加「溫箱 PV／SV °C」「GL840 名稱 °C」、SMART 勾的各組溫度（例「SSD 溫度 (SMART) °C」「SMART SoC °C」）、「WCTEMP °C」「CCTEMP °C」「AEN」；info.json 加 `env`；log 每個 case 一行溫度；「AER／SMART」欄後面加 SMART 溫度（≥ WCTEMP 標 ⚠）與 AEN。
+- **報告**：新表「環境溫度／AEN 每個 case」（放在 AER／SMART 表後面）；一頁式總結 AEN 或 SMART 綜合溫度 ≥ WCTEMP → WARN（只記錄、不判 FAIL）。
+- 測試：`tests/test_env_4corner.py`（SMART 多組／廠商溫度／WCTEMP／AEN 解析與讀法、summary 欄、報告表與 WARN、溫度點）、`tests/gui_env_card.py`（1920×1080 卡片真的顯示、兩張表並排不超出、名稱可改、啟動狀態與頂列標籤、廠商溫度開關、安裝 USB 驅動、排程溫度外圈、示範跑一輪 summary／報告有環境欄）；`gui_tid10_chamber` 改成所有 Test ID 都看得到；`gui_audit_text_clip` 加 ④ 更多、⑤（1920×1080 沒有被切掉的字）。
+
+## 0.142 ④ 測試主機卡簡化：只留常用的（重開主機／關機／PWR_SW），其他收進「▸ 更多」；碟機資訊框拿掉；主機列只寫作業系統；繼電器改 4 路板 PWR_SW = CH4（2026-12-16）
+
+使用者：「可以把底下電腦控制選單簡化 重開機/關機/PWRSW 都可以留，留這幾次常用的即可」「碟機資訊上面有顯示了 底下是不用了」「電腦主機資訊只要顯示作業系統是那個即可（連線成功顯示）」「PSON 會用 ch1；PWRSW 會用 ch4」「要變更控制 channel 連同 all in test／SPOR UI」「PSON:COM-NC; PWRSW:COM-NO」「未來都是用這顆 relay」（附 4 路 USB 繼電器板照片）
+
+- **④ 主區只放這幾次實機常用的**：啟用自動認碟；測試主機列 **↻ 立刻 rescan、⏻ 重開主機…、⏻ 關機…**；繼電器 **PWR_SW**（CH／NO、💡 PWR_SW、卡住 → 自動救）；開始前／每個 case 後認到才跑（最多等、認不到 →）；每個 case 完重開主機＋DUT 上電；預期 link。卡片標題改「測試主機：自動認碟＋重開／關機（PWR_SW）」。
+- **最下面「▸ 更多」（預設收起，收起時整塊不佔空間）**：測試主機 OS（下次開機 Linux／Win11、設為預設 OS、切換並重開、重新讀取、Win11 狀態…、Windows 更新…）、CDM 測試…、配對／帳密…、ARB／上電擷取後自動 rescan 判定＋等／逾時／重試／列舉等、認不到 → 重開主機再認、重開方式說明、掉盤時停止、rescan 前先 remove。**設定照存照用**，只是不顯示；自動認碟沒勾也打得開（OS 切換、CDM 以前就不管勾不勾都看得到）。測試主機還沒連上的提示改寫「最下面 ▸ 更多 → 配對／帳密…」。
+- **碟機資訊框拿掉**：④ 右邊的碟機資訊（作業系統、版本、CPU、主機板＋型號／序號／韌體／Link）不顯示——最上面「NVMe 認碟」橫幅已經有；④ 不再分左右（分隔條一起拿掉），設定列佔整個寬度。元件照建、照填（CDM 選碟用的認碟結果、報告「測試主機」段的作業系統資訊都不變）。
+- **主機列只寫作業系統**：連上 →「✓ Ubuntu 24.04.1 LTS」／「✓ Windows 11 Pro 24H2」（讀到 os-release／@sysinfo 前先寫 Linux／Win11）；沒連上 →「等開機／自動連線中…」／「⚠ 斷線，重新連線中…」。agent 版本、連線方式（ETH／USB、IP）、核心、主機名稱、CPU、主機板 → 滑鼠移到主機列上看提示。① 頂列測試主機燈不變。
+- **繼電器改 4 路板**：PWR_SW 預設 **CH4、COM–NO**（舊設定檔存的 CH2／NC 開程式一次改過來，設定檔記 `relay_map`，之後自己改的照存）；同一塊板 **CH1 = ATX PS_ON#（COM–NC）**，是 All in Test SPOR／PWRDIS／主機當機救回用，本工具不切——④ 繼電器那列旁邊標「（CH1 = PS_ON# COM–NC，All in Test 用）」，PWR_SW 通道選單不放 CH1（PS_ON# 那一路讀 All in Test 共用設定 `spor.relay_ch`，舊版 All in Test 沒有就當 CH1）；設定檔手改成同一路 → 開始前 log ⚠。接線圖／接線說明多標 CH1 接 PS_ON#。All in Test 0.328 一起改（SPOR 等頁「PS_ON# 通道」、舊存檔一次改 CH1、連線中心照片換 4 路板）。
+- 測試：`tests/gui_host_card_simple.py`（1920×1080：主區按鈕只有 rescan／重開主機／關機／PWR_SW＋更多、不常用的收起不顯示、收起底下不留白、展開多出的高度＝更多內容高度、收回原高、沒勾自動認碟也打得開、碟機資訊不顯示、主機列只寫作業系統／斷線寫狀態；舊設定檔 PWR_SW 一次改 CH4／COM–NO、改過之後照存、接線圖標 CH1 PS_ON#）；`gui_smoke_simple`、`gui_smoke_tid4_13` 跟著改（OS 列／CDM／重開方式先展開「更多」；碟機資訊改成照填不顯示）；`gui_smoke_tid4_13` 繼電器列改驗 CH4／NO、CH1 不在選單、PS_ON# 標示；順便修 0.141 後 `test_tid4_button` 還寫 2 列（第二張預設開 → 3 列）。全部測試 690 通過（`test_tid3_ramp_capture::test_short_up_no_change` main 上本來就失敗）。
+
+## 0.141 Test ID 4 Power Off 改輔 VIN ↓ 3.0 V 觸發、50 ms/div；armed 才跑 ARB、沒觸發判缺資料；第二張 RSTn ↓；上電前等 VBUS（2026-12-16）
+
+使用者（Test ID 4／5）：「觸發：來源改成 6104B C1 VIN，下降沿，位準 3.0 V，模式 Single。要等示波器確認 armed 之後，才讓 ARB 開始下電。逾時沒觸發就判這輪缺資料並重跑，不要強制擷取」「時基：改成 50 ms/div，觸發點 10～20 %，取樣率至少 1 MS/s」「第二張圖：另加一次用 RSTn 下降沿觸發、時基 1～2 ms/div 的擷取。這項可以做成選項」「VBUS 放電：下電後讀 VBUS，降到 0.1 V 以下才進下一輪上電，不要只等固定時間」「IBUS：6104B C4 接電流探棒，程式只要把通道名稱和單位加上去」「現在 2 部 aux-ext 都接上了」「Socpe_PS-Remote-Console 從這個 ui 去試」
+
+- **Test ID 4 Power Off（實機）**：輔 6104B C1 VIN ↓ 觸發，準位 = VIN 標稱 × 3.0／3.3（M.2 3.0 V；U.2 12 V → 10.909 V）→ 輔背板 AUX OUT（Trigger Out）──BNC── 主 8208HD EXT，兩台同一瞬間觸發（同 Test ID 11／12 的反向線，`_rev_tid`、`_slave_self_trig`）。時基 50 ms/div、觸發點第 1.5 格（15 %，Delay −0.175 s），主時基跟輔（上下實圖時間格對齊）；log 寫輔取樣率讀回（< 1 MS/s 加 ⚠）。Power On 照舊主 RSTn 觸發、Ramp 時基。
+- **armed 才跑 ARB、不強制擷取**（Test ID 4／5，實機，`STRICT_TIDS`）：兩台 arm 後 `TRIG_MODE?` 都讀到 SINGLE 才跑 ARB，沒確認再 arm 2 次，還是沒有 → 這次缺資料、不跑 ARB。ARB 跑完主沒觸發 → 照舊重跑（`arb_retry` 預設 2，共 3 次），還是沒有 → 判缺資料（結果表「缺資料（沒觸發、沒存波形）」），**不送 FRTR 強制擷取**；走反向線的那次訊息提示檢查 AUX OUT ──BNC── EXT。Test ID 12 那種「輔抓到就不重跑」不適用。
+- **第二張（選項）**：② Test ID 4 多一欄「第二張 RSTn ↓ 時基（ms/div，空白＝不加）」預設 2 → case 表多一列「Power Off 第二張（RSTn ↓ 觸發、2 ms/div）」：先上電、主 C8 RSTn ↓ 觸發（不是 Either）、輔照舊主 AUX OUT → 輔 EXT，時基 2 ms/div、觸發點畫面中間，看 RSTn 拉低前後各 rail。判定「記錄」不判；畫面只有 RSTn 前後（VIN 早就掉完）→ 不算進 rail_時序整理.csv 的 Power Off 平均。報告這時 Test ID 4 一個 case 一欄（Power On／Power Off／第二張）。
+- **上電前等 VBUS < 0.1 V**（Test ID 4／5，實機）：這次 ARB 從 0 V 上電 → 讀輔 VBUS（同主觸發通道讀法：SINGLE → FRTR 一筆 → `C2:PAVA? MEAN`，只讀電壓、不存波形），每 0.5 s 一次，< 0.1 V 才往下；停住不降（< 0.2 V、8 s 內變化 < 5 mV，主機回灌）→ log ⚠ 不再等；最多 60 s，還沒到 log ⚠ 照跑。沒有 VBUS 通道 → log 一次、不等。
+- **ARB 從 VIN 往下但 DUT 沒電 → 先上電**（Test ID 4 Power Off／第二張、Test ID 5 Falling／半掉電）：量 N6705 輸出，0 V（上一個 case 停在 0 V、ARB 重跑、只勾下電 case）→ 等 VBUS → 設 VIN、輸出 ON、停 5 s（DUT 開機、PLP 充飽）才 arm、ARB 下電。以前直接跑 ARB：0 V 跳到 VIN 停 2 ms 就往下，DUT 根本沒開機。
+- **Ramp down 分析改以 RSTn ↓ 為 0**：PLP 撐住（VIN 掉到 0 → RSTn ↓）、RSTn ↓ 後 VBUS 放電以前靠主 RSTn ↓ 觸發 = t 0；改 VIN ↓ 觸發後先從主 RSTn 波形找拉低時間（觸發準位、沒設用 50 %），時間軸平移再量；畫面內 RSTn 沒掉（PLP 撐超過觸發後 425 ms）→ 這兩項這次不量、fall time 照量。log 多「VIN ↓ 觸發後 x ms 主 RSTn 拉低」。
+- **IBUS**：6104B C4 名稱 IBUS、單位 A 原本就有（`rails.UNIT_A`）。實機 Test ID 4／5 時 C4 在示波器上關著 → 這輪自動打開（`C4:TRACE ON`），跑完關回去（平常留給其他 Test ID，同 Test ID 13 PWRDIS 的做法）。
+- **實機試跑（中控 UI，Test ID 4 一圈 3 case）**：Power On 上電前 VBUS 0.095 V（主機關著，等 13.8 s）；Power Off 輔 VIN ↓ 觸發、主 EXT 跟著觸發，VIN ↓ 後 109.8 ms RSTn 拉低（PLP 撐住），BUSPG ↓ 時 VBUS 2.814 V；第二張主 RSTn ↓ 2 ms/div；取樣率讀回 1 MS/s。看到兩件事一起改：① 主機開著時 VBUS 停在 0.103 V（pull-up 回灌）等滿 60 s 也到不了 0.1 V → VBUS < 0.2 V 且 8 s 內變化 < 5 mV 就判停住、不再等（log ⚠ 寫值）；② C4 IBUS 關著沒讀 → 如上自動打開。Power Off 的 VBUS 放電 log 不再說「下一個畫面拉長」（時基固定 50 ms/div）。③ 上下實圖右上的觸發、下面的時基原本寫開跑時 UI 的（「主 C8 EITHER → 輔 EXT」、0.005／0.05 s/div）→ 改寫這次實際的（Power Off「輔 C1 VIN ↓ 3 V → Aux Out → 主 EXT」、第二張「主 C8 ↓」；時基讀兩台現在的 T/div、Delay；Test ID 11／12 也一樣），波形圖標題、info.json 的 trig 同步。第二張把主觸發改成 RSTn ↓、Power Off 改成 EXT，整輪結束把主觸發改回 ③ 的設定（以前留在示波器上，下次開程式讀回 UI 變 Falling）。
+- **實機第二輪（中控 UI，Test ID 4 一圈）**：C4 IBUS 打開、跑完關回去 ✓；VBUS 停在 0.106 V（主機開著）32.8 s 判停住、不用等滿 60 s ✓；上下實圖右上「觸發：輔 C1 VIN ↓ 3 V → Aux Out → 主 EXT」、下面「主 0.05 s/div Delay −0.175 s」✓；Power Off VIN ↓ 後 108.5 ms RSTn 拉低。**IBUS 讀值約 −1 mA**（6104B C4 認得電流探棒：200 mA/div、單位 mA，但 DUT 開著時也沒有電流，示波器左下「Problem detected and logged」）→ 探棒硬體要確認（夾的線、鉗口、degauss），程式這邊名稱／單位／打開都好了。
+- **實機 Test ID 5 第一輪**：Case 1 主沒觸發（主觸發停在舊版第二張留下的 RSTn ↓，開程式讀回 UI 變 Falling；上面已改成跑完改回）→ 判缺資料 ✓，但接著認碟找不到這次的開機流程（handler 先放開主機），主機還在開機就判「掉盤」停止擷取 → 沒觸發那條路改成先認碟（等這次開機連回、rescan）再放開主機（`tests` 加 `MissWaitsBoot`）。
+- **實機 Test ID 5 第二輪**：Case 1 Falling 主 RSTn ↓ 觸發（VIN 2.291 V，VBUS 2.580 V）✓；Case 2 Rising 上電前 VBUS 0.000 V、RSTn ↑ VIN 2.801 V、認碟 OK ✓；**Case 3 半掉電**：PJ2 底部 2.6 V 不 reset、RSTn 不掉 → 主 RSTn 觸發等不到（今早靠強制擷取）→ 不強制擷取後每次缺資料。改：
+  - 實機 Test ID 5 半掉電也用輔 VIN ↓ 3.0 V → AUX OUT → 主 EXT（`_sv5_half_vin`），時基照舊 0.5 s/div、觸發點第 2 格（觸發後 4 s 包住往下／底部／往上），有沒有 reset 都抓得到；Falling／Rising 照舊主 RSTn。接線圖反向 BNC 改寫「Test ID 4／5／11／12」。
+  - 「主機開機瞬間 DUT 上電」的 case（ARB 跟著主機開機跑，迴圈裡不能重跑 ARB）缺資料 → 整個 case 重做（放開主機、下一次關機前先等開機做完），最多 `arb_retry`（2）次，還是沒有才記缺資料（`_redo_miss`）。
+  - 實機重跑半掉電：VIN ↓ 反向觸發後還是判「主沒觸發」、重做 2 次——**等觸發的時間沒算觸發後的畫面**：`wait_trig` 看「收完一筆」（INR new signal／STOP），半掉電 0.5 s/div、觸發點第 2 格觸發後還要收 4 s，以前只等 ARB 2.4 s ＋ 1 s。→ 等待時間加上主示波器觸發後的長度（`posttrig_s`）。Test ID 11／12（0.5 s/div、觸發點第 1 格，觸發後 4.5 s）同一個問題，一起好。Test ID 4 Power Off（50 ms/div，觸發後 0.425 s）本來就等得到。
+- **接線圖／說明**：反向那條 BNC 改寫「反向觸發 Test ID 4／11／12」，Test ID 4 也畫出來；報告 Test ID 4 測量目的寫觸發／時基／armed／VBUS 做法。
+- 示範模式（SimBus 沒有 EXT）照舊：Power Off 主 RSTn 觸發、Ramp 時基、沒觸發強制擷取。
+- 測試：`tests/test_tid4_vin_trig.py`（26 項：case 種類、反向觸發指令與準位、時基與主跟隨、第二張觸發、VBUS 讀法／等待／停住／放棄／沒通道、先上電、IBUS 打開／關回、上下實圖觸發／時基文字、主觸發改回、沒觸發時先等開機認碟、Test ID 5 半掉電 VIN ↓ 觸發、開機瞬間上電 case 重做、等觸發含觸發後畫面、once 沒 armed 不跑 ARB、沒觸發重跑 3 次不強制、RSTn 平移量 PLP／VBUS、接線說明）、`tests/gui_smoke_tid4_rstn2.py`（欄位與 case 列真的顯示、清空回 2 列）；`gui_audit_text_clip` 加 Test ID 4。
+
+## 0.140 RSTn VIH／VIL、VBUS → RSTn release／reset delay：PJ2／EQ1 各自對設計，Test ID 5 報告全部列出（2026-12-16）
+
+使用者：「測試RSTn 時,VIH/VIL 也要報告說明」「VBUS-RSTn release/reset delay time 如果有也要量測並記錄」「PJ2/EQ1 各自對比designspec」「有關 RSTn 新數據都要加入 Test ID 5 報告內」；「EQ1 vin-restn 對比，(但) reset ic vcc 是偵測 vin 12V」→「你先看 pj2/eq1 線路設計」→ 看完回報 →「VBus」
+
+- **線路圖確認 Reset 來源看哪一點**（Autotest_tool DesignSpec_MD）：
+  - PJ2：RT5147 AVIN 在 P_VIN_3V3（M.2 輸入 P_M2_3V3 → MP5519 IN／BUS 之後）＝工具量的 VBUS（輔 C2）；nRESET（GPIO1，open drain）→ V_RST_N → SoC EXRSTN，上拉 1.8 V。
+  - EQ1：U510 R3150 在 p.17，這頁唯一的 12 V 是 P_12V；p.16 SGM41664 IN＝P_VIN_12V、BUS＝P_12V（P_HOST_12V → F1 → P_VIN_12V → SGM41664 → P_12V → 全部 DC/DC）→ R3150 VDD＝P_12V＝工具的 VBUS；EQ1 PLP 設計表的 Reset IC 測試也是「CH2 PLP VBUS < 5.91–6.09 V → Reset H→L」。使用者確認「VBus」→ EQ1 照 VBUS → RSTn 比設計。
+- **RSTn VIH／VIL**（`designref.rstn_io(dut)`）：上拉 1.8 V（dut_power JSON RSTn nom）→ VIH 1.17 V、VIL 0.63 V。VIH／VIL 是 SoC 輸入腳的規格，兩個 SoC datasheet 都不在 design kit（PJ2 只有線路圖、MV-SS1333 那份沒內容）→ 用 All in Test gpiocheck 的工具預設（1.8 V LVCMOS JESD8-7：0.65／0.35 × VDD，非規範值），報告寫明出處；拿到 SoC datasheet 填 `RSTN_IO[dut]["vih"／"vil"]` 就換掉。Reset 來源那一端：PJ2 RT5147 VOL ≤ 0.55 V（DS-P00 Digital I/O）；EQ1 R3150 DS 沒給 VOL（只給 IOUT）。
+- **RSTn 轉態一律用 VIH／VIL（遲滯）**：低於 VIL 才算拉 low、高於 VIH 才算拉 high（`wavecheck.trips(low_v=)`、`first_lh(low_v=)`、`pg_rst_dt(rst_vih=, rst_vil=)`、新的 `rstn_trans`）——Test ID 5 觸發電壓、實圖 Label、BUSPG↑→RSTn↑、Sequence rail（RSTn 上電過 VIH、下電低於 VIL；`sequencing.default_rails(logic_th=)`）全部一致。以前各處門檻不一樣（> 1 V、0.7 × 標稱、50 %）。BUSPG 照舊 > 1 V。
+- **主 EXT 觸發時 RSTn 有沒有掉**（Test ID 11／12，`_rstn_dropped`）：最低 < VIL = reset、一直 ≥ VIH = 沒掉、掉到 VIL～VIH 之間 = 不確定（log 寫最低值；原本 < 觸發前 50 % 就算 reset）。
+- **每一次擷取量 RSTn**（`capture._rstn_check` → info.json `rstn`、log 一行）：H／L 準位對 VIH／VIL（PJ2 L 另比 VOL）、拉 low／拉 high 時間與 rise／fall time；release delay：EQ1 = VBUS 過 +VDET typ → RSTn ↑ 對 R3150 tdelay 22 ms（14.3–30.8 ms）、PJ2 = CORE POK（CORE 到 90 %）→ RSTn ↑ 對 RT5147 nRESET 8 ms（同一台示波器；PJ2 的 VBUS → RSTn ↑ 只記錄，設計不是從 VBUS 算）；reset delay = VBUS 過 −VDET／UVLO ↓ typ → RSTn ↓（只記錄：EQ1 CR 沒上件、PJ2 RT5147 UVLO 立即關）。delay 終點是 RSTn 邊 50 %（R3150 tdelay／treset 定義）。VBUS 在輔、RSTn 在主 → 兩台同步觸發才量；Test ID 5 直接用觸發電壓那段量好的數字。
+- **報告**：spec 對比多一張「RSTn VIH／VIL 與 release／reset delay 實測／{PJ2／EQ1} design spec 對比」（第一列寫 VIH／VIL 出處、Reset 來源、看哪一點、release／reset 設計；每個 case 列 H、L、↑、↓、release、reset；⚠ = 超出設計，只記錄不判 FAIL）。**Test ID 5 一定有**，另外：結果總表關鍵實測加「CORE POK→RSTn↑」（PJ2）或「VBUS→RSTn↑」（EQ1），判定依據加這輪 DUT 的 RSTn 設計一句。其他 Test ID 有 RSTn 波形也列這張表。Test ID 4 的 Design spec 欄 RSTn 加 VIH／VIL；Reset 觸發表 RSTn 列寫「低於 VIL／高於 VIH 那一刻」。
+- 測試：`tests/test_rstn_vihvil.py`（設計值、遲滯、準位、PJ2／EQ1 delay、沒同步不量、`_rstn_dropped`、Sequence rail 門檻、報告表／關鍵實測／判定依據、示範模式跑 Test ID 5 報告有 RSTn 表）。
+
+## 0.139 Test ID 4 上／下電順序表加「Design spec 範圍」欄（2026-12-16）
+
+使用者：「Sequence rail 量測時 要有 each rail：delta time／rise／fall 表格數據，並增加一欄 design spec 範圍」
+
+- Test ID 4 報告的「Power On 順序」（每個 rail Δt 上電＋Rise time＋電壓）、「Power Off 順序」（Δt 下電＋Fall time＋電壓）兩張表最後多一欄 **Design spec 範圍**（`designref.rail_design(dut)`；DUT 依 VIN 標稱自動選 PJ2／EQ1，其他 DUT 不加欄）：
+  - PJ2：電壓範圍（dut_power JSON）｜開始時間（RT5147 POR time slot，以 CORE 開始為 0，±0.25 ms；NFIO = NFCORE PG 後、GPIO 依 P_SB）｜Rise 10–90 % = 設計 soft-start（0–100 %）× 0.8，括號寫原本 SS｜RSTn = CORE POK ＋ 8 ms。
+  - EQ1：電壓範圍｜上電第幾組（PG 串接）｜Rise 10–90 % 換算｜RSTn = 最後一顆 DC/DC 之後約 14 ms。
+  - 下電那張：電壓範圍＋「下電順序／Fall time：設計沒給」（兩個 DUT 設計都沒有下電時序，不自己編）。
+  - 表題註明：設計值（非正式規格），只對照、不判；設計時間以 CORE 開始為 0、Δt 以 VIN 為 0（設計沒有 VIN → CORE 的時間）。
+  - 設計值跟「PJ2／EQ1 rail 實測／spec」表同一個來源（designref.load／eq1_seq／dc_ref → All in Test u2core.designspec、dut_power JSON）。
+- 測試：`tests/test_tid4_powerseq.py` 加設計欄內容（PJ2／EQ1、沒在設計表的 rail、沒給設計時跟以前一樣）、示範模式整段跑 Test ID 4 報告有這一欄。
+
+## 0.138 上下實圖時間格對齊（主時基跟輔）；接線圖畫出 Test ID 11／12 反向觸發線（2026-12-16）
+
+使用者：「接線圖要更新」「確認上下疊圖時 輔波形要在主波形前 這樣時序才一致，不是只有記錄」
+
+- **上下實圖時間格對齊**：
+  - 每個 case arm 前（`_case_timebase` → `_master_follow_slave`），主 8208HD 的 T/div、Delay 一律設成跟輔 6104B 一樣；兩台本來就同一瞬間觸發（主 RSTn → AUX OUT → 輔 EXT；Test ID 11／12 輔 → AUX OUT → 主 EXT）→ 上下圖同一條直線 = 同一時間，輔的 VIN／VBUS／BUSPG 畫在主的 rail／RSTn 前面，跟實際上電順序一樣。
+  - 以前只改輔時基（Test ID 3 Ramp、5 半掉電、10／12 標準時基、11 OFF t），主照使用者時基 → 兩張圖刻度、觸發點不一樣，上下對看時序是錯的，只有 log／報告數字對。
+  - 主原本的記下來（`_master_tb0`＋pending 檔 role master，程式中途被關下次開始先改回），整輪跑完改回。一樣就不送。
+  - 輔自己觸發、主沒跟著（Test ID 11／12 線沒接、改回各自觸發）→ 兩台時間本來就對不齊 → 主改回原本的。
+  - 主時基改了 → 主的 P Mean Gate 依新時基重算（Gate key 加主時基）。
+  - 上下圖標題照實寫：對齊 →「時間格對齊：x s/div、觸發點第 n 格」；各自觸發／時基不同 →「⚠ …時間格沒對齊」（以前一律寫「時間格對齊」）。
+  - Test ID 11／12 原本的主時基跟輔（0.130／0.137）併進同一個做法（`_rev_master_tb` 拿掉）。
+  - Test ID 3 Ramp 主畫面跟輔一樣寬（整段 ramp），rail 細節看 PC 畫的波形／放大圖。
+- **接線圖**（報告的接線圖.svg、🔌 接線圖視窗）：Test ID 11／12 多畫一條反向 BNC：SLAVE 6104B 背板 AUX OUT（Trigger Out）→ MASTER 8208HD EXT（藍色，主方塊最上面多 EXT 端子、輔方塊最下面多 AUX OUT 端子，走外側不跟主 → 輔那條交叉）；注意事項多一行說明。
+  - All in Test `u2core.wiring` 線兩端的字寫死「→ SLAVE」「← MASTER」→ 本 repo 畫完把反向那條的字改對（`fix_rev_svg`／`fix_rev_canvas`），All in Test 不動（等實機驗完再搬回 u2core）。
+- 測試：新 `tests/test_master_follow.py`（Test ID 10 標準時基、3 Ramp、已經一樣不送、沒 ARB 不動、各自觸發改回、標題、時基比對）；新 `tests/gui_wiring_rev.py`（只有 Test ID 11／12 有反向線、端子、路線不交叉、SVG／視窗的字、視窗真的顯示）；`tests/test_tid12_rev_sync.py` 改 log 文字。
+
+## 0.137 Test ID 12 也改用 6104B AUX OUT → 8208HD EXT 實體線觸發（2026-12-16）
+
+使用者：「6104 aux out to 8205 ext，test id 已經有自動化開啟觸發功能了是嗎」（只有 Test ID 11）→「一起改為實體線觸發」
+
+- Test ID 12 brownout 跟 Test ID 11 一樣：6104B C1 VIN ↓ 觸發 → 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（EX10 0.5 V ↑），兩台在 dip 那一刻一起觸發、時間對齊。以前輔 VIN ↓、主 RSTn ↓ 各自觸發，兩台時間不對齊。
+- 主時基跟輔標準時基一樣（0.5 s/div、觸發點第 1 格；原本的記下來＋pending 檔，跑完改回），整段 dip ＋ PLP 放完接回都看得到 RSTn。
+- DUT reset：改看主 RSTn 波形有沒有掉到觸發前的 50 % 以下（同 Test ID 11 `_rstn_dropped`）；以前是「主 RSTn ↓ 有觸發」。看不出來 → 「DUT 有沒有 reset 不確定」。
+- 線沒接（主收不到）：第一個 case 主強制擷取、log ⚠；同一輪後面的 case 改回主 RSTn ↓（主時基也改回）；下一輪再試。示範模式不用（SimBus 沒有 EXT）。
+- 兩台對齊後：實圖 RSTn 也會標轉態 VIN（0.136）、合併圖標題不再寫「時間不對齊」、`info.json` 沒有 `sync: false`。
+- `capture._rev_tid()`（Test ID 11／12）取代原本只看 Test ID 11 的判斷；主時基跟輔的程式收成 `_rev_master_tb()`（Test ID 11 每個 case 依 OFF t、Test ID 12 固定）。log 文字改成「Test ID {n}」「VIN 掉下去那一刻」。
+- 接線確認、接線圖注意事項：Test ID 11／12 都提醒另接這條 BNC；報告 Test ID 12 判定說明改寫。
+- 測試：新 `tests/test_tid12_rev_sync.py`（主 EX10、輔 C1 ↓ ＋ AUX OUT、主時基跟輔再改回、線沒接改回、示範模式／其他 Test ID 不用、RSTn 波形判 reset、接線提醒、報告文字）。
+
+## 0.136 實圖 BUSPG／RSTn 轉態處標當時的 VIN（2026-12-15）
+
+使用者：「實際波形 BUSPG /RSTn 可以 label vin 轉態觸發電壓嗎」
+
+- 每次擷取改成**先讀兩台波形、再截實圖**（以前先截圖再讀波形）。中間算 BUSPG（輔 C3）、RSTn（主 C8）拉 low／拉 high 那一刻的 VIN（輔 C1），寫成示波器 Label：
+  - 轉態抓法同 Test ID 5 觸發電壓（`wavecheck.trips`：> 1 V 算 H，維持夠久才算）。
+  - 當時的 VIN：Test ID 5 階梯用 trips 的值（讓它翻過去的那一階，同報告）；其他用轉態那一刻 ±5 µs 的中位數（`wavecheck.level_at`）。
+  - Label 文字 `BUSPG ^ VIN 3.05V`、`RSTn v VIN 2.50V`（^ 拉 high、v 拉 low；示波器只吃 ASCII），位置 = 轉態時間（相對觸發）。
+  - 寫法用 All in Test `u2core.scopelabel.write_labels`（`LabelsText`／`LabelsPosition`／`ViewLabels`，太近自動往右錯開）。
+  - 截完圖：那幾個通道 Label 改回通道名稱、位置重新錯開。
+  - 兩台各自觸發（Test ID 12、Test ID 11 沒收到輔 AUX OUT）→ RSTn 跟 VIN 時間對不齊，RSTn 不標；輔沒觸發 → 不標。
+  - Label 寫入失敗只 log，實圖照存。
+- log：「第 N 次 實圖 Label（轉態那一刻的 VIN）：BUSPG ↑ VIN 3.047 V（−0.766 ms）、RSTn ↑ VIN 3.136 V（−0.496 ms）」；`info.json` 存 `vin_at`。
+- 測試：新 `tests/test_trip_labels.py`（上電斜坡、階梯拉 low、不同步不標 RSTn、沒觸發／沒 VIN 不標、寫入的 VBS 指令、截圖後改回、示範模式整段跑 info 有 `vin_at`）。
+
+## 0.135 Test ID 13 量 PWRDIS 電流（H／L）；Test ID 3／4／10 6104B P7 = BUSPG Delay（2026-12-15）
+
+使用者：「PWRDIS IOL IOH 是多少」（規格沒有 IOL／IOH）→「要」（量 N6705 PWRDIS 通道電流）；「VIN-VBUS delta time 也有標嗎」「有多的 p 可以顯示嗎」
+
+- **PWRDIS 電流**（Test ID 13）：
+  - pattern 開始（N6705 *TRG）就開背景執行緒，每 0.2 s 讀 PWRDIS 通道 `MEAS:VOLT?`／`MEAS:CURR?`（N6705C Operating and Service Guide：Takes a measurement; returns the averaged voltage／current），到 pattern 結束。
+  - 依讀回電壓分 H／L（離設定值 ≤ 10 % 擺幅＋50 mV；換準位中間的點不算）→ 各準位平均、最大、最小、點數。
+  - 模組是 N6761A／N6762A → 先 `SENS:CURR:RANG 0.01,(@ch)`（只有這兩型有多個電流量測檔；儀器挑涵蓋 10 mA 的最小檔），設完 `SYST:ERR?`、讀回；量完改回原本的檔（停止、出錯也會改回）。其他模組用原本的檔。
+  - log：「第 N 次 PWRDIS 電流（N6705 CH3；…量測檔…）：H 3.3 V 平均 x（最大、最小，n 點）；L …」；summary JSON 存 `pwrdis_i`（含每一點）。
+  - 報告結果總表主要實測「PWRDIS H 電流 x｜L 電流 y」（多輪寫範圍）；判定說明補定義。只記錄不判（規格沒有 IOL／IOH）。
+  - `cfg["pw_curr"] = False` 可關。示範模式 PWRDIS 通道當成 10 kΩ 負載（模擬值）。
+- **6104B P7 = C3 BUSPG Delay**（Test ID 3／4／10）：
+  - VIN→VBUS Δt 本來就有：6104B P6 = Δ Time VIN → VBUS（90 %／90 %），rail 時序表 VBUS 列「Δt 上電」也是。
+  - BUSPG（6104B）跟 RSTn（8208HD）在不同台，一台的 P 量不到兩台之間的 Δt → 用 6104B 空的 P7 量 BUSPG Delay。HDO6000 手冊：Delay = 觸發 → 第一個 50 % 穿越；這三個 Test ID 輔跟著主 RSTn 觸發 → P7 = BUSPG 相對 RSTn 的時間。觸發前的穿越畫面上是不是負值，手冊沒寫，實機確認。
+  - Test ID 5 階梯第一個穿越是 BUSPG ↓，不加；Test ID 11 P7 照舊 VIN Width−。
+  - PC 的 Delay 改成「第一個 50 % 穿越」（往上、往下取先到的），跟手冊一致（以前依頭尾猜方向，BUSPG 先拉高又被 UVLO 拉低時會量到後面的 ↓）。
+  - 空著的 P：8208HD P9–P12、6104B P8。
+- 測試：新 `tests/test_pwrdis_current.py`（H／L 分組、N6762A 改小檔再改回、其他模組不動、連續讀失敗停止、停止事件、capture 接上、報告文字、P7 Delay 列、第一個穿越）；`tests/test_pmeas_fixed.py` 改 Test ID 5 列數。
+
+## 0.134 Test ID 3／4／5／10 加 BUSPG↑→RSTn↑ Δt；Test ID 12 列 VBUS 回 3.3 V 斜率（2026-12-15）
+
+使用者：「Margin/sequence rail/ramp 要多 BUSPG L to H - RSTn L to H 時間 delta」「Reset 測試也要」「Brown out 要量 vin 返回時，VBus 掉電後反彈回來 3.3v 斜率」
+
+- **BUSPG↑→RSTn↑ Δt**（Test ID 3 Ramp、4 Power Sequence、5 Reset、10 Margin）：
+  - 每次擷取算輔 BUSPG 第一次 L→H、主 RSTn 第一次 L→H，Δt = RSTn − BUSPG（正值 = RSTn 晚拉高）。
+  - > 1 V 算 H（同 BUSPG 拉低判讀）；拉高後要維持 ≥ 50 µs 才算，毛刺不算；Test ID 5 半掉電（一開始 H → 掉 L → 再拉 H）取再拉 H 那次。
+  - log：「第 N 次 BUSPG L→H → RSTn L→H：Δt +x ms（BUSPG ↑ a ms、RSTn ↑ b ms，相對觸發）」；summary JSON 存 `pg_rst`。
+  - 報告結果總表主要實測後面接「BUSPG↑→RSTn↑ +x ms」（多輪寫範圍）；判定說明補一句定義。只記錄不判。
+  - 兩台各自觸發（時間不對齊）或輔沒觸發 → 不算；Ramp down／Power Off 沒有拉高 → 不列。
+- **Test ID 12 VBUS 回 3.3 V 斜率**：原本的「回升」改名寫清楚 = VIN 回來後 VBUS 從低點回到標稱的 10–90 % 斜率（V/ms）。
+  - 結果總表主要實測：「VBUS 回 3.3 V 斜率 x V/ms」（3 位有效數字）。
+  - Brownout 各 case 預期 vs 實測表的實測欄也加上（含從幾 V 回到幾 V、10–90 % 時間）；log 同名。
+  - U.2（EQ1）自動寫「回 12 V」。
+- 測試：`tests/test_pg_rst_dt.py`（L→H 抓法、毛刺、半掉電、只算 Test ID 3／4／5／10、不同步不算、報告文字、12 V 標題）；`tests/test_brownout_reset.py` 改新名稱。
+
+## 0.133 測試預估完成時間：開始後顯示在 DUT 規格按鈕旁（2026-12-15）
+
+使用者：「測試進度預估完成時間，開始測試後，出現並放在 DUT 選項旁空白處」
+
+- ② DUT 規格那一列：M.2／U.2 大按鈕、規格說明右邊的空白處，新增藍框，例如「⏱ 預估完成 20:49（剩約 27 分）　第 3 / 20 次」。
+  - 還沒開始：不顯示、不佔空間。
+  - 按 ⚡ ARB＋擷取 或「▶ 排程開始」後出現，每秒更新。
+- 怎麼估：
+  - 單次測試：剩下的次數 × 每次擷取時間。每次擷取時間先用排程同一套預估（有勾重開主機的估比較長），跑完第一個之後改用這次實際平均。
+  - 排程：全部 Test ID 跑完的時間（同排程摘要的「全部預計 … 完成」），顯示「排程 1/2 · 第 3 / 20 次」。
+  - 次數設 0（一直跑到停止）：顯示「沒有預估完成時間」。
+- 結束：跑完變綠框「✓ 完成 21:15（共 27 分）」；按停止、掉盤停止、出錯變灰框「■ 已停止 21:10」；下次開始重新估。
+- 測試：`tests/gui_smoke_simple.py` test_eta_next_to_dut，用 Xvfb 1920×1080 檢查：
+  - 開始前沒顯示；開始後真的有顯示（winfo_ismapped＋寬 > 100）。
+  - 跟 DUT 按鈕同一列、在按鈕右邊、沒超出那一列。
+  - 文字有「預估完成／剩約／第 1 / 1 次」；跑完「✓ 完成」；排程「排程 1/1」；停止「■ 已停止」。
+
+## 0.132 case ARB 的 Excel：每個 Test ID 一張工作表、case 都在同一張（一列一個點），全部 Test ID 一次匯入（2026-12-15）
+
+使用者：「ARB test case 優化用 excel 一次性匯入所有行為 by each test id test case」「每個 case 要在同一個 sheet」「Test id test case 分 sheet」
+
+- 以前：
+  - 「⇩ 匯出…」每個 case 一張工作表（Case01、Case02…）。
+  - 一次只處理目前的 Test ID，改 7 個 Test ID 要匯出、匯入 7 次。
+- Excel 格式改成每個 Test ID 一張工作表（「Test ID 3」「Test ID 11」…），那個 Test ID 的所有 case 在同一張，一列 = 一個 ARB 點：
+  - 欄位：`Test ID｜Case｜條件｜Point｜步驟｜電壓 V｜停留 s｜Trigger｜已編輯`。
+  - 同一個 Test ID＋Case 的列，就是那個 case 的 ARB，由上往下照順序跑。
+  - 條件／Point／已編輯只寫在每個 case 的第一列（粗體）；case 一個淺底、一個白底。
+  - 第 4 列表頭有篩選、凍結窗格；Test ID 欄留空 → 用工作表名稱的 Test ID。
+  - 可以改電壓、停留、Trigger，也可以插入／刪除列。插入的列 Test ID、Case 留空 = 跟上一列同一個 case；停留可以帶單位（例 `3 ms`）。
+- 新按鈕「⇩ 全部 Test ID…」（在「⇩ 匯出…」旁邊）：Test ID 3／4／5／10／11／12／13 的每個 case 存成同一個 Excel（`全部TestID_ARB.xlsx`），7 張工作表。
+- 「⇧ 匯入…」：
+  - 依每列的 Test ID＋Case，一次套回所有 Test ID 的各 case，同樣檢查 N6705 限制。
+  - 沒改的 case 不標「已編輯」；log 列出各 Test ID 套了幾個。
+  - 切到別的 Test ID，剛匯入的覆寫還在。
+  - 舊格式照樣能匯入：0.100 每個 case 一張工作表 Case01…，套到目前的 Test ID。
+- 「⇩ 匯出…」（單一 Test ID）也改成同一個格式（一張「Test ID 11」工作表）。
+- 測試：
+  - `tests/test_arb_xlsx.py`：一張「Test ID 11」、一列一個點、匯出再匯入點一樣、改格子讀到新值、插入列（Test ID／Case 留空、帶單位）接在上一個 case、Test ID 欄清空用工作表名稱、舊格式照讀。
+  - `tests/test_arb_xlsx_all.py`：每個 Test ID 一張工作表、case 順序、讀回跟 CSV 一樣。
+  - `tests/gui_smoke_simple.py`：「⇩ 全部 Test ID…」按鈕真的有顯示、同一列按鈕沒被擠掉；全部匯出 → 改 Test ID 5、11 各一個 case → 一次匯入兩個都套上 → 切到 Test ID 5 還在。
+
+## 0.131 Test ID 11：「認不到時」設「停止」也先 link reset 再判（2026-12-15）
+
+使用者：「check 現在測試」
+
+- 實機 09:49（0.130）：
+  - Case 1 OFF 10 ms：P7 VIN OFF 9.968 ms；BUSPG 拉低 14.2 ms 後回 H。
+  - 8208 EXT 線還沒接 → 主強制擷取、reset 不確定（照設計）。
+  - 主機開著認碟：u2agent 指令 30 s 逾時（碟沒回應）。
+  - 「認不到時」= 停止 → 沒做 link reset 就停在第 1 個 case。
+- 改：link reset 是 Test ID 11 流程的一部分，「停止」也做。
+  - link reset 後認到 → PASS，繼續下一個 case。
+  - 仍認不到 → 照「認不到時」處理：停止 = 留現場、不重開主機；記 FAIL、繼續 = 重開主機恢復。
+- log／detail：Test ID 11 停止時改寫「VIN 回復後主機開著自動認碟 N 次認不到、link reset 後仍認不到 → 停止」，不再寫「等 0 s、rescan 0 次」。
+- 輔觸發 log：主收輔 AUX OUT 時改寫「→ AUX OUT → 主 EXT 一起觸發」，不再寫「主照舊 RSTn ↓、兩台時間不對齊」。
+- 測試：`tests/test_tid11_off_trigger.py`「停止」也 link reset：認到 PASS 不停；認不到停止、不重開主機。
+
+## 0.130 Test ID 11：認不到先 link reset 再認碟；輔 AUX OUT → 主 EXT，兩台都在 OFF 那一刻觸發（2026-12-15）
+
+使用者：（看到主機畫面 `nvme 0000:01:00.0: Unable to change power state from D3cold to D0, device inaccessible`）→ 兩個建議都「直接做」；「6104 aux out to 8208 ext 明天 cable 加上」
+
+- **認不到先 link reset**（`nvmehost.link_reset`、`nvmecheck.AutoRescan.link_reset_check`、`capture._link_reset`）：
+  - 實機 09:17：OFF 10 ms 後 DUT 沒 reset（RSTn 沒掉、PLP 接手），但主機讀碟的 PCIe config 全是 FF（device inaccessible）。
+  - VIN 回復後主機自動認碟（含重試）認不到 → 測試主機對碟上一層 PCIe 埠做 Secondary Bus Reset（Bridge Control 3Eh bit 6 = 1 → 0，PCIe hot reset）。
+  - 做法：先把碟從 PCIe 樹移除，再 setpci，等 1 s，然後 rescan、認碟。
+  - 碟已從 sysfs 消失時，用 secondary_bus_number 找上一層 PCIe 埠。碟的位址用最近一次認到的。
+  - link reset 後認到 → 記 PASS（12-15 使用者：「認到：記 pass，註明『link reset 後認到、不用重開主機』」），detail 註明，不重開主機就跑下一個 case；link 比開始前低照樣算降速／降寬 FAIL。
+  - 仍認不到 → 照舊重開主機恢復。
+  - 「認不到時」選「停止」→ 不 link reset、不重開，留現場。
+  - Windows 測試主機不支援（只有 Linux u2agent）。
+- **輔 AUX OUT → 主 EXT**（要多接一條 BNC：6104B 背板 AUX OUT ──BNC── 8208HD EXT；原本 8208 AUX OUT → 6104 EXT 照留）：
+  - Test ID 11 輔 6104B 用 VIN ↓ 觸發，並把 AUX OUT 設成 Trigger Out。
+  - 主 8208HD 改 EX10 0.5 V ↑ 觸發（8208HD datasheet：觸發來源有 Ext、Ext/10；HDO6000 操作手冊：AUX OUT 的 Trigger Out 可觸發另一台示波器）。
+  - 兩台都在 OFF 那一刻觸發、時間對齊。主時基每個 case 跟輔一樣，跑完改回；程式中途關掉的話，下次開始擷取時改回。
+  - DUT 有沒有 reset：看主 RSTn 觸發後有沒有掉到觸發前的 50 % 以下。
+  - 線沒接（主收不到觸發）→ 第一個 case 主強制擷取、「reset 不確定」，log 提醒接線；之後的 case 主改回 RSTn ↓（同 0.129）。
+  - 示範模式照舊。
+  - 接線圖、接線步驟第 4 項加這條線。
+- 報告：Test ID 11 判定說明加 link reset。
+- 測試：`tests/test_tid11_off_trigger.py` 26 項。新增：
+  - link reset 後認到記 PASS、不重開主機；「停止」不動現場；
+  - 主 EX10、輔 AUX OUT 指令；線沒接改回 RSTn ↓；示範模式不用；
+  - RSTn 判 reset；reset 不確定；
+  - link reset 指令、錯誤、Windows 不支援；接線說明。
+
+## 0.129 Test ID 11：主機在 OS 認到碟 → ARB → 主機不重開直接認碟；P7 改 Width−（VIN OFF 時間）（2026-12-15）
+
+使用者：「P7 數值沒有抓到」「test id 11 進入 os 後，認到 disk，再做 arb 控制，再做認碟」「目的為 os 認到 disk 後，vin 不穩定再回復，驗證能否再認到 disk」
+
+- **P7 沒抓到**（實機 08:57 Case 1 OFF 10 ms：6104B 畫面 P7 width(VIN) 顯示 ---、num 0；PC 算 10.01 ms）：
+  - MAUI Remote Control and Automation Manual 的 PACU 參數表：「Width 50% positive slope WID」「Width 50% negative slope WIDN」→ Width 只量正脈衝。0.128 的 VIN 是負脈衝（3.3 V → 0 V → 3.3 V），所以量不到。
+  - P7 改 Width−：用手冊的 `PACU 7,WIDN,C1` 設定（手冊只給 PACU 代碼，不猜 VBS ParamEngine 名稱）；讀回 ParamEngine 接受 WidthNegative／WidthN／WIDN。
+  - PC 計算：WIDN = 50 % 下降 → 上升；WID 改回只量正脈衝（跟示波器一樣）。
+  - 同一次 P4 VIN Rise PC 214 µs、示波器 35.65 µs（不一致）：OFF 10 ms 只佔畫面 2 %，PC 用的 2 % 分位落在邊緣上。→ 一群（中點以下或以上）不到 5 % 的窄脈衝，base／top 改用兩群各自的中位數（接近示波器直方圖取 top／base）；一般波形照舊。
+- **Test ID 11 流程**：
+  - 主機一直開著：不走 M.2「主機關著上電」，case 之間也不重開。
+  - 每個 case：主機在 OS、認到碟 → ARB（VIN → OFF t → 回到 VIN）→ 主機開著 rescan 認碟。
+  - 認到、link 不低於開始前 = PASS。
+  - 認不到 = FAIL，不再算「重開後認到」PASS。「認不到時」設「記 FAIL、繼續」時，會重開主機恢復（DUT 一起重新上電），下一個 case 再從「在 OS、認到碟」開始；設「停止」就停在現場。
+  - 其他 M.2 Test ID 照舊。
+- 報告：Test ID 11 說明、判定說明改成上面流程。
+- 測試：
+  - `tests/test_tid11_off_trigger.py`（16 項）：新增主機開著流程 5 項（不走主機關著上電、ARB 後主機開著 rescan、認不到記 FAIL 不切換流程、認到 PASS、case 間不重開）。
+  - `tests/test_pmeas_fixed.py`：P7 = PACU 7,WIDN,C1、讀回別名、PC Width−、窄脈衝 Rise 對得上示波器。
+
+## 0.128 Test ID 11 ON-OFF-ON 改成 DUT 供電電壓 → OFF t → 回到供電電壓，觸發在 OFF 那一刻（2026-12-15）
+
+使用者：「Test ID 11 on-off-on 要回到 dut 供電電壓」「pattern 要改」→ 選「3.3 V → OFF t → 回 3.3 V（觸發在 OFF 那一刻）」
+
+- ARB pattern（`arbtpl` SV11）：
+  - 新：VIN（DUT 供電電壓）停「OFF 前 ON 停留」（預設 2 s）→ 0 V 停 OFF t → 回到 VIN 並保持（ARB 結束停在 VIN，DUT 繼續有電）。
+  - 舊（0.127 以前）：0 V 2 s → VIN 維持 t → 0 V 2 s → VIN。
+  - 參數「t ON 時間」改成「t OFF 時間（ms）」，值照用（例 10/20/…/1000）；「OFF 時間」改成「OFF 前 ON 停留」。
+  - case 名稱改「OFF t 10 ms」等；舊 pattern 匯入／編輯過的 case（第一段是 0 V）不再套用，改用新 pattern。
+- 觸發（`capture`）：
+  - 輔 6104B 改用 C1 VIN 下降（標稱 95 %）自己觸發 = OFF 那一刻（同 Test ID 12）；主照舊 RSTn ↓。
+  - OFF 比 PLP 撐住短 → DUT 不 reset、主不觸發 → 主強制擷取，輔波形照存（兩台時間不對齊，報告圖標註）。
+  - 輔觸發點第 2 格（標準 0.05 s/div、Delay −0.15 s：前 100 ms、後 400 ms）；每個 case 依 OFF t 開時基，觸發後包住 1.3 × OFF t ＋ 100 ms（例 OFF 730 ms → 0.2 s/div）。
+  - P Mean 兩台都取觸發前（OFF 前的 DUT 供電電壓）。
+  - 拿掉舊的「學 OFF → RSTn ↓ 時間」與「Mean 取 VIN ON 那段」。
+- 量測：
+  - 輔 VIN Width 照留：LeCroy Width 看第一個轉態（HDO6000 操作手冊：第一個是下降 → 量下降到上升）→ 量到的就是 VIN OFF 時間；PC 計算改成同一規則。
+  - 跑 Test ID 12 的 VIN dip 分析（VBUS 最低／反彈／回升、BUSPG、DUT 有沒有 reset、判讀）。
+- 報告：Test ID 11 說明、判定說明改新 pattern；摘要「關鍵實測」改「VIN OFF x ms｜判讀」（舊資料照舊顯示 VIN ON／OFF→RSTn↓）。
+- 測試：`tests/test_tid11_off_trigger.py` 改寫（pattern 三段、舊匯入不套用、時基、Mean 在 OFF 前、輔 VIN ↓ 觸發、Width = OFF 時間）。
 
 ## 0.125 N6705 下載 ARB 前先清掉舊錯誤、下載報錯自動重下載一次；斷線重做 case 時先等主機開機連回，不在開機自檢中途強制關機（2026-12-11）
 
@@ -1599,6 +2210,7 @@ py -3 -m pytest tests/gui_smoke_simple.py
 │   ├── busname.py / pmeas.py          bus name 寫入；觸發通道解析（P 量測 UI 已拿掉）
 │   ├── sequencing.py / rails.py       上／下電方向、各 rail 10–90 % 與上／下電時間；通道名與標稱
 │   ├── railstat.py                    Rail 時序整理表：Rise／Fall time、Δt、平均（rail_時序整理.csv）
+│   ├── vinload.py                     PLP 設計 hold-up 的負載：ARB 跑的時候背景讀 N6705 VIN 電流（0.171，取代 IBUS）
 │   ├── report.py                      HTML 報告內容（交給 u2core.htmlreport.write_summary 排版）、中控電腦資訊
 │   ├── nvmehost.py / nvmecheck.py     測試主機 agent（w2agent／u2agent）NVMe rescan；自動認碟判定
 │   ├── figs.py                        報告圖：每個 ARB case 的 ARB 波形、各通道波形
@@ -1609,6 +2221,7 @@ py -3 -m pytest tests/gui_smoke_simple.py
 ├── tests/                             離線測試（假儀器、假主機）＋ gui_smoke_simple.py
 ├── docs/
 │   ├── 操作手冊.md / 操作手冊.pdf      圖文版操作手冊
+│   ├── VSTR比對評估.md                 輔 C4 VSTR 在各 Test ID 能比的參考資訊（0.171）
 │   ├── img/                           手冊截圖（make_images.py 產生）
 │   ├── make_images.py                 開 GUI（示範模式）截圖、依 widget 座標裁切
 │   └── build_pdf.py                   Markdown → PDF（Chrome 無頭列印）
@@ -1631,6 +2244,8 @@ py -3 -m pytest tests/gui_smoke_simple.py
 | 6 | 中 | 時基涵蓋 ARB 事件 | Test ID 3（最長 5 s ramp）、Test ID 12（3 s hold）、長的自訂 ARB 要調 T/div、Delay | 使用者確認 |
 | 7 | 低 | Test ID 11 case 7–10 | 需 DUT UART 下 CAP test，本工具不跑，結果表 N/A | 不做（用 All in Test tool） |
 | 8 | 低 | Test ID 5 階梯 | 實機確認 RSTn 有越過、每階 20 ms 夠 reset IC 反應 | 未實機 |
+| 9 | 高 | 實機：輔 C4 VSTR（0.171） | C4 換電壓探棒夾 VSTR；開始時 V/div、Offset 讀回與 5 V/div、−17 V 寫入；N6705 ARB 跑的時候 MEAS:CURR? 讀得到 DUT 電流；Test ID 13 換 PWRDIS 後探棒夾回 VSTR | 未實機 |
+| 10 | 中 | VSTR 設計疑點（0.171） | EQ1 FBS 上電阻 680k 還是 690k（設計檔第 77 列寫 690k → 28.83 V）；PJ2 STRPG ↑ 30.42 V 高於 VSTR 最低 30.10 V；電容額定 35 V vs 1.2 × VSTR max（見 docs/VSTR比對評估.md 第 3 節） | 待實測／確認 BOM |
 
 ## 參考（Autotest_tool）
 

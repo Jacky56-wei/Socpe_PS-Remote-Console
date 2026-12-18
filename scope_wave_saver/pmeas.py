@@ -24,16 +24,21 @@ INST_MAX = {"8208HD": 12, "6104B": 8}
 MATH_MAX = {"8208HD": 12, "6104B": 8}
 # 兩台 datasheet 都列的參數（Maximum / Minimum / Mean / Peak-to-Peak / Rise / Fall / Width / Frequency / Delay / Δ Time@level；
 # V×I 用 Math Product）。Autotest_tool 已在 WR8208HD 實機確認：Rise、Fall、Max、Min、Mean、PkPk、Delay；其餘依手冊（未實機確認）
-SUPPORTED = {"8208HD": set(PARAMS_ALL := ["MAX", "MIN", "MEAN", "PKPK", "RISE", "FALL", "WID", "FREQ", "DELAY", "DTLEV",
-                                          "W_MEAN", "W_MAX", "W_MIN"]),
+SUPPORTED = {"8208HD": set(PARAMS_ALL := ["MAX", "MIN", "MEAN", "PKPK", "RISE", "FALL", "WID", "WIDN", "FREQ", "DELAY",
+                                          "DTLEV", "W_MEAN", "W_MAX", "W_MIN"]),
              "6104B": set(PARAMS_ALL)}
 HW_VERIFIED = {"8208HD": {"MAX", "MIN", "MEAN", "PKPK", "RISE", "FALL", "DELAY"}, "6104B": set()}
-PARAMS = ["MAX", "MIN", "MEAN", "PKPK", "RISE", "FALL", "WID", "FREQ", "DELAY", "DTLEV", "W_MEAN", "W_MAX", "W_MIN"]
+PARAMS = ["MAX", "MIN", "MEAN", "PKPK", "RISE", "FALL", "WID", "WIDN", "FREQ", "DELAY", "DTLEV", "W_MEAN", "W_MAX", "W_MIN"]
 ENGINE = {"MAX": "Maximum", "MIN": "Minimum", "MEAN": "Mean", "PKPK": "PeakToPeak", "RISE": "Rise", "FALL": "Fall",
-          "WID": "Width", "FREQ": "Frequency", "DELAY": "Delay", "DTLEV": "DeltaTimeAtLevel",
+          "WID": "Width", "WIDN": "WidthNegative", "FREQ": "Frequency", "DELAY": "Delay", "DTLEV": "DeltaTimeAtLevel",
           "W_MEAN": "Mean", "W_MAX": "Maximum", "W_MIN": "Minimum"}
 UNIT = {"MAX": "V", "MIN": "V", "MEAN": "V", "PKPK": "V", "FREQ": "Hz", "W_MEAN": "W", "W_MAX": "W", "W_MIN": "W"}
 POWER = ("W_MEAN", "W_MAX", "W_MIN")
+# 0.129（12-15 實機 Test ID 11：P7 width(VIN) 顯示 ---）：MAUI Remote Control and Automation Manual 的 PACU 參數表
+# 「Width 50% positive slope WID」「Width 50% negative slope WIDN」→ Width 只量正脈衝；負脈衝（VIN OFF）要 WIDN。
+# 手冊只給 PACU 代碼 → 設定用 PACU（不猜 ParamEngine 名稱），讀回 ParamEngine 接受下面幾種寫法
+PACU_CODE = {"WIDN": "WIDN"}
+ENGINE_ALIAS = {"WIDN": {"WIDTHNEGATIVE", "WIDTHN", "WIDN", "NEGATIVEWIDTH", "WIDTHNEG"}}
 DEF_LEVEL = {"RISE": "10,90", "FALL": "90,10", "DTLEV": "90,90"}
 TOL_PCT = 1.0
 NONE = "—"
@@ -54,7 +59,8 @@ def default_rows(chs, n=NP):
 
 # 2026-12-05 使用者：「CH1–CH11 P measurement 示波器要 mean；CH9/10 要有 rise time、delta time」
 # 12 CH 編號（同 All in Test 12 CH 通道表）：8208HD C1–C8 = CH1–CH8，6104B C1–C4 = CH9–CH12
-#   → CH1–CH11 = 主 C1–C8（CORE…RSTn）＋輔 C1–C3（VIN、VBUS、BUSPG）量 Mean；CH12（輔 C4 IBUS）不量
+#   → CH1–CH11 = 主 C1–C8（CORE…RSTn）＋輔 C1–C3（VIN、VBUS、BUSPG）量 Mean；CH12（輔 C4：0.171 起 VSTR、Test ID 13 PWRDIS；
+#     之前是 IBUS）不佔 P 欄（6104B P 欄已滿），平均照樣由 PC 從波形算（報告「各訊號平均」有 VSTR）
 #   → CH9 VIN、CH10 VBUS 各量 Rise（10–90 %），再加 Δ Time VIN → VBUS（DeltaTimeAtLevel 90 %／90 %，
 #      斜率 Both；跟 Rail 時序整理表 Δt 用同一個 90 % 門檻）
 CH_BASE = {"8208HD": 0, "6104B": 8}
@@ -63,9 +69,21 @@ FIXED_RISE_CH = (9, 10)               # CH9 VIN、CH10 VBUS
 FIXED_DT = (9, 10, "90,90")           # Δ Time：CH9 → CH10
 
 
-# 2026-12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ Test ID 11（Instant ON/OFF）多一列
-# CH9 VIN Width（50 % 上升 → 50 % 下降 = VIN ON 時間，對 ARB 的 t ON 10/20/30/40/150/250 ms）
-TPL_EXTRA = {"SV11": [(9, "WID")]}
+# 2026-12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ Test ID 11（Instant ON/OFF）多一列 CH9 VIN Width。
+# 0.129（12-15 pattern 改 VIN → OFF t → 回到 VIN；實機 Width 顯示 ---）→ 改 Width−（WIDN，50 % 下降 → 上升）= VIN OFF 時間
+# 0.135（12-15 使用者：「VIN-VBUS delta time 也有標嗎」「有多的 p 可以顯示嗎」）：VIN→VBUS 已是 6104B P6；
+# BUSPG↑→RSTn↑ 跨兩台（BUSPG 在 6104B、RSTn 在 8208HD），一台的 P 只能量自己的通道 → 6104B 空的 P7 放 C3 BUSPG Delay：
+# HDO6000 Operator's Manual「Delay：Measures time between trigger and first 50% crossing of specified signal…
+# measure the propagation delay between two signals by triggering on one and determining delay of other」
+# → Test ID 3／4／10 輔跟著主 RSTn 觸發（主 AUX OUT → 輔 EXT）→ P7 = BUSPG 第一個 50 % 穿越相對 RSTn 觸發的時間
+#   （上電 BUSPG 比 RSTn 早拉高；觸發前的穿越示波器顯示正負號手冊沒寫，實機確認）。PC 的 BUSPG↑→RSTn↑ Δt（> 1 V）照算。
+#   Test ID 5 階梯第一個穿越是 BUSPG ↓（不是 L→H）→ 不加
+# 0.159（12-17 使用者：「noise on，可以把vin/vbus clk 呈現在示波器p 上嗎?」）：Test ID 7 → P7 VIN、P8 VBUS Frequency
+# 同日「把vin vbus rise 拿來抓p vp-p」→ Test ID 7 的 P4／P5 不量 Rise（VIN 一直有電，沒有上升緣），改 VIN／VBUS Vp-p
+TPL_RISE = {"SV7": "PKPK"}
+# 同日「最後一個p 給BUSPG Vp-p」→ Test ID 7 的 P6 不量 VIN→VBUS Δ Time（沒有上升緣，一直是 ---），改 CH11 BUSPG Vp-p
+TPL_DT = {"SV7": (11, "PKPK")}
+TPL_EXTRA = {"SV7": [(9, "FREQ"), (10, "FREQ")], "SV11": [(9, "WIDN")], "SV3": [(11, "DELAY")], "SV4": [(11, "DELAY")], "SV10": [(11, "DELAY")]}
 
 
 def fixed_rows(model, nch=None, tpl=None):
@@ -76,10 +94,14 @@ def fixed_rows(model, nch=None, tpl=None):
     loc = lambda g: g - base if 1 <= g - base <= n else None   # noqa: E731
     rows = [{"on": True, "src1": f"C{loc(g)}", "src2": NONE, "level": "", "param": "MEAN"}
             for g in FIXED_MEAN_CH if loc(g)]
-    rows += [{"on": True, "src1": f"C{loc(g)}", "src2": NONE, "level": "", "param": "RISE"}
+    rows += [{"on": True, "src1": f"C{loc(g)}", "src2": NONE, "level": "", "param": TPL_RISE.get(tpl or "", "RISE")}
              for g in FIXED_RISE_CH if loc(g)]
     a, b, lv = FIXED_DT
-    if loc(a) and loc(b):
+    alt = TPL_DT.get(tpl or "")
+    if alt:
+        if loc(alt[0]):
+            rows.append({"on": True, "src1": f"C{loc(alt[0])}", "src2": NONE, "level": "", "param": alt[1]})
+    elif loc(a) and loc(b):
         rows.append({"on": True, "src1": f"C{loc(a)}", "src2": f"C{loc(b)}", "level": lv, "param": "DTLEV"})
     rows += [{"on": True, "src1": f"C{loc(g)}", "src2": NONE, "level": "", "param": prm}
              for g, prm in TPL_EXTRA.get(tpl or "", []) if loc(g)]
@@ -90,7 +112,7 @@ GATE_MARGIN_DIV = 0.3     # 觸發點往穩定段多讓 0.3 格（避開觸發�
 GATE_MIN_DIV = 0.5        # 穩態段至少 0.5 格才用 Gate
 GATE_MARGIN_MIN_DIV = 0.1 # 不夠 0.5 格 → 讓開距離縮到 0.1 格
 GATE_LAST_DIV = 0.3       # 還是不到 0.3 格 → 不設 Gate（整個畫面）
-GATE_SPAN_DIV = 2.0       # 穩態段只取 2 格（12-07 實機：輔 6104B 觸發後 +250 ms BUSPG／IBUS 又掉下來，取到右緣會被拉低）
+GATE_SPAN_DIV = 2.0       # 穩態段只取 2 格（12-07 實機：輔 6104B 觸發後 +250 ms BUSPG／IBUS（當時的 C4）又掉下來，取到右緣會被拉低）
 
 
 def trig_div(tdiv, delay):
@@ -110,6 +132,9 @@ def mean_gate(tdiv, delay, slope="POS", lead_s=0.0):
     if tdiv <= 0:
         return None
     td = td_trig = trig_div(tdiv, delay)
+    if not 0.0 <= td <= 10.0:
+        # 0.160（12-17 實機：輔 1 ms/div、Delay −84 ms → 觸發點在第 −79 格，Gate 設到 −78.9 格，6104B Mean 全部量不到）
+        return None
     if str(slope or "POS").upper().startswith("NEG") and lead_s:
         # 12-08 Ramp down：觸發（RSTn ↓）前 lead_s 秒 VIN 已經開始掉（t1 ＋ PLP 撐住）→ 下電前穩態要在那之前
         td -= float(lead_s) / tdiv
@@ -153,6 +178,24 @@ def apply_gate(slots, gate):
             sl["gate"] = (gate[0], gate[1]) if gate else None
             sl["tgate"] = gate[2] if gate else None
     return slots
+
+
+FREQ_HYST = 0.22      # 0.159：50 % 穿越加 ±22 % 遲滯；沒有遲滯時 12-17 實測 1 kHz 120 mVpp ripple 會被底噪算成 417 kHz
+
+
+def freq_of(t, y, hyst=FREQ_HYST):
+    """波形頻率 Hz：中間準位加遲滯後的上升次數 ÷ 時間；不到 2 個上升 → None"""
+    t, y = np.asarray(t, float), np.asarray(y, float)
+    if len(y) < 4:
+        return None
+    lo, hi = float(y.min()), float(y.max())
+    mid, b = (lo + hi) / 2.0, hyst * (hi - lo)
+    if not b > 0:
+        return None
+    s = np.where(y > mid + b, 1, np.where(y < mid - b, -1, 0))
+    i = np.nonzero(s)[0]
+    up = i[1:][(s[i][:-1] == -1) & (s[i][1:] == 1)]
+    return float((len(up) - 1) / (t[up[-1]] - t[up[0]])) if len(up) >= 2 and t[up[-1]] > t[up[0]] else None
 
 
 def global_ch(model, ch):
@@ -243,7 +286,19 @@ def warnings(slots):
 
 # ---------------------------------------------------------------- 本機計算（pmtable.local）
 def _bt(y):
-    return float(np.percentile(y, 2)), float(np.percentile(y, 98))
+    """PC 用的 base／top：2 %／98 % 分位。0.129（12-15 實機 Test ID 11 OFF 10 ms 只佔畫面 2 %：2 % 分位落在邊緣上，
+    VIN Rise PC 214 µs vs 示波器 35.65 µs）→ 一群（中點以下或以上）不到 5 % 的窄脈衝，改用兩群各自的中位數
+    （接近示波器 top／base 直方圖取兩個最常見準位）"""
+    lo, hi = float(np.percentile(y, 2)), float(np.percentile(y, 98))
+    mn, mx = float(np.min(y)), float(np.max(y))
+    if mx - mn <= 0:
+        return lo, hi
+    mid = 0.5 * (mn + mx)
+    below = y < mid
+    nb = int(np.count_nonzero(below))
+    if 0 < nb < 0.05 * y.size or 0 < y.size - nb < 0.05 * y.size:
+        return float(np.median(y[below])), float(np.median(y[~below]))
+    return lo, hi
 
 
 def _cross(t, y, lv, rising, start=0):
@@ -309,21 +364,21 @@ def local(sl, waves):
             return None
         tb = _cross(t, y, lvl(b if up else a), up, max(0, int(np.searchsorted(t, ta)) - 1))
         return None if tb is None else tb - ta
-    if p == "WID":
-        ta = _cross(t, y, lvl(50), True)
+    if p in ("WID", "WIDN"):
+        # WID = 正脈衝（50 % 上升 → 下降）；WIDN = 負脈衝（50 % 下降 → 上升，0.129 Test ID 11 VIN OFF），同 MAUI 手冊
+        up = p == "WID"
+        ta = _cross(t, y, lvl(50), up)
         if ta is None:
             return None
-        tb = _cross(t, y, lvl(50), False, max(0, int(np.searchsorted(t, ta)) - 1))
+        tb = _cross(t, y, lvl(50), not up, max(0, int(np.searchsorted(t, ta)) - 1))
         return None if tb is None else tb - ta
     if p == "FREQ":
-        mid = lvl(50)
-        idx = np.nonzero((y[:-1] < mid) & (y[1:] >= mid))[0]
-        if len(idx) < 2:
-            return None
-        per = (t[idx[-1]] - t[idx[0]]) / (len(idx) - 1)
-        return 1.0 / per if per > 0 else None
+        return freq_of(t, y)
     if p == "DELAY":
-        return _cross(t, y, lvl(50), _rising(y))
+        # 0.135：MAUI 手冊「觸發 → 第一個 50 % 穿越」→ 往上、往下取先到的那個（以前只找頭尾比較出來的方向，
+        # Test ID 10 BUSPG 先拉高又被 UVLO 拉低、頭尾都 L → 方向猜錯會量到後面的 ↓）
+        c = [x for x in (_cross(t, y, lvl(50), True), _cross(t, y, lvl(50), False)) if x is not None]
+        return min(c) if c else None
     if p == "DTLEV":
         w2 = waves.get(sl["ch2"])
         if w2 is None:
@@ -374,7 +429,10 @@ def setup_cmds(slots, im):
         cmds.append(f"VBS 'app.Measure.P{i}.View = {'True' if sl else 'False'}'")
         if not sl:
             continue
-        cmds.append(f'VBS \'app.Measure.P{i}.ParamEngine = "{ENGINE[sl["param"]]}"\'')
+        if sl["param"] in PACU_CODE:                         # 0.129：手冊只有 PACU 代碼（WIDN）
+            cmds.append(f"PACU {i},{PACU_CODE[sl['param']]},C{sl['ch1']}")
+        else:
+            cmds.append(f'VBS \'app.Measure.P{i}.ParamEngine = "{ENGINE[sl["param"]]}"\'')
         if sl["param"] in POWER:
             cmds.append(f'VBS \'app.Measure.P{i}.Source1 = "{fm[(sl["ch1"], sl["ch2"])]}"\'')
             continue
@@ -439,6 +497,8 @@ def readback(query, slots, im):
                 got = _vq(query, f"app.Measure.P{i}.{k}")
                 a = _NUM.search(got) if k.startswith("Operator.Percent") else None
                 ok = (abs(float(a.group()) - float(v)) < 1e-6) if a else got.upper() == str(v).upper()
+                if k == "ParamEngine" and sl["param"] in ENGINE_ALIAS:
+                    ok = got.upper() in ENGINE_ALIAS[sl["param"]]
                 if not ok:
                     bad.append(f"P{i} {k}：要 {v} / 示波器 {got or '?'}")
         except Exception as e:  # noqa: BLE001
@@ -467,6 +527,7 @@ def read(query, slots, im):
 
 
 _REV = {v.upper(): k for k, v in ENGINE.items() if k not in POWER}
+_REV.update({a: k for k, al in ENGINE_ALIAS.items() for a in al})
 
 
 def read_setup(query, model):

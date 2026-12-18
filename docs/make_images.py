@@ -51,6 +51,9 @@ def _grab(app, path, widget=None, pad=4):
     else:
         x, y = widget.winfo_rootx(), widget.winfo_rooty()
         box = (max(0, x - pad), max(0, y - pad), x + widget.winfo_width() + pad, y + widget.winfo_height() + pad)
+        top = widget.winfo_toplevel()                 # 0.144：卡片比視窗長（捲動區）→ 只截視窗內看得到的部分，不要黑邊
+        tx, ty = top.winfo_rootx(), top.winfo_rooty()
+        box = (max(box[0], tx), max(box[1], ty), min(box[2], tx + top.winfo_width()), min(box[3], ty + top.winfo_height()))
     ImageGrab.grab(bbox=box, xdisplay=os.environ.get("DISPLAY")).save(path)
     print("→", os.path.relpath(path, ROOT))
 
@@ -81,6 +84,9 @@ def _report_shot(run_dir):
     """報告.html 摘要頁截圖（要有 google-chrome；沒有就略過）"""
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
     rep = os.path.join(run_dir, "報告.html")
+    if not os.path.isfile(rep):                       # 0.171：報告檔名早就改成「整輪資料夾名.html」（舊名找不到 → 一直略過）
+        import glob
+        rep = next(iter(sorted(glob.glob(os.path.join(run_dir, "*.html")))), rep)
     if not chrome or not os.path.isfile(rep):
         print("（略過 HTML 報告截圖：沒有 chrome 或沒有報告）")
         return
@@ -93,6 +99,21 @@ def _report_shot(run_dir):
         Image.open(tmp).crop((0, 0, 1300, 1000)).save(os.path.join(IMG, "10_HTML報告.png"))
         shutil.copyfile(os.path.join(IMG, "10_HTML報告.png"), os.path.join(SHOTS, "report_html.png"))
         print("→ docs/img/10_HTML報告.png、screenshots/report_html.png")
+
+
+def tid7_shots():
+    """0.144 Test ID 7 Noise on VIN：② Test ID 按鈕列（含 Test ID 7）＋ Test ID 7 參數、注入說明、case 表；① T3AFG 已連線"""
+    app = _app()
+    _grab(app, os.path.join(IMG, "02_ARB_TestID.png"), _card(app, "arb"))
+    app._pick_tpl("SV7")
+    _spin(app, 1.5)                                   # 選 Test ID 7 才連 T3AFG（示範 = 模擬）
+    _grab(app, os.path.join(IMG, "17_TestID7_Noise.png"), _card(app, "arb"))
+    _grab(app, os.path.join(IMG, "18_T3AFG連線.png"), app.rows["T3AFG"].dot.master.master.master)   # ① 狀態列（含 T3AFG）
+    wwin = app.show_wiring()                          # 0.146：Test ID 7 M.2 接線圖（VIN 主機板供電、T3AFG → AC ripple board）
+    _spin(app, 1.2)
+    _grab(app, os.path.join(IMG, "19_TestID7_接線圖.png"), wwin)
+    wwin.destroy()
+    app._quit()
 
 
 def _right_on():
@@ -109,7 +130,6 @@ def main():
     app = _app()
     _grab(app, os.path.join(IMG, "01_總覽.png"))
     _spin(app, 1.0)                                   # 等 N6705 讀回模組型號（CH 按鈕）
-    _grab(app, os.path.join(IMG, "02_ARB_TestID.png"), _card(app, "arb"))
     _grab(app, os.path.join(IMG, "04_觸發擷取.png"), _card(app, "trig"))
     _grab(app, os.path.join(IMG, "09_工具列.png"), app.btn_arb.master)
     # 2. 自訂 ARB：User Defined 點表
@@ -194,6 +214,7 @@ def main():
 
 
 def _tail(out):
+    tid7_shots()                                      # 0.144：② Test ID 按鈕列、Test ID 7
     # 4b. 只擷取 4 次（上電、下電交替）→ 各 rail Rise／Fall／Δt 整理表（0.117 起右欄拿掉 → 不重產）
     if _right_on():
         app = _app()

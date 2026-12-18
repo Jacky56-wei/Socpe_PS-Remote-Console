@@ -18,7 +18,9 @@ Test ID（2026-11-29 使用者：「這個 UI tool 定義給 3/5/10/11/12 用即
         Rise／Fall、Δt（Rail 時序整理）與設計值；流程、波形、報告同 Test ID 3 的一個 t1（標籤也寫「t1 … ms Ramp up／down」）
   SV5   Reset IC：Falling 階梯（VIN → 結束 V）、Rising 階梯（0 → 結束 V），每階 = 步階 V × 停留（STA；預設 resetprofile.PARAMS）
   SV10  Voltage margin：80–120 % 每個準位一次（vinsv.margin_levels；12 V 用表列電壓），停留後維持該準位
-  SV11  Instant ON/OFF：0 V OFF → VIN 維持 t → 0 V 2 s → VIN（vinsv.instant_steps；case 1–6，7–10 需 DUT UART → N/A）
+  SV11  Instant ON/OFF：0.128（12-15 使用者：「Test ID 11 on-off-on 要回到 dut 供電電壓」「pattern 要改」→ 選「3.3 V → OFF t
+        → 回 3.3 V」）：VIN（DUT 供電電壓）ON 停留 → 0 V OFF t → 回到 VIN 並保持（ARB 結束停在最後值）；t = OFF 時間。
+        舊版（0.127 以前）是 0 V 2 s → VIN 維持 t → 0 V 2 s → VIN（t = ON 時間，vinsv.instant_steps）
   SV12  Brownout：intermediate potential 4 個 pattern（vinsv.id12_pattern_steps，6 V／3.3 V 板 1.65 V，cycle 預設 10）
   SV13  PWRDIS（12-09 使用者：「把 pwrdis 加進來這個 UI 內，會透過 6705 ARB 去控制 pwrdis，M.2 會由主板供電」）：
         N6705 的 PWRDIS 通道只打 PWRDIS（L = 0 V 不 disable、H = 3.3 V disable）。
@@ -34,7 +36,8 @@ import re
 
 TEMPLATES = [("NONE", "不使用"), ("RAMP", "Ramp（上升 / 下降）"), ("BROWNOUT", "Brownout margin（掉電壓）"),
              ("ONOFFON", "Instant ON-OFF-ON"),
-             ("SV3", "Test ID 3 · Voltage ramp"), ("SV4", "Test ID 4 · Power sequence"), ("SV5", "Test ID 5 · Reset IC"), ("SV10", "Test ID 10 · Voltage margin"),
+             ("SV3", "Test ID 3 · Voltage ramp"), ("SV4", "Test ID 4 · Power sequence"), ("SV5", "Test ID 5 · Reset IC"),
+             ("SV7", "Test ID 7 · Noise on VIN"), ("SV10", "Test ID 10 · Voltage margin"),
              ("SV11", "Test ID 11 · Instant ON/OFF"), ("SV12", "Test ID 12 · Brownout"),
              ("SV13", "Test ID 13 · PWRDIS"),
              ("CUSTOM", "自訂 ARB（N6705 全形狀）")]
@@ -61,7 +64,10 @@ FIELDS = {
             ("dir", "方向", "上+下", "", False)],
     # 12-09：Power sequence = 正常上電／下電（VIN 用 t1 斜率；N6705 OUTP ON 的實際斜率約 1 ms 級）
     "SV4": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("t1", "VIN 上升／下降 t1（ms）", "1", "", False),
-            ("dir", "方向", "上+下", "", False)],
+            ("dir", "方向", "上+下", "", False),
+            # 0.141（12-16 使用者：「第二張圖：另加一次用 RSTn 下降沿觸發、時基 1～2 ms/div 的擷取。這項可以做成選項」）
+            # → 有下電時多一個 case「Power Off 第二張」：先上電，主 RSTn ↓ 觸發、這個時基（ms/div，觸發點畫面中間）；空白／0 = 不加
+            ("rstn2", "第二張 RSTn ↓ 時基（ms/div，空白＝不加）", "2", "", False)],
     # 12-04 起預設 = u2core.resetprofile.PARAMS["M2"]（Falling 3.3 → 2.3 V、Rising 0 → 3.3 V、粗步階 0.1 V）；U.2 改 12／4／9／0.5
     "SV5": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("v1", "Falling 結束", "2.3", "V", False),
             ("rv1", "Rising 結束", "3.3", "V", False), ("step", "步階", "0.1", "V", False), ("dwell", "每階停留", "20ms", "s", False),
@@ -73,8 +79,8 @@ FIELDS = {
     "SV10": [("vin", "VIN 標稱", VIN_DEF, "V", False),
              ("pct", "VIN margin %", "90/92.5/95/100/105/107.5/110", "", True),
              ("dwell", "每個準位停留", "3s", "s", False)],
-    "SV11": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("t", "t ON 時間（ms）", "10/20/30/40/150/250", "", True),
-             ("off", "OFF 時間", "2s", "s", False)],
+    "SV11": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("t", "t OFF 時間（ms）", "10/20/30/40/150/250", "", True),
+             ("on0", "OFF 前 ON 停留", "2s", "s", False)],
     # 0.116（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」）：1–4 規範＋5–10 看 PLP 門檻／撐住時間（ID12_EXTRA）
     "SV12": [("vin", "VIN 標稱", VIN_DEF, "V", False), ("pat", "Pattern", "1/2/3/4/5/6/7/8/9/10", "", True),
              ("cyc", "Cycle 次數", "10", "n", False)],
@@ -84,7 +90,38 @@ FIELDS = {
              ("item", "PWRDIS item", "1/2/3/4/5/6/7/8/9", "", True), ("end", "End 沒寫時間停留", "5s", "s", False),
              ("vih", "IO level VIH min（item 9）", "2.1", "V", False), ("vil", "IO level VIL max（item 9）", "0.3", "V", False)],
 }
-TESTIDS = ("SV3", "SV4", "SV5", "SV10", "SV11", "SV12", "SV13")
+# 0.144（12-16 使用者：「也把 noise on test id 加入」「功能加入 scope ps UI 內」）：Test ID 7 Noise on VIN（noise7.py；
+#   每個頻點一個 case，N6705 供 VIN DC、T3AFG／N6705 注入，同 All in Test Test ID 7）
+FIELDS["SV7"] = [("vin", "VIN 標稱", VIN_DEF, "V", False),
+                 # 0.153（12-17 使用者：「接下來測ripple out 至vin」）：1 = N6705（② 輸出通道，預設）；2 = AC ripple board 單獨供 VIN（只限 M.2）
+                 ("sup", "VIN 供電（1 N6705／2 ripple board）", "1", "", False),
+                 ("freq", "注入頻率", "Initial/1K/1.5K/2.2K/3.3K/4.7K/6.8K/10K/15K/22K/33K/47K/50K/55K/58K/62K/65K/68K/100K/150K/220K/330K/470K/680K/"
+                                    "1M/1.5M/2.2M/3.3M/4.7M/6.8M/10M/13M/15M/18M/20M", "", True),
+                 ("fg_mv", "T3AFG Vpp mV（空白＝預設）", "", "", False),
+                 ("n_mv", "N6705 Vpp mV（≤150k）", "", "", False),
+                 ("gain", "注入增益", "1", "", False),
+                 ("dwell", "每頻點停留", "5s", "s", False),
+                 # 0.159（12-17 使用者：「波形要放大」「200mV/1ms?」→「改100mv」）
+                 ("vdiv", "VIN／VBUS mV/div（空白＝不動）", "100", "", False),
+                 ("tdiv", "時基 ms/div", "1", "", False),
+                 ("wl", "Workload（1 跑 fio／0 只 Idle）", "1", "", False),
+                 # 0.164（12-17 使用者：「用seq 128K read 極速測noise on 5分鐘」）
+                 ("wl_rw", "Workload 種類（R 讀／W 寫）", "R", "", False),
+                 ("wl_s", "每頻點 Workload 秒數（noise 全程）", "300", "", False),
+                 # 0.150（12-17 使用者：「Scopewave 同步 all in test」）：示波器 F1–F8 開 FFT（預設，同 All in Test）
+                 ("fft", "FFT（1 示波器 F1–F8／0 本機）", "1", "", False),
+                 ("att", "FFT 衰減下限 dB（空白＝只記錄）", "", "", False),
+                 # 0.144（12-16 使用者：「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off」
+                 # 「test board 跟 T3AG 要有 0.5 時間差」）：USB 繼電器板另一路（4 路板 CH1 PS_ON#、CH4 PWR_SW → 預設 CH2）
+                 ("brd", "AC ripple board relay CH（0＝不控制）", "2", "", False),
+                 ("brd_gap", "ripple board ↔ T3AFG 間隔", "0.5s", "s", False),
+                 # 0.155（12-17 使用者：「用補償電壓方式修改」）：只有 VIN 供電 = 2 才用；每個頻點自動調 T3AFG Vpp 把 VIN 補到目標
+                 ("comp", "自動補償（1 到目標／2 最大／0 關）", "1", "", False),
+                 # 0.154：22 kHz 以上另一種做法（拔 DUT 校正）；0.155 起預設不用
+                 ("cal", "空載校正（0 測試／1 拔 DUT 校正）", "0", "", False),
+                 ("cal_from", "空載校正起點（空白＝不用）", "", "", False)]
+TESTIDS = ("SV3", "SV4", "SV5", "SV7", "SV10", "SV11", "SV12", "SV13")
+NOISE = "SV7"
 RAMP_TIDS = ("SV3", "SV4")     # 上／下電 case 標籤「t1 … ms Ramp up／down」，擷取／報告走 Ramp 那套
 PWRDIS = "SV13"
 UDEF_DWELL_MAX = 262.0     # N6705 User Defined 每點停留上限 262.144 s → 長的停留拆成幾點
@@ -98,7 +135,8 @@ FIELDS["CUSTOM"] = []
 # 規範 1–4 都是 50 %（3.3 V 板 1.65 V）；另外 6 個看 PLP IC 門檻（VBUS_DET = PLP 接手、BUSPG ↓；BUSPG release）與 PLP 撐住時間。
 # 0.117（12-10 使用者：「Brown out 也要針對 SGM PLP spec 做調整」「記得要調整給 EQ1 U.2 用」）→ dip 電壓、停留依 DUT 規格：
 #   M.2（PJ2 MP5519）：VBUS_DET 2.74–2.91 V、release 2.96–3.15 V、撐住約 114–158 ms（1.5 W）
-#   U.2（EQ1 SGM41664）：VBUS_DET 8.11–8.83 V、release 9.20–10.23 V、撐住約 18–26 ms（3 A）→ 「短於撐住」改 10 ms；
+#   U.2（EQ1 SGM41664）：VBUS_DET 8.11–8.83 V、release 9.20–10.23 V、撐住約 18–26 ms（3 A、C_STR 1800 µF、VSTR 31.55 V、FBS 27k；
+#     0.171–0.172 曾用 30.1k／VSTR 28.43 V、約 14–20 ms，0.173 照使用者更正改回 27k）→ 「短於撐住」10 ms；
 #     dip 要高過 R3150 Reset IC −VDET（VBUS ↓ 5.91–6.09 V），PLP 接手的 case 用 7.5 V（同 Test ID 5 半掉電底部）
 #   (case, 種類, {DUT 規格: dip 電壓 V}, {DUT 規格: 停多久 s}, {DUT 規格: 看什麼})
 ID12_EXTRA = (
@@ -113,7 +151,7 @@ ID12_EXTRA = (
       "U2": "PLP 接手後 VIN 馬上回來：SYS[5]=1 → 直接接回不 reset；SYS[5]=0（預設）→ 繼續 Buck 到 VSTR 放完才 POR"}),
     (8, "Dip", {"M2": 2.5, "U2": 7.5}, {"M2": 0.1, "U2": 0.01},
      {"M2": "短於 PLP 撐住時間：撐住期間 VBUS 最低／反彈",
-      "U2": "短於 PLP 撐住時間（EQ1 約 18–26 ms）：撐住期間 VBUS 最低／反彈"}),
+      "U2": "短於 PLP 撐住時間（EQ1 約 18–26 ms @3 A）：撐住期間 VBUS 最低／反彈"}),
     (9, "Dip", {"M2": 2.5, "U2": 7.5}, {"M2": 0.3, "U2": 0.3},
      {"M2": "長於 PLP 撐住時間：一定 reset，看重開後 VBUS 回升斜率、BUSPG",
       "U2": "長於 PLP 撐住時間：一定 reset（VBUS 掉到 R3150 −VDET），看重開後 VBUS 回升斜率、BUSPG"}),
@@ -138,7 +176,7 @@ def id12_extra(vin):
         v = float(vin)
     except (TypeError, ValueError):
         v = ID12_EXTRA_VREF[ff]
-    dyn = m2_conditions()["id12"] if ff == "M2" else {}       # 0.126：PJ2 dip／停留從 designspec 算
+    dyn = m2_conditions()["id12"] if ff == "M2" else {}       # 0.177：PJ2 dip／停留從 designspec 算
     out = []
     for no, kind, lv, hold, why in ID12_EXTRA:
         base, hs, w = lv[ff], hold[ff], why[ff]
@@ -152,7 +190,7 @@ def id12_extra(vin):
 
 
 def m2_conditions():
-    """0.126：PJ2（M.2）跟 PLP／Reset 門檻有關的條件（designref.pj2_conditions；讀不到 → 跟原本寫死的值一樣）"""
+    """0.177：PJ2（M.2）跟 PLP／Reset 門檻有關的條件（designref.pj2_conditions；讀不到 → 跟原本寫死的值一樣）"""
     try:
         from . import designref as DR
         return DR.pj2_conditions()
@@ -193,7 +231,7 @@ def ff_params(ff):
         pass
     out = {t: {"vin": vin} for t in TESTIDS}
     hlo = FF_HALF[ff][0]
-    if ff == "M2":                                        # 0.126：半掉電底部 = RT5147 nRESET 拉 low 門檻 max（designspec）
+    if ff == "M2":                                        # 0.177：半掉電底部 = RT5147 nRESET 拉 low 門檻 max（designspec）
         hlo = f"{m2_conditions()['half_lo']:g}"
     out["SV5"].update(v1=v1, rv1=rv1, step=step, hlo=hlo, hstep=FF_HALF[ff][1])
     out["SV10"]["pct"] = margin
@@ -231,7 +269,7 @@ def half_steps(vin, lo, step, dwell, hold):
     return out
 
 
-TID_SLOPE = {"SV3": "EITHER", "SV4": "EITHER", "SV5": "EITHER", "SV10": "POS", "SV11": "NEG", "SV12": "NEG", "SV13": "NEG"}   # 12-04：Test ID 10 改 Power On → RSTn ↑
+TID_SLOPE = {"SV3": "EITHER", "SV4": "EITHER", "SV5": "EITHER", "SV7": "EITHER", "SV10": "POS", "SV11": "NEG", "SV12": "NEG", "SV13": "NEG"}   # 12-04：Test ID 10 改 Power On → RSTn ↑
 ID11_NA_NOTE = "N/A：case 7–10（127 s 級）要從 DUT UART 下「CAP test」，本工具沒有 DUT UART → 請用 All in Test tool 跑"
 
 
@@ -259,6 +297,18 @@ def dip_volts(tok, vn):
     return num(t, "V")
 
 
+def rstn2_ms(p):
+    """0.141 Test ID 4「第二張 RSTn ↓ 時基」ms/div；空白／0／看不懂 → None（不加第二張）"""
+    t = str((p or {}).get("rstn2", "") or "").replace("ms/div", "").replace("ms", "").strip()
+    if not t:
+        return None
+    try:
+        v = float(t)
+    except ValueError:
+        return None
+    return v if v > 0 else None
+
+
 def _SV():
     from u2core import vinsv as SV
     return SV
@@ -277,6 +327,9 @@ def _keep_last(c):
 
 def tid_cases(tpl, p):
     """Test ID → [{"case", "label", "point", "make": fn(ch) → ArbConfig}]（每個 case 一次 ARB）"""
+    if tpl == NOISE:                                  # 0.144 Test ID 7：頻點、注入來源／振幅在 noise7（同 All in Test vinsv）
+        from . import noise7 as NZ
+        return NZ.tid_cases(p)
     SV = _SV()
     vin = num(p.get("vin", 12), "V") or 12.0
     out = []
@@ -300,6 +353,11 @@ def tid_cases(tpl, p):
             out.append({"case": k, "label": f"{'Power On' if on else 'Power Off'}（t1 {t1 * 1e3:g} ms Ramp {d}）",
                         "point": f"VIN {'0 V → ' if on else ''}{vin:g} V{'' if on else ' → 0 V'}（各 rail 上／下電順序）",
                         "make": lambda ch, d=d: _keep_last(SV.ramp_config(d, t1, vin=vin, channel=ch))})
+        r2 = rstn2_ms(p)
+        if r2 and "down" in dirs:                                  # 0.141 第二張：label 不帶「t1 … ms」（不走 Ramp 的時基／分析）
+            out.append({"case": len(out) + 1, "label": f"Power Off 第二張（RSTn ↓ 觸發、{r2:g} ms/div）",
+                        "point": f"VIN {vin:g} V → 0 V（RSTn 拉低前後各 rail 細節）",
+                        "make": lambda ch: _keep_last(SV.ramp_config("down", t1, vin=vin, channel=ch))})
         return out
     if tpl == "SV5":
         import math
@@ -348,14 +406,16 @@ def tid_cases(tpl, p):
                                                                                 [v, dwell, 0, f"VIN {pct:g} %"]], ch, v, True)})
         return out
     if tpl == "SV11":
-        off = num(p.get("off", "2s"), "s")
-        pts = {round(t_ms / 1000.0, 9): (no, pt) for no, t_ms, pt in SV.ID11_CASES}
+        # 0.128（12-15 使用者：「Test ID 11 on-off-on 要回到 dut 供電電壓」「pattern 要改」→ 選「3.3 V → OFF t → 回 3.3 V」）：
+        # VIN（DUT 供電電壓）ON 停留 on0 → 0 V OFF t → 回到 VIN 並保持（ARB 結束停在最後值）。t = OFF 時間；
+        # 輔 6104B 用 VIN ↓ 自己觸發（OFF 那一刻），主照舊 RSTn ↓（OFF 比 PLP 撐住久才 reset）
+        on0 = num(p.get("on0", "2s"), "s")
         for k, t in enumerate(_ms_list(p.get("t", "")), 1):
-            no, pt = pts.get(round(t, 9), (None, f"t {t * 1e3:g} ms（使用者填入，非表上 case）"))
-            # 前面先 0 V（OFF 時間）→ ON 的那一刻 = t 計時起點（同 vinsv.id11_captest_config「VIN OFF 2 s → ON」）
-            steps = lambda t=t, pt=pt: ([[0.0, off, 0, "OFF（t 計時起點前）"]]
-                                        + SV.instant_steps(t, off_s=off, vin=vin, point=pt))
-            out.append({"case": no if no is not None else k, "label": f"t {t * 1e3:g} ms", "point": pt,
+            pt = f"VIN {vin:g} V → OFF t {t * 1e3:g} ms → 回到 {vin:g} V"
+            steps = lambda t=t: [[vin, on0, 0, f"ON {vin:g} V（DUT 供電電壓）"],
+                                 [0.0, t, 0, f"OFF t {t * 1e3:g} ms"],
+                                 [vin, SV.TOOL_DWELL_S, 0, f"回到 {vin:g} V（保持）"]]
+            out.append({"case": k, "label": f"OFF t {t * 1e3:g} ms", "point": pt,
                         "make": lambda ch, steps=steps: SV._udef("SV11", steps(), ch, vin, True)})
         return out
     if tpl == "SV12":
@@ -497,10 +557,26 @@ def n_sweep(tpl, p):
     return 1
 
 
+OLD_SV11_MARK = "OFF（t 計時起點前）"   # 0.127 以前 Test ID 11 pattern 第一段的註記（0 V → ON t → 0 V → ON）
+
+
 def case_override(p, idx):
-    """2026-12-02 使用者：「每個 test case ARB 可匯出編輯跟匯入」→ p["override"] = {"<idx>": ArbConfig.to_dict()}"""
+    """2026-12-02 使用者：「每個 test case ARB 可匯出編輯跟匯入」→ p["override"] = {"<idx>": ArbConfig.to_dict()}
+    0.128：Test ID 11 pattern 改成 ON → OFF t → ON；舊 pattern（第一段 0 V「OFF（t 計時起點前）」）改的 case 不再套用"""
     d = (p or {}).get("override") or {}
-    return d.get(str(idx)) or d.get(idx)
+    o = d.get(str(idx)) or d.get(idx)
+    if o and _old_sv11(o):
+        return None
+    return o
+
+
+def _old_sv11(o):
+    try:
+        st = (o or {}).get("steps") or []
+        return (o or {}).get("name") == "SV11" and bool(st) and float(st[0][0]) == 0.0 and \
+            len(st[0]) > 3 and str(st[0][3]).startswith(OLD_SV11_MARK)
+    except (TypeError, ValueError, IndexError):
+        return False
 
 
 def case_rows(tpl, p):
@@ -510,7 +586,11 @@ def case_rows(tpl, p):
     if tpl in TESTIDS:
         for i, c in enumerate(tid_cases(tpl, p)):
             try:
-                d = float(AM.duration(build(tpl, p, ch=1, idx=i)) or 0.0)
+                if tpl == NOISE:                     # 0.144 Test ID 7：每頻點停留（正弦是連續輸出，ARB 長度沒意義）
+                    from . import noise7 as NZ
+                    d = NZ.dwell_s(p)
+                else:
+                    d = float(AM.duration(build(tpl, p, ch=1, idx=i)) or 0.0)
             except Exception:  # noqa: BLE001
                 d = None
             out.append((i, c["case"], c["label"], c.get("point", ""), d, bool(case_override(p, i))))

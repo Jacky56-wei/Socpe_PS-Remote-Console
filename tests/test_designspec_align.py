@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""0.126（2026-12-13 使用者：「PJ2 designspec」「實際量測需與 designspec 對齊」→ 選「修正不一致」「超出 spec 判 WARN」
+"""0.177（2026-12-13 使用者：「PJ2 designspec」「實際量測需與 designspec 對齊」→ 選「修正不一致」「超出 spec 判 WARN」
 「測試條件從 designspec 算」）：
 - designref.pj2_conditions：PJ2 Test ID 12 case 5–9 dip／停留、Test ID 5 半掉電底部從 designspec 算（今天的設計值 = 原本的值）
 - designspec 變了 → 條件跟著變；舊資料重出報告照當時 case 名稱

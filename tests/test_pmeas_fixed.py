@@ -1,11 +1,12 @@
 # -*- coding: utf-8 -*-
 """2026-12-05 使用者：「CH1–CH11 P measurement 示波器要 mean；CH9/10 要有 rise time、delta time」
-12 CH 編號：8208HD C1–C8 = CH1–CH8、6104B C1–C4 = CH9–CH12（VIN、VBUS、BUSPG、IBUS）。"""
+12 CH 編號：8208HD C1–C8 = CH1–CH8、6104B C1–C4 = CH9–CH12（VIN、VBUS、BUSPG、VSTR；0.171 前 C4 是 IBUS）。"""
 from __future__ import annotations
 
 import csv
 import json
 import os
+import re
 import sys
 import tempfile
 import unittest
@@ -31,31 +32,71 @@ class FixedRowsTest(unittest.TestCase):
                                (6, "DTLEV", 1, 2)])                                                # Δt CH9 → CH10
         self.assertTrue(all(s["where"] == "scope" for s in sl))            # 6104B 上限 P1–P8，都在示波器量
         self.assertEqual((sl[5]["lv1"], sl[5]["lv2"]), (90.0, 90.0))
-        self.assertNotIn(4, [s["ch1"] for s in sl])                        # CH12 IBUS 不量
+        self.assertNotIn(4, [s["ch1"] for s in sl])                        # CH12（C4 VSTR）不佔 P 欄
 
     def test_tid11_vin_width(self):
-        """12-10 使用者：「測試 test id 11 要有 vin 的 on 波形時間 p」→ 6104B P7 = Width C1 VIN；其他 Test ID、主機不加"""
+        """12-10「測試 test id 11 要有 vin 的 on 波形時間 p」→ 6104B P7；0.129（實機 Width 顯示 ---，MAUI 手冊 PACU 表：
+        WID 只量正脈衝、WIDN 量負脈衝）→ P7 = Width− C1 VIN（PACU 7,WIDN,C1）；其他 Test ID、主機不加"""
         sl = PM.parse(PM.fixed_rows("6104B", tpl="SV11"), "6104B", 4)
-        self.assertEqual((sl[6]["p"], sl[6]["param"], sl[6]["ch1"], sl[6]["where"]), (7, "WID", 1, "scope"))
+        self.assertEqual((sl[6]["p"], sl[6]["param"], sl[6]["ch1"], sl[6]["where"]), (7, "WIDN", 1, "scope"))
         self.assertEqual(len(sl), 7)
         cmds = PM.setup_cmds(sl, PM.inst_max("6104B"))
-        self.assertIn('VBS \'app.Measure.P7.ParamEngine = "Width"\'', cmds)
+        self.assertIn("PACU 7,WIDN,C1", cmds)
+        self.assertFalse(any("P7.ParamEngine" in c for c in cmds))
         self.assertIn("VBS 'app.Measure.P7.View = True'", cmds)
-        self.assertEqual(len(PM.fixed_rows("6104B", tpl="SV3")), 6)
+        self.assertEqual(len(PM.fixed_rows("6104B", tpl="SV5")), 6)
         self.assertEqual(PM.fixed_rows("8208HD", tpl="SV11"), PM.fixed_rows("8208HD"))
-        # Mean Gate 不套到 Width（整段 ON 脈衝都要在量測範圍）
-        PM.apply_gate(sl, PM.mean_gate(0.05, 0.2, "NEG"))
+        # Mean Gate 不套到 Width−（整段 OFF 都要在量測範圍）
+        PM.apply_gate(sl, PM.mean_gate(0.05, -0.15, "NEG"))
         self.assertIsNone(sl[6].get("gate"))
 
+    def test_widn_readback_aliases(self):
+        """讀回 ParamEngine：手冊沒給名稱 → WidthNegative／WidthN／WIDN 都算對；Width 不算"""
+        sl = PM.parse(PM.fixed_rows("6104B", tpl="SV11"), "6104B", 4)
+        for eng, ok in (("WidthNegative", True), ("WidthN", True), ("Width", False)):
+            def q(c, eng=eng):
+                m = re.search(r"P(\d+)\.(\w+)", c)
+                i, k = int(m.group(1)), m.group(2)
+                s_ = sl[i - 1]
+                if k == "ParamEngine":
+                    return eng if i == 7 else PM.ENGINE[s_["param"]]
+                if k == "Source1":
+                    return f"C{s_['ch1']}"
+                if k == "Source2":
+                    return f"C{s_['ch2']}"
+                if k == "Operator":
+                    return ""
+                return ""
+            bad = [b for b in PM.readback(q, [x for x in sl if x["p"] == 7], 8) if "ParamEngine" in b]
+            self.assertEqual(not bad, ok, (eng, bad))
+
     def test_tid11_width_pc(self):
-        """PC 計算：VIN 0 → 3.3 V 維持 150 ms → 0 V，Width = 150 ms"""
+        """PC 計算：VIN 3.3 V → OFF 150 ms → 3.3 V，Width− = 150 ms；舊的正脈衝 Width 照量"""
         import numpy as np
-        t = np.linspace(-0.4, 0.05, 45001)
-        y = np.where((t >= -0.3) & (t < -0.15), 3.3, 0.0)
+        t = np.linspace(-0.1, 0.4, 50001)
+        y = np.where((t >= 0.0) & (t < 0.15), 0.0, 3.3)
         sl = PM.parse(PM.fixed_rows("6104B", tpl="SV11"), "6104B", 4)
         r = PM.measure(sl, {1: (t, y)}, {})
         self.assertAlmostEqual(r[6]["pc"], 0.15, delta=2e-5)
         self.assertEqual(r[6]["unit"], "s")
+        y2 = np.where((t >= 0.0) & (t < 0.15), 3.3, 0.0)
+        self.assertAlmostEqual(PM.local({"param": "WID", "ch1": 1}, {1: (t, y2)}), 0.15, delta=2e-5)
+
+    def test_narrow_off_rise_matches_scope(self):
+        """0.129 實機 OFF 10 ms 只佔 0.5 s 畫面 2 %：VIN Rise PC 214 µs vs 示波器 35.65 µs → base／top 改兩群中位數"""
+        import numpy as np
+        t = np.linspace(-0.1, 0.4, 500001)
+        y = np.full_like(t, 3.29)
+        y[(t >= 0.0) & (t < 0.010)] = 0.0
+        k = (t >= 0.010) & (t < 0.010 + 40e-6)                              # 0 → 3.29 V 40 µs 線性上升
+        y[k] = 3.29 * (t[k] - 0.010) / 40e-6
+        lo, hi = PM._bt(y)
+        self.assertAlmostEqual(lo, 0.0, places=3)
+        self.assertAlmostEqual(hi, 3.29, places=3)
+        r = PM.local({"param": "RISE", "ch1": 1, "lv1": 10.0, "lv2": 90.0}, {1: (t, y)})
+        self.assertAlmostEqual(r, 32e-6, delta=2e-6)                         # 10–90 % = 0.8 × 40 µs
+        w = np.where(np.arange(t.size) % 2, 3.3, 0.0)                        # 兩群都很多 → 照舊 2／98 % 分位
+        self.assertEqual(PM._bt(w), (0.0, 3.3))
 
     def test_cmds(self):
         sl = PM.parse(PM.fixed_rows("6104B"), "6104B", 4)
