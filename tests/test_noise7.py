@@ -737,14 +737,14 @@ class BoardCalTest(VinSupplyTest):
 
 
     # ---- 0.155（12-17 使用者：「用補償電壓方式修改」）：DUT 接著，自動補 T3AFG Vpp
-    def _comp(self, freq, vin_of, start=0.24, **kw):
+    def _comp(self, freq, vin_of, start=0.24, busy=False, **kw):
         """假的 DUT：VIN 波形 = vin_of(T3AFG Vpp) → (基本波 Vpp, 2 次諧波比例)"""
         from unittest import mock
         cap, p = self._rb(freq=freq, **kw)
         case = NZ.tid_cases(p)[0]
         sent = []
         cap.fg.call = lambda fn: fn(mock.Mock(program=lambda f, v: sent.append(v)))
-        st = {"p": p, "vin": 3.3, "rb": True}
+        st = {"p": p, "vin": 3.3, "rb": True, "busy": busy}
         res = {"fg_out_v": start}
         sent.append(start)
 
@@ -780,6 +780,48 @@ class BoardCalTest(VinSupplyTest):
         res, sent, _st = self._comp("1K", lambda v: (v * 2.5, 0.0))          # 第一級就超出 ±5 % → 減半，不再加
         self.assertIn("超出 3.3 V", res["comp"]["stop"])
         self.assertLess(sent[-1], sent[0])
+
+    # ---- 0.166（12-18 整晚：每 9 個頻點一次，沒跑 fio 碟自己忙、VIN 掉 120 mV → 補償誤判、注入不足 ERROR）
+    def _idle(self, means, ref=3.332):
+        """假 VIN：每量一次換下一個平均（用完停在最後一個）→ (說明, st, 等了幾次)"""
+        from unittest import mock
+        cap, p = self._rb(freq="1.5K")
+        st = {"p": p, "vin": 3.3, "rb": True, "ref": {"Idle": {"VIN": {"mean": ref}}} if ref else {}}
+        seq, waits = list(means), []
+        cap.stop_evt = mock.Mock(wait=lambda s: waits.append(s) and False)
+
+        def shot(*_a):
+            m = seq.pop(0) if len(seq) > 1 else seq[0]
+            t = np.arange(1000) * 2e-8
+            return t, np.full(1000, m)
+        with mock.patch.object(NZ, "_cal_shot", shot):
+            return NZ.idle_wait(cap, st, lambda *a, **k: None, 1, "x"), st, len(waits)
+
+    def test_idle_wait(self):
+        self.assertEqual(self._idle([3.33])[0::2], ("", 0))                  # 碟閒著 → 馬上打
+        txt, st, n = self._idle([3.212, 3.212, 3.33])                        # 忙完再打
+        self.assertEqual((txt, st["busy"], n), ("", False, 2))
+        txt, st, n = self._idle([3.212])                                     # 一直忙 → 等滿 60 s 照打、記下來
+        self.assertTrue(st["busy"])
+        self.assertEqual(n, 12)
+        self.assertIn("低 120 mV", txt)
+        self.assertEqual(self._idle([3.212], ref=None)[0::2], ("", 0))       # 沒有基準 → 不等
+        with self.assertRaises(RuntimeError):
+            self._idle([3.52])                                               # 12-18 08:27 實機 VR3 調太高 → 照樣停
+
+    def test_comp_busy_low_side(self):
+        """12-18 00:01 實機 1.5K：忙的時候 VIN 中心 3.21 V、120 mVpp ＋ 碟自己的抖動 → 不再減半；高邊不放寬"""
+        from unittest import mock
+        real = self._sig
+
+        def low(f, v, *a, **k):
+            t, y = real(f, v, *a, **k)
+            return t, y - y.mean() + 3.18
+        for busy, n in ((False, 1), (True, 0)):
+            with mock.patch.object(self, "_sig", low):
+                res, sent, _st = self._comp("1.5K", lambda v: (v * 0.5, 0.0), busy=busy)
+            self.assertEqual("超出" in res["comp"]["stop"], bool(n), res["comp"])
+        self.assertAlmostEqual(res["comp"]["steps"][-1]["meas_mv"], 120, delta=4)
 
     def test_comp_max(self):
         """0.156（12-17 使用者：「先試最大打到多少」）：填 2 → 加到 VIN ±5 % 邊界或 T3AFG 2 Vpp"""

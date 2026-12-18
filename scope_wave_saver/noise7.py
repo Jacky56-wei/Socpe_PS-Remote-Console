@@ -203,10 +203,11 @@ def distortion(t, y, f, m1):
     return float(np.sqrt(sum(h * h for h in hs))) / m1 if hs and m1 else None
 
 
-def comp_room(lo, hi, base, vin):
-    """VIN 現在擺幅 lo–hi（中心 base）→ 再放大幾倍會碰到標稱 ±5 %（按比例估；失真時只會更小，所以每級都重量）"""
+def comp_room(lo, hi, base, vin, low=None):
+    """VIN 現在擺幅 lo–hi（中心 base）→ 再放大幾倍會碰到標稱 ±5 %（按比例估；失真時只會更小，所以每級都重量）；
+    low = 低邊放寬到多少（0.166 碟自己在忙時同 Workload −10 %）"""
     up = (vin * (1 + RB_TOL) - base) / max(hi - base, 1e-6)
-    dn = (base - vin * (1 - RB_TOL)) / max(base - lo, 1e-6)
+    dn = (base - vin * (1 - (RB_TOL if low is None else low))) / max(base - lo, 1e-6)
     return min(up, dn)
 
 
@@ -2308,6 +2309,7 @@ def run_case(cap, seq, n_tot):
         _vin_back(cap, st, seq)
         baseline(cap, st, seq, prog)                        # 0.150：第一個頻點前抓原始 FFT（之後直接回）
         res["ref"], res["base_wl"] = st.get("ref") or {}, bool(st.get("base_wl"))
+        res["busy"] = idle_wait(cap, st, prog, seq, tag) if case["freq_hz"] and not res.get("cal") else ""      # 0.166
         injected = _inject_on(cap, st, case, res)
         if res.get("na"):
             cap.log(f"〰 第 {seq} 次 {tag}：{res['na']}")
@@ -2339,7 +2341,7 @@ def run_case(cap, seq, n_tot):
                 res.setdefault("vin_dc", {})[ph] = vdc
                 cap.log(f"第 {seq} 次 {tag} · {ph}：DUT VIN 平均 {vdc['mean']:.3f} V（{vdc['min']:.3f}–{vdc['max']:.3f} V）")
             if st.get("rb"):
-                low_ = vin_low(st, rb_vin_check(st, sigs, wl=ph == "Workload"))
+                low_ = vin_low(st, rb_vin_check(st, sigs, wl=ph == "Workload" or bool(st.get("busy"))))
                 if low_:
                     res["vin_low"] = low_
                     cap.log(f"⚠ 第 {seq} 次 {tag} · {ph}：{low_} → 只警告，不停")
@@ -2458,6 +2460,8 @@ def run_case(cap, seq, n_tot):
         fails.append(f"FFT 衰減 < {st['lim']:g} dB（" + "；".join(bad) + "）")
     if res.get("wl_note") and not res.get("wl_perf"):
         notes.append(f"Workload：{res['wl_note']}")
+    if res.get("busy"):
+        notes.append(res["busy"])
     if res.get("vin_low"):
         notes.append(f"Workload {res['vin_low']}")
     for ph, b_ in (res.get("bad_wave") or {}).items():
@@ -2501,6 +2505,40 @@ def run_case(cap, seq, n_tot):
             "rail_rows": None, "design_png": None, "pmeas": [], "nvme": nvme_res, "verdict": res["verdict"]}
 
 
+IDLE_DROP_V = 0.06        # 0.166：打 noise 前 VIN 平均比 Idle 基準低這麼多 → 碟自己在忙（12-18 實測：忙 3.21 V、閒 3.33 V；工具預設）
+IDLE_WAIT_S = 60.0       # 最多等碟忙完這麼久；忙不完 → 低邊照 Workload 放寬到 −10 %，照打、記在結果
+IDLE_POLL_S = 5.0
+
+
+def idle_wait(cap, st, prog, seq, tag):
+    """0.166（12-18 整晚 147 次有 23 次、每 9 個頻點一次：沒跑 fio，碟自己忙、VIN 掉 120 mV → 補償誤判超出 −5 %、注入不足 ERROR）
+    打 noise 前先看 VIN：比 Idle 基準低 > IDLE_DROP_V → 等它忙完。→ 說明；碟是閒的／沒有基準／不是 ripple board 供電 → ''"""
+    from .capture import Stopped
+    st["busy"] = False
+    ref = (((st.get("ref") or {}).get("Idle") or {}).get("VIN") or {}).get("mean")
+    if not st.get("rb") or ref is None:
+        return ""
+    n, m0 = int(IDLE_WAIT_S / IDLE_POLL_S), None
+    for k in range(n + 1):
+        t, y = _cal_shot(cap, seq, VIN_CH, "VIN")
+        m = rb_vin_check(st, {"VIN": (t, y)}, wl=True)
+        if ref - m <= IDLE_DROP_V:
+            if k:
+                cap.log(f"{tag}：等 {k * IDLE_POLL_S:g} s 碟忙完，VIN 平均 {m0:.3f} → {m:.3f} V（Idle 基準 {ref:.3f} V）→ 開始打 noise")
+            return ""
+        if m0 is None:
+            m0 = m
+            cap.log(f"⏳ {tag}：沒跑 Workload，VIN 平均卻只有 {m:.3f} V（Idle 基準 {ref:.3f} V）→ 碟自己在忙，最多等 {IDLE_WAIT_S:g} s")
+        if k < n:
+            prog("waiting", msg=f"{tag}：碟自己在忙（VIN {m:.3f} V），等它閒下來 {k * IDLE_POLL_S:g}／{IDLE_WAIT_S:g} s")
+            if cap.stop_evt.wait(IDLE_POLL_S):
+                raise Stopped()
+    st["busy"] = True
+    txt = f"Idle 時碟自己在忙：VIN 平均 {m:.3f} V，比 Idle 基準 {ref:.3f} V 低 {(ref - m) * 1e3:.0f} mV"
+    cap.log(f"⚠ {tag}：等了 {IDLE_WAIT_S:g} s 還在忙 → 照打，補償低邊放寬到 −{RB_LOW_WL * 100:g} %（同 Workload）")
+    return txt
+
+
 def compensate(cap, st, case, res, prog, seq, tag):
     """0.155 振幅自動補償：DUT 接著，量 VIN（6104B C1）注入成分 → 按比例調 T3AFG → 再量，到目標 ±3 % 為止（0.156 填 2 → 一直加到最大）。
     每一級先檢查再往上：VIN 峰值超出標稱 ±5 % → 退回前一級（第一級就超出 → 減半再量）；失真只記錄"""
@@ -2508,6 +2546,8 @@ def compensate(cap, st, case, res, prog, seq, tag):
     f, tgt, vin = case["freq_hz"], case["vpp_v"] * 1e3, st["vin"]
     out, tr, stop, good = float(res["fg_out_v"]), [], "", None
     mx, base = comp_max(st["p"]), None
+    low = RB_LOW_WL if st.get("busy") else RB_TOL          # 0.166：碟自己在忙 → 低邊同 Workload
+    lim = f"{vin:g} V ±{RB_TOL * 100:g} %" if low == RB_TOL else f"{vin:g} V +{RB_TOL * 100:g}／−{low * 100:g} %"
     if mx:
         tgt = float("inf")
 
@@ -2520,7 +2560,7 @@ def compensate(cap, st, case, res, prog, seq, tag):
         if cap.stop_evt.wait(COMP_SETTLE_S):
             raise Stopped()
         t, y = _cal_shot(cap, seq, VIN_CH, "VIN")
-        rb_vin_check(st, {"VIN": (t, y)})
+        rb_vin_check(st, {"VIN": (t, y)}, wl=bool(st.get("busy")))
         m = inj_vpp(t, y, f)
         if not m:
             stop = "這個頻率算不出 VIN 注入成分（取樣率不夠或讀值無效）"
@@ -2531,7 +2571,7 @@ def compensate(cap, st, case, res, prog, seq, tag):
         tr.append(x)
         cap.log(f"補償 {case['freq_label']} 第 {k + 1} 級：T3AFG {out * 1e3:.0f} mVpp → VIN 注入成分 {m:.1f} mVpp、整體 {(hi - lo) * 1e3:.0f} mVpp"
                 + (f"、失真 {d * 100:.1f} %" if d is not None else "") + f"、{lo:.3f}–{hi:.3f} V")
-        bad = (f"VIN {lo:.3f}–{hi:.3f} V 超出 {vin:g} V ±{RB_TOL * 100:g} %" if hi > vin * (1 + RB_TOL) or lo < vin * (1 - RB_TOL) else "")
+        bad = f"VIN {lo:.3f}–{hi:.3f} V 超出 {lim}" if hi > vin * (1 + RB_TOL) or lo < vin * (1 - low) else ""
         if bad:
             if good is None and out > 0.02:                 # 第一級就超出 → 減半再量
                 out /= 2
@@ -2549,9 +2589,9 @@ def compensate(cap, st, case, res, prog, seq, tag):
         good = x
         if abs(m / tgt - 1) <= COMP_TOL:
             break
-        room = comp_room(lo, hi, base, vin)
+        room = comp_room(lo, hi, base, vin, low)
         if m < tgt and room < 1.03:
-            stop = f"VIN {lo:.3f}–{hi:.3f} V，已到 {vin:g} V ±{RB_TOL * 100:g} % 邊界"
+            stop = f"VIN {lo:.3f}–{hi:.3f} V，已到 {lim} 邊界"
             break
         new = comp_next(out, m, tgt, room)
         if new <= out * 1.001 and m < tgt:
