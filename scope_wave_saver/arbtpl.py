@@ -95,7 +95,7 @@ FIELDS = {
 FIELDS["SV7"] = [("vin", "VIN 標稱", VIN_DEF, "V", False),
                  # 0.153（12-17 使用者：「接下來測ripple out 至vin」）：1 = N6705（② 輸出通道，預設）；2 = AC ripple board 單獨供 VIN（只限 M.2）
                  ("sup", "VIN 供電（1 N6705／2 ripple board）", "1", "", False),
-                 ("freq", "注入頻率", "Initial/1K/1.5K/2.2K/3.3K/4.7K/6.8K/10K/15K/22K/33K/47K/68K/100K/150K/220K/330K/470K/680K/"
+                 ("freq", "注入頻率", "Initial/1K/1.5K/2.2K/3.3K/4.7K/6.8K/10K/15K/22K/33K/47K/50K/55K/58K/62K/65K/68K/100K/150K/220K/330K/470K/680K/"
                                     "1M/1.5M/2.2M/3.3M/4.7M/6.8M/10M/13M/15M/18M/20M", "", True),
                  ("fg_mv", "T3AFG Vpp mV（空白＝預設）", "", "", False),
                  ("n_mv", "N6705 Vpp mV（≤150k）", "", "", False),

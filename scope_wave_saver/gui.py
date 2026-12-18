@@ -92,7 +92,10 @@ REBOOT_TXT = "OS 關機 → PWR_SW 開機"
 PWRSW_CH_DEF, PWRSW_WR_DEF, PSON_CH_DEF = "4", "NO", 1
 RELAY_MAP_V = "1216"            # 設定檔標記：舊存檔的 PWR_SW 通道／接法（以前預設 CH2）一次改成 CH4、COM–NO
 # 0.116（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」→ Pattern 預設改 1–10）：設定檔存的是舊預設 → 換新預設
-ARB_OLD_DEFAULTS = {"arb_SV12_pat": "1/2/3/4"}
+ARB_OLD_DEFAULTS = {"arb_SV12_pat": "1/2/3/4",
+                    # 0.170：Test ID 7 標準頻點加 50K、55K、58K、62K、65K
+                    "arb_SV7_freq": "Initial/1K/1.5K/2.2K/3.3K/4.7K/6.8K/10K/15K/22K/33K/47K/68K/100K/150K/220K/330K/470K/680K/"
+                                    "1M/1.5M/2.2M/3.3M/4.7M/6.8M/10M/13M/15M/18M/20M"}
 # 12-09 使用者：「採用 1 方式」→ 預設改「主機開機瞬間上電」；設定鍵改 nvme_dut_on_v2（舊鍵存的是之前的預設，不沿用）
 SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "addr_T3AFG", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv_v2", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",

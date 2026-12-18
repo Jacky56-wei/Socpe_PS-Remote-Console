@@ -562,11 +562,13 @@ class ParamFieldsGuiTest(unittest.TestCase):
         import json
         p = os.path.join(self.tmp, "old.json")
         with open(p, "w", encoding="utf-8") as f:
-            json.dump({"arb_params": {"arb_SV12_pat": "1/2/3/4", "arb_SV12_cyc": "5"}}, f)
+            from scope_wave_saver.gui import ARB_OLD_DEFAULTS
+            json.dump({"arb_params": {"arb_SV12_pat": "1/2/3/4", "arb_SV12_cyc": "5", "arb_SV7_freq": ARB_OLD_DEFAULTS["arb_SV7_freq"]}}, f)
         from scope_wave_saver.gui import WaveSaverUI
         b = WaveSaverUI(demo=True, layout="-", settings=p)
         try:
             self.assertEqual(b.v["arb_SV12_pat"].get(), "1/2/3/4/5/6/7/8/9/10")   # 舊預設 → 新預設
+            self.assertIn("/47K/50K/55K/58K/62K/65K/68K/", b.v["arb_SV7_freq"].get())      # 0.170：舊的標準頻點 → 新的
             self.assertEqual(b.v["arb_SV12_cyc"].get(), "5")                       # 使用者改過的照舊
         finally:
             b._quit()

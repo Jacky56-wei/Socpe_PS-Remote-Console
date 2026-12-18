@@ -44,8 +44,9 @@ class CasesTest(unittest.TestCase):
         self.assertEqual(T.NOISE, "SV7")
         self.assertIn("Noise on VIN", T.TPL_NAME["SV7"])
 
-    def test_default_30_cases_same_numbers_as_all_in_test(self):
-        cs = NZ.tid_cases(_p())
+    def test_default_cases_same_numbers_as_all_in_test(self):
+        """All in Test 的 30 個標準頻點編號一樣（0.170 多的 50K–65K 是 30–34，見 test_new_points_50_to_65k）"""
+        cs = [c for c in NZ.tid_cases(_p()) if int(c["case"]) < 30]
         self.assertEqual(len(cs), len(SV.ID7_CASES))
         for c, (no, f, _lab) in zip(cs, SV.ID7_CASES):
             self.assertEqual(c["case"], f"{int(no):02d}")
@@ -92,8 +93,25 @@ class CasesTest(unittest.TestCase):
 
     def test_case_rows_length_is_dwell(self):
         rows = T.case_rows("SV7", _p(dwell="3s"))
-        self.assertEqual(len(rows), 30)
+        self.assertEqual(len(rows), 35)
         self.assertTrue(all(abs(r[4] - 3.0) < 1e-9 for r in rows))
+
+    def test_new_points_50_to_65k(self):
+        """0.170（12-18 使用者）：47K 後面加 50／55／58／62／65K；編號接在 29 後面，All in Test 原本 00–29 不變"""
+        cs = NZ.tid_cases({})
+        lab = [c["freq_label"] for c in cs]
+        i = lab.index("47K")
+        self.assertEqual(lab[i:i + 7], ["47K", "50K", "55K", "58K", "62K", "65K", "68K"])
+        no = {c["freq_label"]: c["case"] for c in cs}
+        self.assertEqual([no[x] for x in ("47K", "50K", "55K", "58K", "62K", "65K", "68K", "20M")], ["11", "30", "31", "32", "33", "34", "12", "29"])
+        self.assertEqual(next(f[2] for f in T.FIELDS["SV7"] if f[0] == "freq"), NZ.FREQ_DEF)
+        from scope_wave_saver import gui as G
+        old = G.ARB_OLD_DEFAULTS["arb_SV7_freq"].split("/")
+        self.assertEqual([x for x in NZ.FREQ_DEF.split("/") if x not in old], ["50K", "55K", "58K", "62K", "65K"])
+        self.assertEqual([x for x in old if x not in NZ.FREQ_DEF.split("/")], [])
+        caps = [{"seq": k, "noise7": {"case": c, "freq_hz": f, "freq_label": l}} for k, (c, f, l) in
+                enumerate([(0, None, "Initial"), (11, 47e3, "47K"), (30, 50e3, "50K"), (12, 68e3, "68K"), (29, 20e6, "20M")], 1)]
+        self.assertEqual([r["freq_label"] for r in NZ.results_from_caps(caps)], ["Initial", "47K", "50K", "68K", "20M"])
 
 
 @unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）＋ numpy")
