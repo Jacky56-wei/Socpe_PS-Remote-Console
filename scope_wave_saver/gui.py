@@ -91,6 +91,7 @@ REBOOT_TXT = "OS 關機 → PWR_SW 開機"
 #   CH1 = ATX PS_ON#（COM–NC；All in Test SPOR／PWRDIS／主機當機救回用，本工具不切）、CH4 = PWR_SW（COM–NO；本工具開／關機）
 PWRSW_CH_DEF, PWRSW_WR_DEF, PSON_CH_DEF = "4", "NO", 1
 RELAY_MAP_V = "1216"            # 設定檔標記：舊存檔的 PWR_SW 通道／接法（以前預設 CH2）一次改成 CH4、COM–NO
+ENV_TEMPS_V = "1218"            # 0.174：⑤ 溫度點舊預設 0/25/38/50（沒勾溫箱自動控溫）一次改成 25（同 PLP-MISC-IO-Lite）
 # 0.116（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」→ Pattern 預設改 1–10）：設定檔存的是舊預設 → 換新預設
 ARB_OLD_DEFAULTS = {"arb_SV12_pat": "1/2/3/4",
                     # 0.170：Test ID 7 標準頻點加 50K、55K、58K、62K、65K
@@ -354,6 +355,19 @@ class WaveSaverUI(tk.Tk):
         return {"model": g("dut_model"), "cap": g("dut_cap"), "pcba_rev": g("dut_rev"), "operator": g("operator")}
 
     # ------------------------------------------------------------------ 設定自動儲存
+    def _env_temps_mig(self, saved):
+        """0.174：存檔的溫度點是 0.143–0.173 的舊預設 0/25/38/50、又沒勾「溫箱自動控溫」→ 改成 25（只做一次）。
+        0.174 起沒勾＋多個溫度點 = 每個溫度開始前跳確認窗（人工設溫，同 PLP-MISC-IO-Lite）；以前沒勾只跑一輪 → 換成 25 跑法不變。
+        有勾自動控溫、或使用者自己改過的溫度點 → 不動"""
+        from .envcard import TEMPS_DEF, TEMPS_OLD_DEF, parse_temps
+        env = getattr(self, "env", None)
+        if env is None or saved is None or parse_temps(saved) != parse_temps(TEMPS_OLD_DEF) or env.v_on.get() == "1":
+            return
+        self.v["cham_temps"].set(TEMPS_DEF)
+        self.after(1500, lambda: self.log(
+            f"🌡 ⑤ 溫度點 {TEMPS_OLD_DEF} → {TEMPS_DEF}（0.174：沒勾「溫箱自動控溫」時，多個溫度點會每點跳確認窗、人工設溫，"
+            f"同 PLP-MISC-IO-Lite；4 corner 用溫箱時再填 {TEMPS_OLD_DEF}）"))
+
     def _load_settings(self):
         p = self._settings_file
         if not p or p == "-":
@@ -378,6 +392,8 @@ class WaveSaverUI(tk.Tk):
                     self.v[k].set(val)
                 except (tk.TclError, ValueError):
                     pass
+        if d.get("env_temps") != ENV_TEMPS_V and "cham_temps" in self.v:   # 0.174：沒勾自動控溫＋多個溫度 = 每點人工設溫（同 Lite）
+            self._env_temps_mig(d.get("cham_temps"))
         if d.get("relay_map") != RELAY_MAP_V and "rl_sw_ch" in self.v:   # 0.142：繼電器板改 CH1 PS_ON#／CH4 PWR_SW（COM–NO）
             self.v["rl_sw_ch"].set(PWRSW_CH_DEF)
             if "rl_sw_wr" in self.v:
@@ -443,6 +459,7 @@ class WaveSaverUI(tk.Tk):
         else:                                            # 這次開程式還沒讀回 → 保留上次存的（不要被蓋掉）
             d.update(getattr(self, "_hv_saved", {}) or {})
         d["relay_map"] = RELAY_MAP_V                    # 0.142：PWR_SW 通道已照新接法（之後使用者改的照存）
+        d["env_temps"] = ENV_TEMPS_V                    # 0.174：溫度點舊預設已換過（之後使用者改的照存）
         d["case_ovr"] = {k: v for k, v in getattr(self, "_case_ovr", {}).items() if v}
         d["case_n"] = {k: self._case_n.get(k) for k in d["case_ovr"]}
         try:
@@ -551,7 +568,7 @@ class WaveSaverUI(tk.Tk):
         self._arb_card(self._left_card("arb", "N6705 ARB 設定（Test ID 或自訂）", 2))
         self._trigger(self._left_card("trig", "觸發＋擷取（主觸發、時基、次數、存檔）", 3))
         self._nvme_card(self._left_card("nvme_cfg", "測試主機：自動認碟＋重開／關機（PWR_SW）", 4))   # 0.142：OS 切換等收進「更多」
-        self._env_card(self._left_card("env", "溫度環境（所有 Test ID 共用）：溫箱 SU-221 4 corner＋GL840＋SMART 溫度＋AEN", 5))
+        self._env_card(self._left_card("env", "溫度環境（所有 Test ID 共用）：溫度條件｜溫箱 SU-221｜GL840｜SMART 溫度＋AEN", 5))
         self._monitor(body)
         self._right_off = not RIGHT_PANE                  # 0.117：右半部拿掉，左邊設定佔滿整個寬度
         if self._right_off:
@@ -1133,7 +1150,7 @@ class WaveSaverUI(tk.Tk):
                     when = f"預計 {self._at_txt(at)} 完成"
             parts.append(f"　{i + 1}. {mark}Test ID {k[2:]} ×{n}" + (f"　{c} case → {c * n} 次，{when}" if c is not None else ""))
         head = (f"排程跑中 {s['i'] + 1}/{len(items)}" if s is not None else f"排程 {len(items)} 項（現在開始）")
-        tps = (s or {}).get("temps") if s is not None else (self._cham_temps() if self._cham_on() is not None else [])
+        tps = (s or {}).get("temps") if s is not None else self._plan_temps()
         if tps:                                           # 0.143：4 corner → 每個溫度跑完整個排程（等到溫時間另計）
             head += (f"，溫度點 {(s or {}).get('ti', 0) + 1}/{len(tps)}（{' → '.join(f'{t:g}' for t in tps)} °C）"
                      if s is not None else f" × 溫度點 {len(tps)} 個（{' → '.join(f'{t:g}' for t in tps)} °C，等到溫時間另計）")
@@ -1167,8 +1184,12 @@ class WaveSaverUI(tk.Tk):
         if not items:
             self.v_status.set("✗ 排程是空的：先輸入（例 10×3, 3×3, 11×3）或按「＋ 加入目前 Test ID」")
             return
-        ch = self._cham_on()                              # 0.143：4 corner → 每個溫度跑完整個排程（一個溫度只等一次到溫）
-        temps = self._cham_temps() if ch is not None else []
+        mode, ch, temps, why = self._temp_plan()          # 0.143：4 corner → 每個溫度跑完整個排程（一個溫度只等一次到溫）
+        if why:                                           # 0.174：沒勾自動控溫＋多個溫度 → 每個溫度人工設溫（同 Lite）
+            self.v_status.set(f"✗ 排程：{why}")
+            self.log(f"✗ 排程：{why}")
+            return
+        temps = temps if mode is not None else []
         self._sched = {"items": items, "i": -1, "stop": False, "dirs": [], "t0": time.monotonic(),
                        "temps": temps, "ti": 0, "ch": ch}
         self.btn_sched.configure(state="disabled")
@@ -1192,6 +1213,17 @@ class WaveSaverUI(tk.Tk):
             return
         ch, t = s["ch"], self._sched_temp()
         i, n = s["ti"], len(s["temps"])
+        if ch is None:                                    # 0.174：人工設溫（沒勾溫箱自動控溫）→ 確認窗，確定才跑這個溫度
+            self.v_status.set(f"🌡 排程溫度點 {i + 1}/{n}：人工設溫 {t:g} °C，等確認…")
+            if s["stop"] or not self._ask_temp(t):
+                self._sched_end("已停止" if s["stop"] else f"✗ 溫度 {t:g} °C 沒有確認，排程停止")
+                return
+            if self._sched is not s:
+                return
+            self.log(f"✓ 人工設溫 {t:g} °C → 跑排程 {len(s['items'])} 項")
+            s["i"] = -1
+            self._sched_next()
+            return
         tol, hold = self.env.tol_hold() if getattr(self, "env", None) is not None else (1.0, 60.0)
         stop = threading.Event()
         self._temp_stop = stop                            # ■ 停止 → 等到溫中也能停（stop_capture 會 set）
@@ -1670,13 +1702,42 @@ class WaveSaverUI(tk.Tk):
         env = getattr(self, "env", None)
         return env.chamber() if env is not None else None
 
+    def _temp_plan(self):
+        """→ (模式, 溫箱, 溫度點, 不能開始的原因)（envcard.EnvCard.plan；0.174 同 PLP-MISC-IO-Lite）：
+        "auto" 勾溫箱自動控溫且連著；"manual" 沒勾、溫度點 ≥ 2（每個溫度開始前跳確認窗）；None 只跑一輪"""
+        env = getattr(self, "env", None)
+        if env is None:
+            return None, None, [], ""
+        return env.plan(demo=bool(self.demo))
+
+    def _plan_temps(self):
+        """排程摘要用：這次會跑的溫度點（只跑一輪、設定有錯 → []）"""
+        try:
+            mode, _ch, temps, why = self._temp_plan()
+        except Exception:  # noqa: BLE001
+            return []
+        return temps if mode is not None and not why else []
+
+    def _ask_temp(self, t):
+        """人工設溫（主執行緒）：跳確認窗 → 確定?（示範模式不跳，同 Lite 模擬模式）"""
+        from tkinter import messagebox
+        from .envcard import ASK_HINT, ASK_TXT
+        if self.demo:
+            self.log(f"🌡 示範模式：人工設溫 {t:g} °C（不跳確認窗）")
+            return True
+        self.log(f"🌡 人工設溫：請把溫箱設到 {t:g} °C，等確認")
+        ok = messagebox.askokcancel("人工設溫", ASK_TXT.format(t=t) + "\n\n" + ASK_HINT, parent=self)
+        self.log(f"🌡 人工設溫 {t:g} °C：" + ("已確認" if ok else "取消"))
+        return bool(ok)
+
     def _tid_label(self):
         tpl = self.v["arb_tpl"].get() if "arb_tpl" in self.v else ""
         return f"Test ID {tpl[2:]}" if tpl.startswith("SV") else "自訂 ARB"
 
     def _temp_run(self, ch, temps, arb, count):
         """單一 Test ID：每個溫度點 SU-221 設溫、等到溫 → 跑一輪勾選的 case（一個 Capture，一份報告）→ 下一個溫度；
-        全部跑完轉待機（0.143 起所有 Test ID；排程另走 _sched_soak：每個溫度跑完整個排程）"""
+        全部跑完轉待機（0.143 起所有 Test ID；排程另走 _sched_soak：每個溫度跑完整個排程）。
+        0.174 ch=None（沒勾溫箱自動控溫、溫度點 ≥ 2）→ 人工設溫：每個溫度開始前跳確認窗，取消 = 停止（同 PLP-MISC-IO-Lite）"""
         import threading
         from u2core import chamberpanel as CP
         S = self._chamS()
@@ -1684,12 +1745,31 @@ class WaveSaverUI(tk.Tk):
         tid = self._tid_label()
         self._temp_stop = threading.Event()
         self._temp_active = True
+        self._temp_ch = ch
         for b in (self.btn_go, self.btn_arb):
             b.configure(state="disabled")
         self.btn_stop.configure(state="normal")
         ui = lambda fn: self.q_ui.put(("call", fn))  # noqa: E731
         txt = " → ".join(f"{t:g} °C" for t in temps)
-        self.log(f"🌡 {tid} 溫度點 {txt}：每個溫度 SU-221 設溫、到溫（±{tol:g} °C 維持 {hold:g} s）才跑勾選的 case")
+        if ch is None:
+            self.log(f"🌡 {tid} 溫度點 {txt}：人工設溫（溫箱不動），每個溫度開始前確認")
+        else:
+            self.log(f"🌡 {tid} 溫度點 {txt}：每個溫度 SU-221 設溫、到溫（±{tol:g} °C 維持 {hold:g} s）才跑勾選的 case")
+
+        def ask(t):
+            """背景 → 主執行緒跳確認窗，等回答（按停止也會結束等待）"""
+            ev, box = threading.Event(), {}
+
+            def show():
+                try:
+                    box["ok"] = self._ask_temp(t)
+                finally:
+                    ev.set()
+            ui(show)
+            while not ev.wait(0.3):
+                if self._temp_stop.is_set():
+                    return False
+            return bool(box.get("ok"))
 
         def job():
             msg = ""
@@ -1698,16 +1778,23 @@ class WaveSaverUI(tk.Tk):
                     if self._temp_stop.is_set():
                         msg = "已停止"
                         break
-                    ui(lambda t=t, i=i: (self.v_status.set(f"🌡 溫度點 {i + 1}/{len(temps)}：溫箱設 {t:g} °C、等到溫…"),
-                                         self.log(f"🌡 溫度點 {i + 1}/{len(temps)}：溫箱 SU-221 設 {t:g} °C、等到溫")))
-                    reached, pv = ch.soak(t, tol=tol, hold_s=hold, timeout_s=7200.0, poll_s=self.CHAM_POLL_S,
-                                          on_tick=lambda p, sp, el, t=t, i=i: ui(lambda: self.v_status.set(
-                                              f"🌡 溫度點 {i + 1}/{len(temps)}：設 {t:g} °C，目前 {p} °C（{int(el)} s）")),
-                                          stop=self._temp_stop.is_set)
-                    if not reached:
-                        msg = "已停止" if self._temp_stop.is_set() else f"✗ 溫箱 {t:g} °C 等不到溫（2 小時），停止"
-                        break
-                    ui(lambda t=t, pv=pv: self.log(f"✓ 溫箱到溫 {pv} °C（設 {t:g} °C）→ 開始跑 {tid}"))
+                    if ch is None:
+                        ui(lambda t=t, i=i: self.v_status.set(f"🌡 溫度點 {i + 1}/{len(temps)}：人工設溫 {t:g} °C，等確認…"))
+                        if not ask(t):
+                            msg = "已停止" if self._temp_stop.is_set() else f"✗ 溫度 {t:g} °C 沒有確認，停止"
+                            break
+                        ui(lambda t=t: self.log(f"✓ 人工設溫 {t:g} °C → 開始跑 {tid}"))
+                    else:
+                        ui(lambda t=t, i=i: (self.v_status.set(f"🌡 溫度點 {i + 1}/{len(temps)}：溫箱設 {t:g} °C、等到溫…"),
+                                             self.log(f"🌡 溫度點 {i + 1}/{len(temps)}：溫箱 SU-221 設 {t:g} °C、等到溫")))
+                        reached, pv = ch.soak(t, tol=tol, hold_s=hold, timeout_s=7200.0, poll_s=self.CHAM_POLL_S,
+                                              on_tick=lambda p, sp, el, t=t, i=i: ui(lambda: self.v_status.set(
+                                                  f"🌡 溫度點 {i + 1}/{len(temps)}：設 {t:g} °C，目前 {p} °C（{int(el)} s）")),
+                                              stop=self._temp_stop.is_set)
+                        if not reached:
+                            msg = "已停止" if self._temp_stop.is_set() else f"✗ 溫箱 {t:g} °C 等不到溫（2 小時），停止"
+                            break
+                        ui(lambda t=t, pv=pv: self.log(f"✓ 溫箱到溫 {pv} °C（設 {t:g} °C）→ 開始跑 {tid}"))
                     done = threading.Event()
                     self._temp_done = done
                     ui(lambda t=t: self.start_capture(count=count, arb=arb, temp=t))
@@ -1722,10 +1809,11 @@ class WaveSaverUI(tk.Tk):
             except Exception as e:  # noqa: BLE001
                 msg = f"✗ 溫度點流程錯誤：{type(e).__name__}: {e}"
             finally:
-                try:
-                    ch.standby()                               # 停止控溫、待機（不關冷凍機）
-                except Exception:  # noqa: BLE001
-                    pass
+                if ch is not None:
+                    try:
+                        ch.standby()                           # 停止控溫、待機（不關冷凍機）
+                    except Exception:  # noqa: BLE001
+                        pass
                 ui(lambda: self._temp_end(msg))
         threading.Thread(target=job, daemon=True, name="cham-temps").start()
 
@@ -1735,8 +1823,9 @@ class WaveSaverUI(tk.Tk):
             for b in (self.btn_go, self.btn_arb):
                 b.configure(state="normal")
             self.btn_stop.configure(state="disabled")
-        self.log(f"🌡 溫度點：{msg}（溫箱轉待機）")
-        self.v_status.set(f"🌡 溫度點：{msg}（溫箱轉待機）")
+        tail = "（溫箱轉待機）" if getattr(self, "_temp_ch", None) is not None else "（人工設溫）"
+        self.log(f"🌡 溫度點：{msg}{tail}")
+        self.v_status.set(f"🌡 溫度點：{msg}{tail}")
         if getattr(self, "_sched", None) is not None:
             self._sched_after("error" if msg.startswith("✗") else "finished")
 
@@ -4809,9 +4898,13 @@ class WaveSaverUI(tk.Tk):
         if temp is not None:                              # 0.143：排程溫度點（溫箱已到溫）→ 這個溫度跑一輪
             self.start_capture(count=count, arb=arb, temp=temp)
             return
-        ch = self._cham_on()
-        temps = self._cham_temps()
-        if ch is not None and temps and count > 0:
+        mode, ch, temps, why = self._temp_plan()          # 0.174：同 PLP-MISC-IO-Lite（自動控溫／人工設溫／只跑一輪）
+        if why and count > 0:
+            self.v_arb_msg.set(f"✗ {why}")
+            self.v_status.set(f"✗ {why}")
+            self.log(f"✗ {why}")
+            return
+        if mode is not None and temps and count > 0:
             if self._temp_active or (self.cap is not None and self.cap.running):
                 return
             self._temp_run(ch, temps, arb, count)
@@ -4908,7 +5001,7 @@ class WaveSaverUI(tk.Tk):
         env = getattr(self, "env", None)
         if env is not None:                               # 0.143：⑤ 溫度環境（溫箱／GL840／SMART 多組）這輪要記哪些
             try:
-                cfg["env"] = env.prepare()
+                cfg["env"] = env.prepare(temp_mode=temp is not None)
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 溫度環境設定讀取失敗：{type(e).__name__}: {e}（不記環境溫度，照跑）")
                 env = None

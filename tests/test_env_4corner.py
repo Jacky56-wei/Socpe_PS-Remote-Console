@@ -224,13 +224,35 @@ class ReportEnv(unittest.TestCase):
 
 class EnvText(unittest.TestCase):
     def test_parse_and_text(self):
-        from scope_wave_saver.envcard import parse_temps, env_text, TEMPS_DEF, GL840_N
-        self.assertEqual(parse_temps(TEMPS_DEF), [0.0, 25.0, 38.0, 50.0])     # 12-16：4 corner
+        from scope_wave_saver.envcard import parse_temps, env_text, TEMPS_DEF, TEMPS_OLD_DEF, GL840_N
+        self.assertEqual(parse_temps(TEMPS_OLD_DEF), [0.0, 25.0, 38.0, 50.0])  # 12-16：4 corner（勾溫箱自動控溫時填）
+        self.assertEqual(parse_temps(TEMPS_DEF), [25.0])                      # 0.174：預設同 PLP-MISC-IO-Lite
         self.assertEqual(parse_temps("0, 25、38 °C"), [0.0, 25.0, 38.0])
-        self.assertEqual(GL840_N, 10)                                         # 「GL840 開 10ch 就可以」
+        self.assertEqual(GL840_N, 20)                                         # 0.174：跟 Lite／All in Test 同一份 20 ch
         t = env_text({"cham_pv": 24.8, "cham_sv": 25.0, "gl840": {"PLP_CAP": 27.34, "NAND": None}})
         self.assertEqual(t, "溫箱 PV 24.8 °C（SV 25）；GL840 PLP_CAP 27.3、NAND — °C")
         self.assertEqual(env_text({}), "")
+
+    def test_check_temps(self):
+        """同 Lite plpenv.parse：寫錯的字、超出 -60～150 °C → 不能開始"""
+        from scope_wave_saver.envcard import check_temps
+        self.assertEqual(check_temps("0/25/38/50"), ([0.0, 25.0, 38.0, 50.0], ""))
+        self.assertEqual(check_temps(" 25 °C"), ([25.0], ""))
+        self.assertEqual(check_temps(""), ([], ""))
+        self.assertIn("寫錯", check_temps("25/abc")[1])
+        self.assertIn("-60～150", check_temps("0/200")[1])
+
+    def test_rows_merge_and_dups(self):
+        """通道設定：存檔不足補預設、多的丟掉；勾選的名稱重複 → 不給存（同 Lite ChannelDlg）"""
+        from scope_wave_saver.envcard import dup_names, merge_rows
+        dfl = [("A", "K", "", True), ("B", "T", "", False), ("C", "K", "", True)]
+        r = merge_rows('[{"en": false, "name": "X", "tc": "J"}]', dfl)
+        self.assertEqual(r, [{"en": False, "name": "X", "tc": "J"}, {"en": False, "name": "B", "tc": "T"},
+                             {"en": True, "name": "C", "tc": "K"}])
+        self.assertEqual(len(merge_rows("not json", dfl)), 3)
+        self.assertEqual(dup_names([{"en": True, "name": "N"}, {"en": True, "name": "N"}, {"en": False, "name": "N"}]), ["N"])
+        self.assertEqual(dup_names([{"en": True, "name": ""}, {"en": True, "name": "CH2"}]), [])
+        self.assertEqual(dup_names([{"en": True, "name": ""}, {"en": True, "name": "CH1"}]), ["CH1"])
 
 
 if __name__ == "__main__":
