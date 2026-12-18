@@ -176,11 +176,26 @@ def id12_extra(vin):
         v = float(vin)
     except (TypeError, ValueError):
         v = ID12_EXTRA_VREF[ff]
+    dyn = m2_conditions()["id12"] if ff == "M2" else {}       # 0.177：PJ2 dip／停留從 designspec 算
     out = []
     for no, kind, lv, hold, why in ID12_EXTRA:
-        lo = lv[ff] if abs(v - ID12_EXTRA_VREF[ff]) < 1e-6 else round(lv[ff] * v / ID12_EXTRA_VREF[ff], 4)
-        out.append((no, f"{kind} {lv[ff]:.1f}V {hold[ff] * 1e3:g}ms", lo, hold[ff], why[ff]))
+        base, hs, w = lv[ff], hold[ff], why[ff]
+        if no in dyn:
+            base = dyn[no][0]
+            hs = dyn[no][1] if dyn[no][1] is not None else hs
+            w = f"{w}（{dyn[no][2]}）"
+        lo = base if abs(v - ID12_EXTRA_VREF[ff]) < 1e-6 else round(base * v / ID12_EXTRA_VREF[ff], 4)
+        out.append((no, f"{kind} {base:.1f}V {hs * 1e3:g}ms" if abs(base - round(base, 1)) < 1e-9 else f"{kind} {base:.2f}V {hs * 1e3:g}ms", lo, hs, w))
     return out
+
+
+def m2_conditions():
+    """0.177：PJ2（M.2）跟 PLP／Reset 門檻有關的條件（designref.pj2_conditions；讀不到 → 跟原本寫死的值一樣）"""
+    try:
+        from . import designref as DR
+        return DR.pj2_conditions()
+    except Exception:  # noqa: BLE001
+        return {"id12": {}, "half_lo": float(FF_HALF["M2"][0]), "half_note": "", "fallback": True}
 
 
 # 0.117（12-10 使用者：「把這個 UI 增加 U2 M2 選單，內容 spec U2 對比 EQ1、M2 對比 PJ2，記得 VIN 電壓要對應不同 form factor 輸入」
@@ -215,7 +230,10 @@ def ff_params(ff):
     except Exception:  # noqa: BLE001
         pass
     out = {t: {"vin": vin} for t in TESTIDS}
-    out["SV5"].update(v1=v1, rv1=rv1, step=step, hlo=FF_HALF[ff][0], hstep=FF_HALF[ff][1])
+    hlo = FF_HALF[ff][0]
+    if ff == "M2":                                        # 0.177：半掉電底部 = RT5147 nRESET 拉 low 門檻 max（designspec）
+        hlo = f"{m2_conditions()['half_lo']:g}"
+    out["SV5"].update(v1=v1, rv1=rv1, step=step, hlo=hlo, hstep=FF_HALF[ff][1])
     out["SV10"]["pct"] = margin
     return out
 

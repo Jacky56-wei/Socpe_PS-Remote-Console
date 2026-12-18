@@ -84,7 +84,7 @@ class Tid10Test(unittest.TestCase):
         self.assertIn("VIN 對保護門檻（OVP／UVLO", html)
         self.assertNotIn("Input Voltage Percentage", html)                      # 舊的自組 Test Result 表拿掉
         self.assertNotIn("設計範圍</td>", html)
-        self.assertEqual(sum("設計值對照（參考，不判）" in x for x in logs), 4, "\n".join(logs[-8:]))
+        self.assertEqual(sum("設計值對照（超出 → 報告這個 case 認到碟也標 WARN" in x for x in logs), 4, "\n".join(logs[-8:]))
         self.assertIn("VIN = 2.97 V（90 %）", html)
         self.assertIn("Test Result Waveform", html)            # 一次一段；12-09 多圈 → 每圈一段「— 第 k 圈」
 

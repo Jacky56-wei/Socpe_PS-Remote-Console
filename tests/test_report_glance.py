@@ -188,7 +188,7 @@ class WarnStateTest(unittest.TestCase):
         self.assertEqual([r[3] for r in sc["rows"]], ["✓⚠", "⚠"])
         self.assertEqual(sc["row_cls"], ["env", "env"])
         cnt = {lab: k for lab, k, _c in sc["counts"]}
-        self.assertEqual((cnt["PASS"], cnt["WARN（AER／SMART）"]), (1, 2))
+        self.assertEqual((cnt["PASS"], cnt["WARN（AER／SMART／超出 designspec）"]), (1, 2))
         txt = "".join(t_ for _b, t_ in sc["conclusion"]["parts"])
         self.assertIn("WARN 2", txt)
         self.assertEqual(sc["conclusion"]["cls"], "warn")
@@ -203,4 +203,4 @@ class WarnStateTest(unittest.TestCase):
         s = [r + ["0", "0", "0", "0", "2"] for r in s]
         sc = RP.case_summary(T_HEAD, t[:3], s[:3], self._col, _caps(), INFO, pre={"smart": {"media_err": 0, "err_log": 2}})
         self.assertEqual([r[2] for r in sc["rows"]], ["PASS", "PASS"])
-        self.assertEqual({lab: k for lab, k, _c in sc["counts"]}["WARN（AER／SMART）"], 0)
+        self.assertEqual({lab: k for lab, k, _c in sc["counts"]}["WARN（AER／SMART／超出 designspec）"], 0)

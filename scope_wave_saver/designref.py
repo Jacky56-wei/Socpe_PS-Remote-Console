@@ -1061,3 +1061,56 @@ def png(path, waves=None, rows=None, title="", demo=False, size=(16, 9), dpi=100
     os.makedirs(os.path.dirname(os.path.abspath(path)), exist_ok=True)
     fig.savefig(path, dpi=dpi, facecolor="#FFFFFF")
     return path
+
+
+# ---------------------------------------------------------------- 0.177 測試條件從 designspec 算（PJ2）
+# 12-13 使用者：「實際量測需與 designspec 對齊」→ 選「修正不一致」「超出 spec 判 WARN」「測試條件從 designspec 算」。
+#   PJ2（M.2）跟 PLP／Reset 門檻有關的 ARB 條件改由 plp_spec（Autotest_tool plpparams／designspec／resetprofile，單一來源）算，
+#   不再寫死；規則照 0.116／0.117 選值的原意，今天的設計值算出來跟原本的值一樣（3.0／2.8／2.5 V、100／300 ms、2.6 V）：
+#     Test ID 12 case 5  Shallow dip  = VBUS_DET max 往上取 0.1 V（高過 VBUS_DET，PLP 不該接手）
+#                case 6  Critical dip = VBUS_DET typ 取 0.05 V（落在 VBUS_DET 範圍內，臨界）
+#                case 7–9 Dip         = VBUS_DET min − 0.2 V 往下取 0.1 V（一定低過 VBUS_DET，PLP 一定接手）
+#                case 8  停留         = 設計 hold-up worst × 0.9 往下取 10 ms（短於撐住時間）
+#                case 9  停留         = 設計 hold-up typ × 1.5 往上取 100 ms（長於撐住時間，一定 reset）
+#                （hold-up 用 hold_ref 的負載 1.5 W 算；case 7 的 3 ms、case 10 的 0.5 V 不是門檻，照舊）
+#     Test ID 5  半掉電底部     = RT5147 nRESET 拉 low 門檻（resetprofile M2 Reset H→L）max
+#   EQ1（U.2）照舊（使用者這次問的是 PJ2）。讀不到 Autotest_tool → plp_spec 用備用值，算出來一樣。
+ID12_HOLD_REF_W = 1.5      # case 8／9 停留時間用的設計負載（W；同 PLP_SPEC_FALLBACK hold_ref）
+
+
+def _q(x, step, how):
+    import math
+    k = x / step
+    k = math.ceil(k - 1e-9) if how == "up" else math.floor(k + 1e-9) if how == "down" else round(k)
+    return round(k * step, 4)
+
+
+def pj2_conditions():
+    """→ {"id12": {case: (dip V, 停留 s 或 None（照舊）, 說明)}, "half_lo": V, "half_note": 說明, "fallback": bool}"""
+    try:
+        from . import tooldir
+        tooldir.setup()
+    except Exception:  # noqa: BLE001
+        pass
+    sp = plp_spec(dut="PJ2")
+    det = sp["det"]
+    hold = sp["hold"](ID12_HOLD_REF_W) or (PLP_SPEC_FALLBACK["hold_ref"][1], PLP_SPEC_FALLBACK["hold_ref"][2])
+    h_typ, h_wo = float(hold[0]), float(hold[1])
+    shallow = _q(det[2], 0.1, "up")
+    if shallow - det[2] < 0.05:
+        shallow = round(shallow + 0.1, 4)
+    crit = _q(det[1], 0.05, "near")
+    dip = _q(det[0] - 0.2, 0.1, "down")
+    short_s = max(0.01, _q(h_wo * 0.9, 10.0, "down") / 1e3)
+    long_s = _q(h_typ * 1.5, 100.0, "up") / 1e3
+    dt = f"VBUS_DET {det[0]:.2f}–{det[2]:.2f} V"
+    hl = f"設計 hold-up typ {h_typ:.0f}／worst {h_wo:.0f} ms @ {ID12_HOLD_REF_W:g} W"
+    rf = sp["rst_fall"]
+    return {"id12": {5: (shallow, None, f"dip = {dt} 的 max 往上取 0.1 V"),
+                     6: (crit, None, f"dip = VBUS_DET typ {det[1]:.3f} V 取 0.05 V"),
+                     7: (dip, None, f"dip = VBUS_DET min {det[0]:.2f} V − 0.2 V 往下取 0.1 V"),
+                     8: (dip, short_s, f"停留 = {hl} 的 worst × 0.9"),
+                     9: (dip, long_s, f"停留 = {hl} 的 typ × 1.5")},
+            "half_lo": round(float(rf[2]), 4),
+            "half_note": f"半掉電底部 = RT5147 nRESET 拉 low 門檻 max（{rf[0]:g}–{rf[2]:g} V）",
+            "fallback": bool(sp.get("fallback")), "src": "Autotest_tool designspec／plpparams／resetprofile（designref.plp_spec）"}

@@ -547,7 +547,7 @@ class ReportHtmlTest(unittest.TestCase):
         html = self._run(5, "Test ID 5 · Reset IC", _reset_caps())
         self.assertIn("Reset 觸發 實測／spec 對比", html)
         self.assertIn("⚠ 高於 spec 1/2、✓ 在 spec 內 1/2", html)
-        self.assertIn("spec 對比（只當參考，不判）：Reset 觸發 spec 對比 6 項在 spec 內、1 項有超出", html)   # 一頁式總結判定依據
+        self.assertIn("spec 對比（超出 designspec 的 case 判 WARN，不判 FAIL）：Reset 觸發 spec 對比 6 項在 spec 內、1 項有超出", html)   # 一頁式總結判定依據
 
     def test_tid4_html(self):
         html = self._run(4, "Test ID 4 · Power sequence", _rail_caps())

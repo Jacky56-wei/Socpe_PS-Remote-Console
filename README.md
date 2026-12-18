@@ -11,6 +11,26 @@
 
 ## 更新紀錄
 
+## 0.177 PJ2 實際量測對齊 designspec：超出 spec 的 case 判 WARN；Test ID 12／Test ID 5 的 PJ2 條件改由 designspec 算（2026-12-13）
+
+使用者：「PJ2 designspec」「實際量測需與 designspec 對齊」→ 選「修正不一致的地方」「超出 spec 判 WARN」「測試條件從 designspec 算」。
+
+- **盤點**：ScopeWaveSaver 的 PJ2 數值（rail 電壓、上電時序、soft-start、MP5519／RT5147 門檻、hold-up）本來就從 Autotest_tool 讀（`dut_power/M2_3V3_PowerIC_DesignSpec.json`、`u2core.designspec`／`plpparams`／`resetprofile`），逐項比對全部一致（備用值只差小數位）。不一致的是：
+  - 報告寫「spec 只當參考、不判」，量到超出 designspec 也還是 PASS，總結看不出來。
+  - Test ID 12 case 5–9 的 dip 電壓／停留時間、Test ID 5 半掉電底部是寫死的數字（3.0／2.8／2.5 V、100／300 ms、2.6 V），designspec 改了也不會跟著改。
+- **超出 designspec → 該 case WARN**（`report.spec_warns`）：
+  - 每一次擷取各自跟附錄 spec 對比表用同一套比法（`spec_tables([這一次])`），對比欄有 ⚠ 的項目就記下來；Test ID 10 另外比各 rail 穩態平均 vs 設計範圍（VIN 刻意偏離，不比）。
+  - 認到碟的 PASS → WARN（⚠），需關注列「超出 designspec：…」；FAIL、環境異常照舊，**不判 FAIL**。
+  - 計數「WARN（AER／SMART／超出 designspec）」、圖例、判定依據、spec 對比表標題／欄名（「對比（超出 → WARN）」）跟著改；Test ID 10 每次的 log 也寫「超出 → 報告這個 case 認到碟也標 WARN」。
+  - RSTn release delay（RT5147 nRESET 8 ms）照 12-11「不確定有沒有 delay」：只列 Δ，不判 WARN。
+- **PJ2 測試條件從 designspec 算**（`designref.pj2_conditions`、`arbtpl.m2_conditions`）：
+  - Test ID 12 case 5 Shallow = VBUS_DET max 往上取 0.1 V；case 6 Critical = VBUS_DET typ 取 0.05 V；case 7–9 Dip = VBUS_DET min − 0.2 V 往下取 0.1 V；case 8 停留 = 設計 hold-up worst（1.5 W）× 0.9 往下取 10 ms；case 9 停留 = hold-up typ × 1.5 往上取 100 ms。
+  - Test ID 5 半掉電底部 = RT5147 nRESET 拉 low 門檻 max（resetprofile M2）。
+  - 今天的 designspec 算出來跟原本的值完全一樣（3.0／2.8／2.5 V、100／300 ms、2.6 V），case 名稱不變；每個 case 的「看什麼」後面加上怎麼算的。case 7 的 3 ms、case 10 的 0.5 V 不是門檻，照舊。EQ1（U.2）不動。Test ID 10 的 margin % 是使用者選的，不動。
+  - 舊資料重出報告：Test ID 12 case 5–10 先照當時的 case 名稱（「Dip 2.5V 100ms」），不用現在的 designspec 重算。
+- 測試：`tests/test_designspec_align.py`（新，8 項）：條件今天 = 原本值、designspec 改了條件跟著改、EQ1 不動、舊資料照名稱；rail 超出 → WARN、Test ID 10 means 超出 → WARN（VIN 不比）、FAIL 不會被蓋成 WARN、在 spec 內照舊 PASS。舊測試改新字串。全套 600 passed、`gui_dut_fields`／`gui_smoke_simple` OK。**實機未驗證。**
+- All in Test 還沒動（照之前：ScopeWaveSaver 實機 OK 再移植）。
+- 合併到 0.177 時：0.140 的 RSTn 表、0.171 的 Brownout VSTR 表維持「只當參考」，不會讓 case 變 WARN；只有表頭寫「超出 → WARN」的表才算（Reset 觸發、PLP IC、Brownout case、rail 電壓／時序、Test ID 10 各 rail 穩態）。
 ## 0.176 上電 Rise time 修正：VBUS、GPIO 等 VIN ≥ 90 % 之後才判斷；上電前墊高的 rail 用落差、取最後一次穿越（2026-12-14）
 
 使用者：「Rise on 的數值錯誤，是要修正哪個軟體」「rise time 數值錯誤是什麼原因」。
