@@ -165,12 +165,22 @@ class FfBannerGuiTest(unittest.TestCase):
         a = self.app
         a._pick_tpl("SV13")
         self._settle(0.4)
-        hint = [w for w in a.arb_par.winfo_children()
-                if "探棒通道變動" in str(w.cget("text") if "text" in w.keys() else "")]
+        def hints(key):
+            return [w for w in a.arb_par.winfo_children() if key in str(w.cget("text") if "text" in w.keys() else "")]
+        hint = hints("輔 6104B C4：探棒接繼電器 CH3 COM")                           # 0.179：繼電器 CH3 自動切（預設）
+        self.assertEqual(len(hint), 1)
+        self.assertTrue(self._shown(hint[0], 10))
+        self.assertIn("不用換探棒", hint[0].cget("text"))
+        self.assertNotIn("探棒要夾回 VSTR", hint[0].cget("text"))
+        a.v["rl_c4_ch"].set("無")                                                  # 沒接這一路 → 照舊人工換探棒
+        self._settle(0.4)
+        hint = hints("探棒通道變動")
         self.assertEqual(len(hint), 1)
         self.assertTrue(self._shown(hint[0], 10))
         self.assertIn("自動確認 C4 開著", hint[0].cget("text"))
         self.assertIn("探棒要夾回 VSTR", hint[0].cget("text"))                     # 0.171：C4 平常量 VSTR
+        a.v["rl_c4_ch"].set("3")
+        self._settle(0.2)
         cfg = a._capture_cfg()
         self.assertIn((4, "PWRDIS"), cfg["chans"]["6104B"])
         self.assertIn("C4 PWRDIS", a._legend())
