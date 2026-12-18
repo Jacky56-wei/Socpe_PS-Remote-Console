@@ -11,6 +11,12 @@
 
 ## 更新紀錄
 
+## 0.180 Test ID 7 讀取表降幅改回跟開跑前沒打 noise 比；EQ1 備用設計值對齊（2026-12-18）
+
+- All in Test 0.344 改了 Test ID 7 讀取表的表頭，本工具認不出來，降幅變成跟 Initial 比 → 兩種表頭都認得，改回跟開跑前沒打 noise 比。
+- 讀不到 Autotest_tool 時用的 EQ1 備用設計值：CORE 0.857 V、PHYIO 1.24 V，跟 All in Test 一致。
+- 測試：`test_noise7`、`test_dcmargin_design`（改之前這兩支是失敗的）。
+
 ## 0.179 繼電器 CH3 自動切輔 6104B C4 訊號：VSTR ↔ PWRDIS（2026-12-18）
 
 12-18 使用者：「Relay ch3 com:6104 ch4 ; nc:vstr; no:pwrdis 這樣對應test id 切換」。
