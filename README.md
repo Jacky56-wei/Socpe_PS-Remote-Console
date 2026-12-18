@@ -11,6 +11,31 @@
 
 ## 更新紀錄
 
+## 0.176 上電 Rise time 修正：VBUS、GPIO 等 VIN ≥ 90 % 之後才判斷；上電前墊高的 rail 用落差、取最後一次穿越（2026-12-14）
+
+使用者：「Rise on 的數值錯誤，是要修正哪個軟體」「rise time 數值錯誤是什麼原因」。
+
+- 實機報告 `TestID4_Power sequence_PJ2_960GB_A1_20261214_3`（Rail 時序整理）：
+  - 數值是本工具 `sequencing.analyze` 在中控電腦算的；All in Test 只負責報告排版，不用改。
+  - 原本算法：標稱電壓的 10 %、90 % 各取「第一次」穿越的時間。上電前 rail 不是 0 V（主機 S5 從 M.2 槽倒灌）就會錯：
+    - VBUS 約 0.4 V、GPIO 約 0.3 V，比 10 % 門檻（0.33／0.18 V）高 →「一開始就高於門檻」→ Rise 空白、次數 0。示波器 P5 量 VBUS Rise 906 µs。
+    - PHYIO 約 0.09 V，貼著 10 % 門檻（0.091 V）→ 雜訊先穿越 → Rise 30.5 ms；PJ2 rail 表「開始 −34 ms、soft-start 38 ms」也跟著錯。
+    - BUSPG 0.1 → 0.3 V 慢慢爬，比 0.18 V 早 340 ms → Rise 343.9 ms。
+- 改法（同示波器 RISE，只改上電）：
+  - t_lo 取 90 % 之前「最後一次」往上穿越 10 % 的時間（`sequencing.last_rise`）。
+  - 上電前位準 ≥ 10 % 門檻的一半 → 10／90 % 改用「上電前位準 → 穩態」的落差。該列備註「上電前已有 x V → Rise 用 x→y V 的 10–90 %」。
+  - 不變：上電時間（Δt，標稱高門檻穿越）、電壓、下電 Fall；一般從 0 V 上來的 rail 結果跟以前一樣。
+- **VBUS、GPIO 等 VIN ≥ 90 % 之後才判斷 Rise**（16:33 使用者：「修改 VBUS、GPIO 的 Rise time 判斷條件，VBUS、GPIO 在 VIN（rail）的 Voltage ≥ 90 % 的條件達成之後，才開始判斷 Rise time」）：
+  - 只看 VIN 到 90 %（標稱 3.3 V × 90 % = 2.97 V）那一刻之後的波形；之前的墊高位準、突波都不算。
+  - 之後有掉到標稱 10 % 以下（例如被放電到 0）→ 照標稱 10／90 %（VBUS 0.33／2.97 V、GPIO 0.18／1.62 V）。
+  - 一直沒掉下去 → 用「VIN 90 % 之後、上升前的最低點 → 穩態」的落差算 10／90 %。
+  - 備註「VIN ≥ 90 %（x ms）之後才判斷 Rise」；抓不到就空白並寫原因。
+  - 其他 rail 照上面的一般判斷。沒有 VIN 波形就不卡。`sequencing.gated_rise`、`GATE_AFTER_REF`。
+- 這份報告的原始波形沒有存（只有圖），要重跑 Test ID 4 才會是新數值。
+- 測試：`tests/test_rise_prebias.py`（新，12 項）：
+  - 一般判斷：VBUS 0.4 V 墊高 → 0.9 ms、Δt 不變；PHYIO 門檻附近雜訊 → 0.07 ms；BUSPG 慢爬＋掉到 0 → < 1.5 ms；乾淨 rail 跟以前一字不差；下電不動；`last_rise` 基本。
+  - VIN 90 %：VBUS 被放電到 0 → 用標稱門檻；VIN 90 % 前的 3 V 突波不算；GPIO 掉到 0 再上；一直沒掉 → 用落差；其他 rail 不卡；沒 VIN 波形不卡。
+
 ## 0.175 Test ID 排程列排版同 PLP-MISC-IO-Lite，加 LOOP（2026-12-18）
 
 12-18 使用者貼 PLP-MISC-IO-Lite 的排程列（接續「要統一」）。
