@@ -133,7 +133,7 @@ def plan_changes(waves, state, plan, model, names=None):
 
 # 0.171（12-18 使用者：「6104B CH4 改成 VSTR（平常）／PWRDIS（Test ID 13）」「設定 V/div 與 Offset，要看得到約 28–31 V」）
 #   輔 C4 開始擷取時檢查一次（capture._c4_view）：看得到就不動（使用者自己調的照他的），看不到才設
-VSTR_SEE = (26.0, 33.0)      # 要看得到的範圍：約 28–31 V 再各放 2 V（U.2 EQ1 27.50–29.39 V、M.2 PJ2 30.10–32.34 V 都在裡面）
+VSTR_SEE = (26.0, 33.0)      # 要看得到的範圍：U.2 EQ1 30.52–32.62 V（0.173 FBS 27k）、M.2 PJ2 30.10–32.34 V 都在裡面
 VSTR_VIEW = (5.0, -17.0)     # 看不到 → 5 V/div、Offset −17 V：畫面 −3～37 V（充電從 0 V 起、放電到底、STR OVP 36 V 都看得到）
 PWRDIS_MIN_DIV = 2.0         # PWRDIS 0 → High 至少要 2 格高（VSTR 的 5 V/div 下 3.3 V 只有 0.7 格，看不清楚）
 

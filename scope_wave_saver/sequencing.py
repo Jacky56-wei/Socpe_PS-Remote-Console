@@ -12,7 +12,7 @@
   · 上升 / 下降時間 = |t_hi − t_lo|；slew rate = (V_hi − V_lo) / (t_hi − t_lo)，V/ms（下電為負值）
   · 邏輯訊號（RSTn、BUSPG）：上 / 下電時間用單一高準位門檻 V（預設 0.7 × 標稱）；slew 一樣用 10 / 90 %
   · 電流（0.171 以前的舊資料 IBUS）：上電 → 峰值、峰值時間、slew = 10 → 90 % 峰值（A/ms）；下電 → 起始電流 90 → 10 %（A/ms）。不排序
-  · VSTR（0.171 起輔 C4，PLP 儲能）：當一般電源 rail（標稱 U.2 28.43／M.2 31.2 V）；Boost 充電要數百 ms，畫面短時常常沒到 90 %
+  · VSTR（0.171 起輔 C4，PLP 儲能）：當一般電源 rail（標稱 U.2 31.55／M.2 31.2 V）；Boost 充電要數百 ms，畫面短時常常沒到 90 %
   · 「上 / 下電時間」= 高門檻穿越（basis="hi"，預設；上電 = power good，下電 = 掉出 power good）或低門檻（basis="lo"）
   · 「順序」編號 = 依上 / 下電時間（最早 = 1）；延遲 = 該時間 − 參考 rail（預設 VIN）的時間
   · 表格列、時序圖（上到下）、時序 CSV：輔機訊號在前（VIN, VBUS, VSTR, BUSPG），再主機（CORE … RSTn）

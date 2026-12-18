@@ -19,9 +19,9 @@ TRIG_NAME = "RSTn"                # 主觸發訊號（預設觸發通道 = 主�
 SIGNAL_ORDER = ("VIN", "VBUS", "VSTR", "IBUS", "PWRDIS", "BUSPG",
                 "CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn")
 LEGACY = {"IBUS"}                 # 舊資料才有的通道名（新擷取不會出現；預設清單不列）
-# VSTR 標稱：U.2 EQ1 28.43 V（SGM41664 FBS 680k／30.1k）；vnom_for 依 VIN 選 DUT（M.2 PJ2 MP5519 31.2 V），見 designref.vstr_design
+# VSTR 標稱：U.2 EQ1 31.55 V（SGM41664 FBS 680k／27k，0.173）；vnom_for 依 VIN 選 DUT（M.2 PJ2 MP5519 31.2 V），見 designref.vstr_design
 VNOM = {"CORE": 0.84, "DDRVPP": 2.5, "GPIO": 1.8, "DDRIO": 1.2, "PHYIO": 1.2, "NFIO": 1.2, "NFCORE": 0.9, "RSTn": 1.8,
-        "VIN": 12.0, "VBUS": 12.0, "BUSPG": 3.3, "VSTR": 28.43, "PWRDIS": 3.3}
+        "VIN": 12.0, "VBUS": 12.0, "BUSPG": 3.3, "VSTR": 31.55, "PWRDIS": 3.3}
 VSTR_SIG = "VSTR"
 # 0.117（12-10 使用者：「PWRDIS 時候 IBUS 改為勾 PWRDIS IO（CH3）」「PWRDIS 頁面說明探棒通道變動」）：
 # Test ID 13 跑的時候輔 6104B C4 的探棒改勾 PWRDIS IO（N6705 CH3 輸出，電壓探棒）→ 名稱 PWRDIS、單位 V、邏輯訊號
@@ -41,7 +41,7 @@ def vnom_for(vin=None, top=None):
     PJ2 M.2 拿來算 10–90 % 門檻：VIN／VBUS／BUSPG／DDRVPP／PHYIO 永遠到不了 90 % → Rail 時序整理整列空白、Δt 對 VIN 算不出來。
     → 照 VIN 標稱選 DUT 設計表（designref.dc_ref：< 6 V = PJ2、否則 EQ1）的 typ 蓋過去；VIN／VBUS 用這個 case ARB 的最高電壓
     （top；Test ID 10 = 這個 margin 準位），沒有 top 用 VIN 標稱。vin 沒給 → 原本的 VNOM。
-    0.171：VSTR 也從 dc_ref 拿（designref 把 PLP 儲能設計值併進去：U.2 EQ1 28.43 V、M.2 PJ2 31.2 V）"""
+    0.171：VSTR 也從 dc_ref 拿（designref 把 PLP 儲能設計值併進去：U.2 EQ1 31.55 V、M.2 PJ2 31.2 V）"""
     out = dict(VNOM)
     if not vin:
         return out

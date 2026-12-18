@@ -205,14 +205,14 @@ PLP_SPEC_FALLBACK_EQ1 = {
     "floor": (5.91, 6.0, 6.09), "rst_fall": (5.91, 6.0, 6.09), "rst_rise": (7.092, 7.2, 7.308), "rst_delay_ms": 22.0,
     "rst_delay_lim": (14.3, 22.0, 30.8),      # release delay（min, typ, max）ms：C_D 2.2 nF × 10⁷，−35 %／+40 %
     "rst_det_delay_ms": None,                 # reset（detect）delay：CR（C491）NC → 沒有外加延遲
-    "hold_ref": (28.06, 20.3, 14.3),          # (負載 W, typ ms, worst ms)：3 A × VBUS_REG 9.35 V（0.171：VSTR 28.43 V、FBS 30.1k）
-    # 0.171 VSTR（輔 C4）：Autotest_tool plpparams.calc(Design() 的 FBS 下電阻改 30.1k)（SGM41664 CV，±1 % R 最差組合）
-    "vstr": (27.495082, 28.427591, 29.386355), "vstr_vref": (28.026538, 28.427591, 28.828645), "strpg": (23.591362, 24.77093),
-    "c_uf": 1800.0, "eff": 88.0, "kc": 0.8, "i_chg": 0.5, "t_chg_ms": 188.46, "str_ovp": 36.0, "cap_v": 35.0,
+    "hold_ref": (28.06, 25.6, 18.1),          # (負載 W, typ ms, worst ms)：3 A × VBUS_REG 9.35 V（0.173：VSTR 31.55 V、FBS 27k）
+    # VSTR（輔 C4）：Autotest_tool plpparams.calc(Design())（SGM41664 FBS 680k／27k、CV，±1 % R 最差組合）
+    "vstr": (30.515525, 31.553148, 32.62004), "vstr_vref": (31.108, 31.553148, 31.998296), "strpg": (26.185185, 27.494444),
+    "c_uf": 1800.0, "eff": 88.0, "kc": 0.8, "i_chg": 0.5, "t_chg_ms": 233.45, "str_ovp": 36.0, "cap_v": 35.0,
 }
-# 0.171（12-18 使用者：「VSTR 標稱：U.2 28.43 V（FBS 680k／30.1k，範圍 27.50–29.39）、M.2 31.2 V」「U.2 hold-up 文字還是舊的 27k」）：
-#   Autotest_tool plpparams.Design() 的 FBS 下電阻預設還是 27k（VSTR 31.55 V；Autotest_tool 不動）→ 本工具算 EQ1 時把下電阻蓋成 30.1k
-EQ1_FBS_B_K = 30.1
+# U.2 EQ1 FBS 下電阻：0.171 曾照 12-18 使用者先給的 30.1k（VSTR 28.43 V）；同一天使用者更正「U2 是上27K」
+#   （EQ1 EVT 線路圖第 16 頁 R247 27K/F，PLP-MISC-IO-Lite 0.6.0 也改回 27k）→ 0.173 改回 27k（= Autotest_tool Design() 預設，VSTR 31.55 V）
+EQ1_FBS_B_K = 27.0
 # 0.119（12-11 使用者：「EQ1 reset ic 有 release delay time／reset delay time，那段也要標記時間出來」）：
 #   R3150 treset（detect output delay）= CR × 10⁷、tdelay（release delay）= CD × 10⁷（DesignSpec_MD/R3150N018A-TR-FE.md p.14／p.17）；
 #   EQ1 線路圖（DesignSpec_MD/EQ1_Circuit_20260717_1_PLP DCN_EVT.md）：CR = C491 NC（NC/100p）、CD = C492 2.2 nF。
@@ -232,9 +232,9 @@ PLP_SPEC_SRC_EQ1 = {
     "rst_det": "R3150N018A treset = CR × 10⁷（p.14）；EQ1 線路圖 C491（CR）NC/100p → 沒上件、沒有外加 reset delay",
     "rst_rel": "R3150N018A tdelay = CD × 10⁷（p.17，−35 %／+40 %）；EQ1 C492（CD）2.2 nF → 22 ms（14.3–30.8 ms）",
     "rst_fall": "R3150N018A −VDET（看 VBUS ↓；Autotest_tool resetprofile U2 Reset H→L）",
-    "hold": "Autotest_tool plpparams（SGM41664 設計組合，FBS 680k／30.1k）：t = ½·C_STR·(VSTR² − VBUS_REG²)·η ／ P；"
-            "C_STR 1800 µF、VSTR 28.43 V、η 88 %；worst = 80 % C、VSTR min、VBUS_REG max（3 A 約 14–20 ms）",
-    "vstr": SGM_DS + " VSTR = V_FBS × (1 ＋ 680k／30.1k)（CV 1.205 V）；Autotest_tool plpparams ±1 % R 最差組合；C_STR 1800 µF／35 V",
+    "hold": "Autotest_tool plpparams（SGM41664 設計組合，FBS 680k／27k）：t = ½·C_STR·(VSTR² − VBUS_REG²)·η ／ P；"
+            "C_STR 1800 µF、VSTR 31.55 V、η 88 %；worst = 80 % C、VSTR min、VBUS_REG max（3 A 約 18–26 ms）",
+    "vstr": SGM_DS + " VSTR = V_FBS × (1 ＋ 680k／27k)（CV 1.205 V；EQ1 線路圖 R246 680K／R247 27K）；Autotest_tool plpparams ±1 % R 最差組合；C_STR 1800 µF／35 V",
     "strpg": "Autotest_tool plpparams：SGM41664 STRPG（V_FBS 1.05／1.0 × FBS 分壓）↑ 充飽、↓ 放電",
     "t_chg": "Autotest_tool plpparams t_chg = t_DLY ＋ t_SS ＋ Boost 充到 STRPG（I_chg 0.5 A 估算）",
     "qpor": SGM_DS + " REG0x10 SYS[5] 預設 0：VIN 回來繼續 Buck 到 VSTR < VBUCK_OFF 才 POR；1 = 離開 Buck、由 VIN 充 CBUS",
@@ -276,14 +276,14 @@ def _tri(x):
 
 
 def _eq1_design(P):
-    """Autotest_tool plpparams.Design()（EQ1 SGM41664）＋ FBS 下電阻 30.1k（0.171；Autotest_tool 預設 27k 不動）"""
+    """Autotest_tool plpparams.Design()（EQ1 SGM41664）；FBS 下電阻 = EQ1_FBS_B_K（0.173 起 27k，同 Autotest_tool 預設）"""
     d = P.Design()
     d.fbs_b = EQ1_FBS_B_K
     return d
 
 
 VSTR_SRC = {"PJ2": "MP5519 FBS 300k／12k（Autotest_tool plpparams，±1 % R 最差組合）",
-            "EQ1": "SGM41664 FBS 680k／30.1k（Autotest_tool plpparams，±1 % R 最差組合）"}
+            "EQ1": "SGM41664 FBS 680k／27k（Autotest_tool plpparams，±1 % R 最差組合）"}
 
 
 def _vstr_items(P, o, d):
@@ -295,8 +295,8 @@ def _vstr_items(P, o, d):
 
 
 def vstr_design(dut):
-    """0.171 VSTR（PLP 儲能電壓）設計值 (min, typ, max) V（±1 % R 最差組合）：PJ2 M.2 MP5519 31.2 V、EQ1 U.2 SGM41664 28.43 V
-    （FBS 680k／30.1k）；Autotest_tool plpparams 讀不到 → 備用值。dut 不是 PJ2／EQ1 → (None, None, None)"""
+    """0.171 VSTR（PLP 儲能電壓）設計值 (min, typ, max) V（±1 % R 最差組合）：PJ2 M.2 MP5519 31.2 V、EQ1 U.2 SGM41664 31.55 V
+    （FBS 680k／27k，0.173）；Autotest_tool plpparams 讀不到 → 備用值。dut 不是 PJ2／EQ1 → (None, None, None)"""
     fb = {"PJ2": PLP_SPEC_FALLBACK, "EQ1": PLP_SPEC_FALLBACK_EQ1}.get(dut)
     if fb is None:
         return (None, None, None)

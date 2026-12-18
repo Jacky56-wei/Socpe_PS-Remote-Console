@@ -58,10 +58,10 @@ class NamesTest(unittest.TestCase):
         self.assertEqual((d["name"], d["kind"]), ("VSTR", "rail"))
 
     def test_vstr_nominal_by_dut(self):
-        """12-18 使用者：「VSTR 標稱：U.2 28.43 V（FBS 680k／30.1k，範圍 27.50–29.39）、M.2 31.2 V；vnom_for 要跟著 VIN 選」"""
-        self.assertAlmostEqual(RL.vnom_for("12")["VSTR"], 28.43, places=2)
+        """VSTR 標稱：U.2 31.55 V（0.173：FBS 680k／27k）、M.2 31.2 V；vnom_for 要跟著 VIN 選"""
+        self.assertAlmostEqual(RL.vnom_for("12")["VSTR"], 31.55, places=2)
         self.assertAlmostEqual(RL.vnom_for("3.3")["VSTR"], 31.2, places=2)
-        self.assertAlmostEqual(RL.VNOM["VSTR"], 28.43, places=2)
+        self.assertAlmostEqual(RL.VNOM["VSTR"], 31.55, places=2)
 
 
 class _Ln:
