@@ -34,7 +34,8 @@ NEAR_PCT = 5.0                    # 注入頻率 ±5 %（至少 ±2 格）找峰
 FFT_SIGS = ("VIN", "VBUS", "BUSPG", "CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn")
 RAILS = ("VBUS", "CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn")   # = vinsv.ID7_RAILS
 ATTEN_REF = "VIN"
-FREQ_DEF = ("Initial/1K/1.5K/2.2K/3.3K/4.7K/6.8K/10K/15K/22K/33K/47K/68K/100K/150K/220K/330K/470K/680K/"
+# 0.170（12-18 使用者：「47K之後加入50/55/58/62/65 Khz test case」）：注入不足 60 mVpp 的分界在 47K–68K 之間；編號接在 29 後面（30–34），原本的編號不變
+FREQ_DEF = ("Initial/1K/1.5K/2.2K/3.3K/4.7K/6.8K/10K/15K/22K/33K/47K/50K/55K/58K/62K/65K/68K/100K/150K/220K/330K/470K/680K/"
             "1M/1.5M/2.2M/3.3M/4.7M/6.8M/10M/13M/15M/18M/20M")
 WL_NAME = "Seq Write 128K QD32"   # All in Test ID7_WL_FALLBACK（EQ1 Excel「Sequential Write script」）
 WL_OUT = "/tmp/u2_id7_wl.json"
@@ -1549,7 +1550,7 @@ def result_for_report(n7):
 
 
 def results_from_caps(caps):
-    """各次 info.json 的 noise7 → results（照 case 編號、序號排；同一個 case 跑多輪 → 每輪一列）"""
+    """各次 info.json 的 noise7 → results（照頻率、序號排：50K–65K 編號是 30–34，要接在 47K 後面；同一個 case 跑多輪 → 每輪一列）"""
     out, after = [], {js.get("seq"): js.get("nvme_after") for js in caps or []}
     for js in caps or []:
         n7 = js.get("noise7")
@@ -1560,7 +1561,7 @@ def results_from_caps(caps):
             if r.get("pre") is None and a and a.get("result"):              # 0.168 以前沒有這一步 → 上一個頻點關 noise 後那次（隔約 1 s）
                 r["pre"] = f"{a['result']} {a.get('link') or ''}".strip() + "（上一個頻點結束時）"
             out.append((n7.get("case") if n7.get("case") is not None else 999, js.get("seq") or 0, r))
-    return [r for _c, _s, r in sorted(out, key=lambda x: (int(x[0]) if str(x[0]).isdigit() else 999, x[1]))]
+    return [r for _c, _s, r in sorted(out, key=lambda x: (x[2].get("freq_hz") or 0.0, int(x[0]) if str(x[0]).isdigit() else 999, x[1]))]
 
 
 def ssd_heat(nv):
