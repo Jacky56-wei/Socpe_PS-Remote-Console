@@ -42,7 +42,7 @@ SOURCE = {"CORE": "RT5147 Buck3 · P_SOCCORE_0V75", "PHYIO": "RT5147 Buck2 · P_
           "NFCORE": "RT5147 Buck1 · P_NFVCC_2V5", "NFIO": "U502 TPS62826 · P_NFVCCQ_1V2，EN←NFCORE",
           "GPIO": "U503 TPS62826 · P_1V8，EN←P_SB", "VIN": "M.2 3.3 V ±5 %",
           "RSTn": "RT5147 nRESET：CORE POK ＋ 8 ms", "VBUS": "MP5519 PLP", "BUSPG": "MP5519 PG",
-          "VSTR": "MP5519 STRG 儲能（Boost → C_STR 560 µF，31.2 V）"}
+          "VSTR": "MP5519 STRG 儲能（Boost → C_STR 10 顆 560／470 µF 依容量，31.2 V）"}
 ORDER = ("VIN", "CORE", "PHYIO", "DDRVPP", "DDRIO", "NFCORE", "NFIO", "GPIO", "RSTn")
 TPS_DELAY_MS = 0.25          # TPS62826 tSS 1.25 ms 含約 250 µs EN 延遲 → 斜坡從 EN 後 0.25 ms 開始
 
@@ -205,14 +205,14 @@ PLP_SPEC_FALLBACK_EQ1 = {
     "floor": (5.91, 6.0, 6.09), "rst_fall": (5.91, 6.0, 6.09), "rst_rise": (7.092, 7.2, 7.308), "rst_delay_ms": 22.0,
     "rst_delay_lim": (14.3, 22.0, 30.8),      # release delay（min, typ, max）ms：C_D 2.2 nF × 10⁷，−35 %／+40 %
     "rst_det_delay_ms": None,                 # reset（detect）delay：CR（C491）NC → 沒有外加延遲
-    "hold_ref": (28.06, 20.3, 14.3),          # (負載 W, typ ms, worst ms)：3 A × VBUS_REG 9.35 V（0.171：VSTR 28.43 V、FBS 30.1k）
-    # 0.171 VSTR（輔 C4）：Autotest_tool plpparams.calc(Design() 的 FBS 下電阻改 30.1k)（SGM41664 CV，±1 % R 最差組合）
-    "vstr": (27.495082, 28.427591, 29.386355), "vstr_vref": (28.026538, 28.427591, 28.828645), "strpg": (23.591362, 24.77093),
-    "c_uf": 1800.0, "eff": 88.0, "kc": 0.8, "i_chg": 0.5, "t_chg_ms": 188.46, "str_ovp": 36.0, "cap_v": 35.0,
+    "hold_ref": (28.06, 25.6, 18.1),          # (負載 W, typ ms, worst ms)：3 A × VBUS_REG 9.35 V（0.173：VSTR 31.55 V、FBS 27k）
+    # VSTR（輔 C4）：Autotest_tool plpparams.calc(Design())（SGM41664 FBS 680k／27k、CV，±1 % R 最差組合）
+    "vstr": (30.515525, 31.553148, 32.62004), "vstr_vref": (31.108, 31.553148, 31.998296), "strpg": (26.185185, 27.494444),
+    "c_uf": 1800.0, "eff": 88.0, "kc": 0.8, "i_chg": 0.5, "t_chg_ms": 233.45, "str_ovp": 36.0, "cap_v": 35.0,
 }
-# 0.171（12-18 使用者：「VSTR 標稱：U.2 28.43 V（FBS 680k／30.1k，範圍 27.50–29.39）、M.2 31.2 V」「U.2 hold-up 文字還是舊的 27k」）：
-#   Autotest_tool plpparams.Design() 的 FBS 下電阻預設還是 27k（VSTR 31.55 V；Autotest_tool 不動）→ 本工具算 EQ1 時把下電阻蓋成 30.1k
-EQ1_FBS_B_K = 30.1
+# U.2 EQ1 FBS 下電阻：0.171 曾照 12-18 使用者先給的 30.1k（VSTR 28.43 V）；同一天使用者更正「U2 是上27K」
+#   （EQ1 EVT 線路圖第 16 頁 R247 27K/F，PLP-MISC-IO-Lite 0.6.0 也改回 27k）→ 0.173 改回 27k（= Autotest_tool Design() 預設，VSTR 31.55 V）
+EQ1_FBS_B_K = 27.0
 # 0.119（12-11 使用者：「EQ1 reset ic 有 release delay time／reset delay time，那段也要標記時間出來」）：
 #   R3150 treset（detect output delay）= CR × 10⁷、tdelay（release delay）= CD × 10⁷（DesignSpec_MD/R3150N018A-TR-FE.md p.14／p.17）；
 #   EQ1 線路圖（DesignSpec_MD/EQ1_Circuit_20260717_1_PLP DCN_EVT.md）：CR = C491 NC（NC/100p）、CD = C492 2.2 nF。
@@ -232,9 +232,9 @@ PLP_SPEC_SRC_EQ1 = {
     "rst_det": "R3150N018A treset = CR × 10⁷（p.14）；EQ1 線路圖 C491（CR）NC/100p → 沒上件、沒有外加 reset delay",
     "rst_rel": "R3150N018A tdelay = CD × 10⁷（p.17，−35 %／+40 %）；EQ1 C492（CD）2.2 nF → 22 ms（14.3–30.8 ms）",
     "rst_fall": "R3150N018A −VDET（看 VBUS ↓；Autotest_tool resetprofile U2 Reset H→L）",
-    "hold": "Autotest_tool plpparams（SGM41664 設計組合，FBS 680k／30.1k）：t = ½·C_STR·(VSTR² − VBUS_REG²)·η ／ P；"
-            "C_STR 1800 µF、VSTR 28.43 V、η 88 %；worst = 80 % C、VSTR min、VBUS_REG max（3 A 約 14–20 ms）",
-    "vstr": SGM_DS + " VSTR = V_FBS × (1 ＋ 680k／30.1k)（CV 1.205 V）；Autotest_tool plpparams ±1 % R 最差組合；C_STR 1800 µF／35 V",
+    "hold": "Autotest_tool plpparams（SGM41664 設計組合，FBS 680k／27k）：t = ½·C_STR·(VSTR² − VBUS_REG²)·η ／ P；"
+            "C_STR 1800 µF、VSTR 31.55 V、η 88 %；worst = 80 % C、VSTR min、VBUS_REG max（3 A 約 18–26 ms）",
+    "vstr": SGM_DS + " VSTR = V_FBS × (1 ＋ 680k／27k)（CV 1.205 V；EQ1 線路圖 R246 680K／R247 27K）；Autotest_tool plpparams ±1 % R 最差組合；C_STR 1800 µF／35 V",
     "strpg": "Autotest_tool plpparams：SGM41664 STRPG（V_FBS 1.05／1.0 × FBS 分壓）↑ 充飽、↓ 放電",
     "t_chg": "Autotest_tool plpparams t_chg = t_DLY ＋ t_SS ＋ Boost 充到 STRPG（I_chg 0.5 A 估算）",
     "qpor": SGM_DS + " REG0x10 SYS[5] 預設 0：VIN 回來繼續 Buck 到 VSTR < VBUCK_OFF 才 POR；1 = 離開 Buck、由 VIN 充 CBUS",
@@ -276,14 +276,14 @@ def _tri(x):
 
 
 def _eq1_design(P):
-    """Autotest_tool plpparams.Design()（EQ1 SGM41664）＋ FBS 下電阻 30.1k（0.171；Autotest_tool 預設 27k 不動）"""
+    """Autotest_tool plpparams.Design()（EQ1 SGM41664）；FBS 下電阻 = EQ1_FBS_B_K（0.173 起 27k，同 Autotest_tool 預設）"""
     d = P.Design()
     d.fbs_b = EQ1_FBS_B_K
     return d
 
 
 VSTR_SRC = {"PJ2": "MP5519 FBS 300k／12k（Autotest_tool plpparams，±1 % R 最差組合）",
-            "EQ1": "SGM41664 FBS 680k／30.1k（Autotest_tool plpparams，±1 % R 最差組合）"}
+            "EQ1": "SGM41664 FBS 680k／27k（Autotest_tool plpparams，±1 % R 最差組合）"}
 
 
 def _vstr_items(P, o, d):
@@ -295,8 +295,8 @@ def _vstr_items(P, o, d):
 
 
 def vstr_design(dut):
-    """0.171 VSTR（PLP 儲能電壓）設計值 (min, typ, max) V（±1 % R 最差組合）：PJ2 M.2 MP5519 31.2 V、EQ1 U.2 SGM41664 28.43 V
-    （FBS 680k／30.1k）；Autotest_tool plpparams 讀不到 → 備用值。dut 不是 PJ2／EQ1 → (None, None, None)"""
+    """0.171 VSTR（PLP 儲能電壓）設計值 (min, typ, max) V（±1 % R 最差組合）：PJ2 M.2 MP5519 31.2 V、EQ1 U.2 SGM41664 31.55 V
+    （FBS 680k／27k，0.173）；Autotest_tool plpparams 讀不到 → 備用值。dut 不是 PJ2／EQ1 → (None, None, None)"""
     fb = {"PJ2": PLP_SPEC_FALLBACK, "EQ1": PLP_SPEC_FALLBACK_EQ1}.get(dut)
     if fb is None:
         return (None, None, None)
@@ -387,12 +387,52 @@ def uvlo_span(sp):
     return (lo if lo is not None else ty), (hi if hi is not None else ty)
 
 
-def plp_spec(vin=None, dut=None):
+# 0.173（12-18 使用者上傳 PJ2-GW3T84P_V4A_0605_Final.pdf）：p.1 HV_STORAGE 儲能電容 EC1–EC10 共 10 顆，
+#   容量表「56uF：4TB、960GB」「47uF：2TB、480GB、240GB」→ C_STR 依 DUT 容量：560 µF 或 470 µF。
+#   Autotest_tool m2_mp_design() 固定 560 µF（Autotest_tool 不動）→ 本工具算 PJ2 時依容量蓋掉
+PJ2_CSTR_UF = {"56": 560.0, "47": 470.0}
+PJ2_CSTR_SRC = ("PJ2-GW3T84P_V4A_0605_Final p.1：HV_STORAGE EC1–EC10 ×10 顆，56 µF／35 V（4TB、960GB）、"
+                "47 µF／35 V（2TB、480GB、240GB）")
+
+
+def cap_gb(x):
+    """DUT 容量 → GB（十進位）：bytes 數字（NVMe 讀回 capacity_b）或文字「960GB」「0.96 TB」「3.84 TB」；讀不出來 → None"""
+    if x is None or x == "":
+        return None
+    if isinstance(x, (int, float)):
+        v = float(x)
+        return v / 1e9 if v > 1e6 else (v if v > 0 else None)
+    import re
+    m = re.search(r"([\d.]+)\s*(TB|T|GB|G)\b", str(x).replace(",", ""), re.I)
+    if not m:
+        m2 = re.fullmatch(r"\s*(\d{7,})\s*(bytes?)?\s*", str(x).replace(",", ""))
+        return float(m2.group(1)) / 1e9 if m2 else None
+    v = float(m.group(1))
+    return v * 1000.0 if m.group(2).upper().startswith("T") else v
+
+
+def pj2_cstr(cap=None):
+    """PJ2 C_STR（µF）依 DUT 容量 → (µF, 說明)：240GB／480GB／2TB = 10 × 47 µF；960GB／4TB = 10 × 56 µF；
+    容量不明 → 560 µF（960GB／4TB 那組，同 Autotest_tool m2_mp_design），說明寫「容量不明」"""
+    g = cap_gb(cap)
+    if g is None:
+        return PJ2_CSTR_UF["56"], "容量不明，用 960GB／4TB 的 10 × 56 µF"
+    if g < 700 or 1500 <= g < 3000:             # 240GB、480GB、2TB（含 1.92 TB）
+        return PJ2_CSTR_UF["47"], f"{_cap_txt(g)} → 10 × 47 µF"
+    return PJ2_CSTR_UF["56"], f"{_cap_txt(g)} → 10 × 56 µF"
+
+
+def _cap_txt(g):
+    return f"{g / 1000:.3g} TB" if g >= 1000 else f"{g:.0f} GB"
+
+
+def plp_spec(vin=None, dut=None, cap=None):
     """PLP／Reset spec → dict（det／reg／rel／hyst：(min, typ, max) V；tpor_ms、dvdt_ms：typ；uvlo_r／uvlo_f、floor、
     rst_rise、rst_fall：(min, typ, max) V（DS 沒給的是 None）；rst_node：RSTn 門檻看哪個點（0.119 起 PJ2、EQ1 都是 VBUS：
     RT5147 AVIN 接 VBUS、R3150 看 VBUS）；rst_delay_ms：VBUS 過拉 high 門檻 typ → RSTn ↑ 的設計延遲（只有 EQ1 R3150 有）；
     hold(p_w) → (typ, worst) ms；names（表格名稱）；recover（VIN 回來怎麼接回）；src；fallback）。
-    PJ2 = M.2 3.3 V（MP5519＋RT5147 nRESET）；EQ1 = U.2 12 V（SGM41664＋R3150N018A，0.117）；其他 → None"""
+    PJ2 = M.2 3.3 V（MP5519＋RT5147 nRESET）；EQ1 = U.2 12 V（SGM41664＋R3150N018A，0.117）；其他 → None。
+    0.173：cap = DUT 容量（手動欄位文字或 NVMe 讀回 bytes）→ PJ2 C_STR 560／470 µF（pj2_cstr），hold-up、C_est 都跟著"""
     key = dut or dc_dut(vin)
     if key == "EQ1":
         return _plp_spec_eq1()
@@ -400,20 +440,32 @@ def plp_spec(vin=None, dut=None):
         return None
     sp = {k: v for k, v in PLP_SPEC_FALLBACK.items()}
     sp["fallback"] = True
+    c_uf, c_note = pj2_cstr(cap)                # 0.173：C_STR 依容量（線路圖 EC1–EC10）
+    k_c = c_uf / PLP_SPEC_FALLBACK["c_uf"]
+    sp["c_uf"], sp["c_note"] = c_uf, c_note
+    sp["hold_ref"] = (PLP_SPEC_FALLBACK["hold_ref"][0], round(PLP_SPEC_FALLBACK["hold_ref"][1] * k_c, 1),
+                      round(PLP_SPEC_FALLBACK["hold_ref"][2] * k_c, 1))
+    t0 = PLP_SPEC_FALLBACK["tpor_ms"] + PLP_SPEC_FALLBACK["dvdt_ms"]         # 備用值：t_chg 只有 Boost 充電那段跟 C 成正比
+    sp["t_chg_ms"] = round(t0 + (PLP_SPEC_FALLBACK["t_chg_ms"] - t0) * k_c, 2)
     calc = []                                  # Autotest_tool plpparams 可用 → [fn(p_w) → (typ, worst)]
+
+    def _pj2(P):
+        d = P.m2_mp_design()
+        d.cap_uf = c_uf
+        return d
     try:
         from u2core import plpparams as P
-        o = P.calc(P.m2_mp_design())
+        o = P.calc(_pj2(P))
         sp.update(det=_tri(o["det_w"]), reg=_tri(o["reg_w"]), rel=_tri(o["rel_w"]),
                   tpor_ms=round(float(o["tdly"]), 3), dvdt_ms=round(float(o["tss"]), 3), fallback=False)
-        sp.update(_vstr_items(P, o, P.m2_mp_design()))
+        sp.update(_vstr_items(P, o, _pj2(P)))
         for r in P.MP_DS_ROWS:
             if "VIN UVLO" in r[0] and "/" in r[1]:
                 lo, ty, hi = ([float(x) for x in str(c).split("/")] for c in r[1:4])
                 sp["mp_uvlo_r"], sp["mp_uvlo_f"] = (lo[0], ty[0], hi[0]), (lo[1], ty[1], hi[1])
 
         def _hold_at(p_w):
-            d = P.m2_mp_design()
+            d = _pj2(P)
             d.ibus_src, d.ibus = "手動", float(p_w) / P.calc_reg_typ(d)
             oo = P.calc(d)
             return round(float(oo["hold"]), 1), round(float(oo["hold_w"]), 1)
@@ -442,8 +494,11 @@ def plp_spec(vin=None, dut=None):
     #   12-11「PJ2 reset 輸出不確定有無 release/reset delay」→ 兩段時間照量（VBUS 過門檻 typ → RSTn），只記錄、不判。
     sp["rst_node"], sp["rst_delay_ms"] = "VBUS", None
     sp["rst_det_note"], sp["rst_rel_note"] = PJ2_RST_DET_NOTE, PJ2_RST_REL_NOTE     # delay 照量、只記錄
-    sp["hold"] = _hold_fn(calc, PLP_SPEC_FALLBACK["hold_ref"])
+    sp["hold"] = _hold_fn(calc, sp["hold_ref"])
     sp["src"] = dict(PLP_SPEC_SRC)
+    sp["src"]["hold"] = sp["src"]["hold"].replace("C_STR 560 µF", f"C_STR {c_uf:g} µF（{c_note}）")
+    sp["src"]["vstr"] = sp["src"]["vstr"].replace("C_STR 560 µF／35 V", f"C_STR {c_uf:g} µF／35 V（{c_note}）")
+    sp["src"]["cstr"] = PJ2_CSTR_SRC
     return _finish(sp, "PJ2")
 
 

@@ -390,7 +390,7 @@ def guide_sections(cfg, relay=None):
         sl.append("C4 探棒從 VSTR 改勾 PWRDIS IO（電壓探棒，N6705 PWRDIS 通道的輸出）；程式自動確認 C4 開著、通道名稱＋Label 改 PWRDIS，"
                   "跑完名稱自動改回 VSTR（通道照開）；探棒要夾回 VSTR")
     else:
-        sl.append("C4 = VSTR（電壓探棒，PLP 儲能電壓 U.2 約 28.4 V、M.2 約 31.2 V）：通道常開；開始擷取時刻度看不到 26–33 V → "
+        sl.append("C4 = VSTR（電壓探棒，PLP 儲能電壓 U.2 約 31.6 V、M.2 約 31.2 V）：通道常開；開始擷取時刻度看不到 26–33 V → "
                   "程式自動設 5 V/div、Offset −17 V（畫面 −3～37 V）")
     out.append(("3. 輔示波器 HDO6104B（SLAVE，USB 接中控 PC）", sl))
     out.append(("4. 主 → 輔觸發同步（BNC）",

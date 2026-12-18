@@ -420,7 +420,7 @@ class BrownoutCaseTableTest(unittest.TestCase):
         self.assertEqual(r[4], "✓ 接手；符合 SYS[5]=0（續 Buck 到放完）")
         self.assertEqual(rows["Case 8 Dip 7.5V 10ms"][1], "7.50 V × 10 ms")
         self.assertEqual(rows["Case 8 Dip 7.5V 10ms"][4], "✓ 接手；符合 SYS[5]=1（VIN 回來就接回）")
-        self.assertIn("≥ 設計撐住 typ 20 ms", rows["Case 9 Dip 7.5V 300ms"][2])   # 0.171：VSTR 28.43 V（FBS 30.1k）→ 3 A 約 14–20 ms
+        self.assertIn("≥ 設計撐住 typ 26 ms", rows["Case 9 Dip 7.5V 300ms"][2])   # 0.173：VSTR 31.55 V（FBS 27k）→ 3 A 約 18–26 ms
         self.assertIn(("", "Brownout SYS[5] 判讀", "VIN 在撐住時間內回來的 dip：reset 1 次、沒 reset 1 次（SYS[5] 行為不一致，看各 case）"), kp)
 
     def test_qpor_00_rebuck(self):

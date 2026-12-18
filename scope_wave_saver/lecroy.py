@@ -387,7 +387,7 @@ def sim_steady_waves(model, steady=None, noise=None, rng=None, n=200000):
     win = max(200.0 / f, 50e-6) if f and f > 100e3 else 20e-3
     t = np.linspace(-win / 2, win / 2, n)
     out = {}
-    if "VSTR" in VNOM:                                               # 0.171：VSTR 標稱照 DUT（U.2 28.43、M.2 31.2）
+    if "VSTR" in VNOM:                                               # 0.171：VSTR 標稱照 DUT（U.2 31.55、M.2 31.2）
         from .rails import vnom_for
         VNOM["VSTR"] = vnom_for(vin).get("VSTR", VNOM["VSTR"])
     for i, nm in enumerate(NAMES[model]):
@@ -629,11 +629,11 @@ def sim_arb_waves(tp, vp, rng=None, t0=-2e-3, t1=8e-3, n=10000, trig=None):
     sig["VIN"] = np.interp(ta, tp, vp)
     sig["VBUS"] = 0.99 * np.interp(ta - 0.25e-3, tp, vp)
     sig["BUSPG"] = VNOM["BUSPG"] * state("BUSPG")
-    try:                                                 # 0.171：輔 C4 VSTR（標稱照 DUT：U.2 28.43、M.2 31.2）
+    try:                                                 # 0.171：輔 C4 VSTR（標稱照 DUT：U.2 31.55、M.2 31.2）
         from .rails import vnom_for
-        v_str = float(vnom_for(top).get("VSTR") or VNOM.get("VSTR", 28.43))
+        v_str = float(vnom_for(top).get("VSTR") or VNOM.get("VSTR", 31.55))
     except Exception:  # noqa: BLE001
-        v_str = float(VNOM.get("VSTR", 28.43))
+        v_str = float(VNOM.get("VSTR", 31.55))
     sig["VSTR"] = _sim_vstr(t, state("BUSPG"), v_str, v_str if st else 0.0)
     out = {m: {i + 1: (t, sig.get(nm, np.zeros(n))) for i, nm in enumerate(NAMES[m])} for m in ("8208HD", "6104B")}
     return out, t_trig

@@ -849,6 +849,19 @@ def _run_vin(caps):
     return None
 
 
+def _run_cap(caps):
+    """0.173：這輪 DUT 容量（PJ2 C_STR 依容量）：擷取時記在 plp 的 dut_cap（手動欄位或 NVMe 讀回）→ 沒有就用 NVMe 認碟的容量"""
+    for js in caps:
+        c = (js.get("plp") or {}).get("dut_cap")
+        if c not in (None, ""):
+            return c
+    for js in caps:
+        for d in ((js.get("nvme") or {}).get("drives") or []):
+            if d.get("capacity_b"):
+                return d["capacity_b"]
+    return None
+
+
 def _tri_txt(r, nd=3, unit="V"):
     return "／".join("—" if x is None else f"{x:.{nd}f}" for x in r) + f" {unit}"
 
@@ -891,7 +904,7 @@ def mp5519_tables(caps, sp=None):
     """各次 info.json 的 plp（capture._plp_events）＋ brownout → PLP IC 實測／spec 對比表（＋ Test ID 12 各 case 預期 vs 實測）。
     0.117：M.2 = PJ2 MP5519、U.2 = EQ1 SGM41664（名稱、門檻照 designref.plp_spec）。→ (tables, key_points)；沒有實測 → ([], [])"""
     from . import designref as DR
-    sp = sp or DR.plp_spec(_run_vin(caps))
+    sp = sp or DR.plp_spec(_run_vin(caps), cap=_run_cap(caps))
     if not sp:
         return [], []
     src = sp["src"]
@@ -1002,7 +1015,8 @@ def _vstr_rows(P, sp, add, rows):
         if x:
             ce.append((lab, x))
     if c_uf:
-        spec = f"≥ {c_uf * kc:.0f} µF（C_STR {c_uf:g} µF、−{(1 - kc) * 100:.0f} %）"
+        spec = (f"≥ {c_uf * kc:.0f} µF（C_STR {c_uf:g} µF、−{(1 - kc) * 100:.0f} %"
+                + (f"；{sp['c_note']}" if sp.get("c_note") else "") + "）")
         how = ("C = 2·P·t ／（η·(VSTR 斷電前² − VSTR 放完²)）：P = N6705 VIN 讀回負載、t = PLP 撐住時間、η 88 %"
                "（同 Autotest_tool plpflows C_est 算法，VSTR 用實測頭尾）")
         if ce:
@@ -1713,7 +1727,7 @@ def spec_tables(caps):
     0.117 有 rail 實測點 = rail 電壓／上電時序表；M.2 對 PJ2（MP5519、RT5147）、U.2 對 EQ1（SGM41664、R3150、EQ1 Power IC）；
     0.140 有 RSTn 波形 = RSTn VIH／VIL、release／reset delay 表（Test ID 5 一定有）"""
     from . import designref as DR
-    sp = DR.plp_spec(_run_vin(caps))
+    sp = DR.plp_spec(_run_vin(caps), cap=_run_cap(caps))     # 0.173：PJ2 C_STR 依容量
     if not sp:
         return [], []
     tables, kp = [], []

@@ -344,7 +344,8 @@ class WaveSaverUI(tk.Tk):
                                   "每次 ⚡ ARB＋擷取 也會畫一張存進整輪資料夾（接線圖.svg），HTML 報告「測試環境照片」第一張就是它，"
                                   "「加入實測環境圖…」加的實拍照片接在後面。")
         self.Tip(self.ent_dut["dut_model"], "案子／型號（例 PJ2、EQ1），帶進報告表頭「受測裝置」")
-        self.Tip(self.ent_dut["dut_cap"], "容量（例 960G、32T），帶進報告表頭「受測裝置」")
+        self.Tip(self.ent_dut["dut_cap"], "容量（例 960G、32T），帶進報告表頭「受測裝置」；PJ2 的 PLP 設計值依容量選儲能電容"
+                 "（960G／4T 10 × 56 µF、240G／480G／2T 10 × 47 µF），空白用認碟讀到的容量")
         self.Tip(self.ent_dut["dut_rev"], "PCBA 版本（例 A1；下拉讀 All in Test 的 pcba_matrix，也可以手打）")
 
     def dut_manual(self):

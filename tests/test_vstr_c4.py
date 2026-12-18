@@ -2,7 +2,8 @@
 """0.171（2026-12-18 使用者：「ScopeWave 的 6104B CH4 改成 VSTR（平常）／PWRDIS（Test ID 13），不再量 IBUS」
 「然後評估VSTR 在各項目能比對哪些參考資訊」「12根訊號 IBUS 改為VSTR or pwrdis」）
 
-· VSTR 設計值：U.2 EQ1 28.43 V（FBS 680k／30.1k，27.50–29.39）、M.2 PJ2 31.2 V；U.2 hold-up 3 A 約 14–20 ms
+· VSTR 設計值：U.2 EQ1 31.55 V（0.173 起 FBS 680k／27k，30.52–32.62；0.171–0.172 曾用 30.1k／28.43 V）、M.2 PJ2 31.2 V；
+  U.2 hold-up 3 A 約 18–26 ms
 · PLP 設計 hold-up 的負載：IBUS 拿掉 → N6705 VIN 通道讀回（vinload）；讀不到寫原因、不亂算
 · Test ID 12 Brown-out：VSTR 放電最低值、VSTR 回復時間；PLP 對比表加 VSTR 列、儲能電容估算
 · 輔 C4 刻度：VSTR 看得到 26–33 V（autorange.c4_view）；合併圖 VSTR 放下面小圖；波形完整檢查不判 VSTR
@@ -29,6 +30,7 @@ from scope_wave_saver import vinload as VL  # noqa: E402
 from scope_wave_saver import wavecheck as WC  # noqa: E402
 
 C_UF, ETA = 1800.0, 0.88
+V_U2, STRPG_U2 = 31.55, 27.49           # U.2 EQ1 VSTR typ、STRPG ↑（0.173：FBS 680k／27k）
 
 
 def _vstr_dis(v0, p_w, t_s, c_uf=C_UF):
@@ -43,9 +45,9 @@ def _brownout_u2(dip_s=0.010, p_w=28.0, i_chg=0.5, n=40000):
     vin = np.where((t >= 0) & (t < dip_s), 7.5, 12.0)
     pg = np.where((t >= 0.05e-3) & (t < dip_s + 1e-3), 0.0, 3.3)
     vbus = np.where((t >= 0.05e-3) & (t < dip_s), 9.35, np.where((t >= 0) & (t < 0.05e-3), 9.0, 12.0))
-    v_lo = float(_vstr_dis(28.43, p_w, dip_s))
+    v_lo = float(_vstr_dis(V_U2, p_w, dip_s))
     rec = v_lo + (t - dip_s) * 1e3 * (i_chg / (C_UF * 1e-6)) * 1e-3
-    vstr = np.where(t < 0, 28.43, np.where(t < dip_s, _vstr_dis(28.43, p_w, t), np.minimum(28.43, rec)))
+    vstr = np.where(t < 0, V_U2, np.where(t < dip_s, _vstr_dis(V_U2, p_w, t), np.minimum(V_U2, rec)))
     return t, vin, vbus, pg, vstr, v_lo
 
 
@@ -53,8 +55,8 @@ def _poweroff_u2(p_w=28.0, n=40000):
     """U.2 斷電：VIN 12 → 0 V；BUSPG ↓ → VBUS 穩壓 9.35 V 直到 VSTR 放到 9.6 V（Buck 撐不住）→ VBUS 垮掉"""
     t = np.linspace(-0.01, 0.06, n)
     vin = np.where(t < 0, 12.0, 0.0)
-    vstr = np.where(t < 0, 28.43, _vstr_dis(28.43, p_w, t))
-    t_end = ETA * C_UF * 1e-6 * (28.43 ** 2 - 9.6 ** 2) / (2 * p_w)
+    vstr = np.where(t < 0, V_U2, _vstr_dis(V_U2, p_w, t))
+    t_end = ETA * C_UF * 1e-6 * (V_U2 ** 2 - 9.6 ** 2) / (2 * p_w)
     vbus = np.where(t < 0, 12.0, np.where(t < t_end, 9.35, np.clip(9.35 - (t - t_end) * 2e3, 0, None)))
     pg = np.where(t < 0.05e-3, 3.3, 0.0)
     return t, vin, vbus, pg, vstr, t_end
@@ -62,33 +64,44 @@ def _poweroff_u2(p_w=28.0, n=40000):
 
 class DesignTest(unittest.TestCase):
     def test_vstr_design(self):
-        """12-18 使用者：「VSTR 標稱：U.2 28.43 V（FBS 680k／30.1k，範圍 27.50–29.39）、M.2 31.2 V」"""
+        """0.173：U.2 FBS 680k／27k（12-18 使用者更正「U2 是上27K」；EQ1 線路圖 R247 27K）→ 31.55 V（30.52–32.62）；M.2 31.2 V"""
         lo, ty, hi = DR.vstr_design("EQ1")
-        self.assertAlmostEqual(ty, 28.43, places=2)
-        self.assertAlmostEqual(lo, 27.50, places=2)
-        self.assertAlmostEqual(hi, 29.39, places=2)
+        self.assertAlmostEqual(ty, 31.55, places=2)
+        self.assertAlmostEqual(lo, 30.52, places=2)
+        self.assertAlmostEqual(hi, 32.62, places=2)
         self.assertAlmostEqual(DR.vstr_design("PJ2")[1], 31.2, places=2)
         self.assertEqual(DR.vstr_design("X"), (None, None, None))
         ref = DR.dc_ref(12)
-        self.assertAlmostEqual(ref["volt"]["VSTR"][0], 28.43, places=2)       # dc_ref 是 (typ, min, max)
-        self.assertIn("30.1k", ref["src"])
+        self.assertAlmostEqual(ref["volt"]["VSTR"][0], 31.55, places=2)       # dc_ref 是 (typ, min, max)
+        self.assertIn("680k／27k", ref["src"])
+        self.assertNotIn("30.1k", ref["src"])
 
     def test_eq1_holdup_text_and_value(self):
-        """「U.2 hold-up 文字還是舊的 27k（VSTR 31.6 V、約 18–26 ms）：改為 28.43 V、約 14–20 ms（3 A、1800 µF）」"""
+        """0.173：U.2 FBS 改回 27k → VSTR 31.55 V、3 A 約 18–26 ms（1800 µF）；0.171–0.172 的 30.1k（28.43 V、14–20 ms）不再出現"""
         sp = DR.plp_spec(12)
         typ, worst = sp["hold"](3.0 * 9.3533)
-        self.assertAlmostEqual(typ, 20.3, delta=0.15)
-        self.assertAlmostEqual(worst, 14.3, delta=0.15)
-        self.assertIn("28.43 V", sp["src"]["hold"])
-        self.assertIn("14–20 ms", sp["src"]["hold"])
-        self.assertNotIn("31.6", sp["src"]["hold"])
-        self.assertEqual(DR.PLP_SPEC_FALLBACK_EQ1["hold_ref"], (28.06, 20.3, 14.3))
-        self.assertAlmostEqual(sp["vstr"][1], 28.43, places=2)
+        self.assertAlmostEqual(typ, 25.6, delta=0.15)
+        self.assertAlmostEqual(worst, 18.1, delta=0.15)
+        self.assertIn("31.55 V", sp["src"]["hold"])
+        self.assertIn("18–26 ms", sp["src"]["hold"])
+        self.assertNotIn("28.43", sp["src"]["hold"] + sp["src"]["vstr"])
+        self.assertEqual(DR.PLP_SPEC_FALLBACK_EQ1["hold_ref"], (28.06, 25.6, 18.1))
+        self.assertAlmostEqual(sp["vstr"][1], 31.55, places=2)
+        self.assertEqual(sp["strpg"], (26.185185, 27.494444))
         self.assertEqual(sp["c_uf"], 1800.0)
         from scope_wave_saver import arbtpl as T
         u2_case8 = next(x for x in T.ID12_EXTRA if x[0] == 8)[4]["U2"]
-        self.assertIn("14–20 ms", u2_case8)
-        self.assertNotIn("18–26", u2_case8)
+        self.assertIn("18–26 ms", u2_case8)
+        self.assertNotIn("14–20", u2_case8)
+
+    def test_eq1_fallback_matches_tool(self):
+        """備用值（讀不到 Autotest_tool 時用）跟 Autotest_tool 算的一樣（27k）"""
+        fb = DR.PLP_SPEC_FALLBACK_EQ1
+        sp = DR.plp_spec(12)
+        for k in ("vstr", "vstr_vref", "strpg"):
+            for a, b in zip(fb[k], sp[k]):
+                self.assertAlmostEqual(a, b, places=4, msg=k)
+        self.assertAlmostEqual(fb["t_chg_ms"], sp["t_chg_ms"], delta=0.05)
 
     def test_estimators(self):
         self.assertAlmostEqual(DR.c_est_uf(28.06, 20.34, 28.43, 9.3533), 1800, delta=5)
@@ -100,17 +113,88 @@ class DesignTest(unittest.TestCase):
         self.assertEqual(DR.recharge_ms(1800, 29.0, 28.43, 0.5), 0.0)
 
 
+class Pj2CapacityTest(unittest.TestCase):
+    """0.173（12-18 使用者上傳 PJ2-GW3T84P_V4A_0605_Final.pdf）：p.1 HV_STORAGE EC1–EC10 ×10 顆，
+    56 µF（4TB、960GB）／47 µF（2TB、480GB、240GB）→ C_STR 依容量 560／470 µF"""
+
+    def test_capacity_parse(self):
+        self.assertEqual(DR.cap_gb("960GB"), 960.0)
+        self.assertEqual(DR.cap_gb("0.96 TB"), 960.0)
+        self.assertEqual(DR.cap_gb("3,840,755,982,336 bytes（3.84 TB）"), 3840.0)
+        self.assertAlmostEqual(DR.cap_gb(480_103_981_056), 480.104, places=3)
+        self.assertIsNone(DR.cap_gb(""))
+        self.assertIsNone(DR.cap_gb("abc"))
+
+    def test_cstr_by_capacity(self):
+        for cap, uf in (("240GB", 470.0), ("480GB", 470.0), (480_103_981_056, 470.0), ("960GB", 560.0),
+                        ("2TB", 470.0), ("1.92 TB", 470.0), ("3.84 TB", 560.0), ("4TB", 560.0)):
+            self.assertEqual(DR.pj2_cstr(cap)[0], uf, cap)
+        uf, why = DR.pj2_cstr(None)
+        self.assertEqual(uf, 560.0)
+        self.assertIn("容量不明", why)
+
+    def test_plp_spec_follows_capacity(self):
+        s560, s470 = DR.plp_spec(3.3, cap="960GB"), DR.plp_spec(3.3, cap="480GB")
+        self.assertEqual((s560["c_uf"], s470["c_uf"]), (560.0, 470.0))
+        p = 3.0 * 2.908
+        t560, t470 = s560["hold"](p), s470["hold"](p)
+        self.assertAlmostEqual(t470[0] / t560[0], 470 / 560, delta=0.01)       # hold-up 跟電容成正比
+        self.assertIn("C_STR 470 µF（480 GB → 10 × 47 µF）", s470["src"]["hold"])
+        self.assertIn("EC1–EC10", s470["src"]["cstr"])
+        self.assertIn("C_STR 470 µF／35 V（480 GB → 10 × 47 µF）", s470["src"]["vstr"])
+        self.assertNotIn("560", s470["src"]["vstr"] + s470["src"]["hold"])
+        self.assertEqual(DR.plp_spec(12, cap="480GB")["c_uf"], 1800.0)        # U.2 EQ1 不受影響
+        self.assertAlmostEqual(s470["t_chg_ms"], 275.16, delta=0.05)          # Boost 充電段跟 C 成正比
+
+    def test_fallback_scales_with_capacity(self):
+        import sys
+        saved = {k: sys.modules.pop(k) for k in list(sys.modules) if k == "u2core" or k.startswith("u2core.")}
+        sys.modules["u2core"] = None                                          # 模擬讀不到 Autotest_tool
+        try:
+            s = DR.plp_spec(3.3, cap="480GB")
+        finally:
+            sys.modules.pop("u2core", None)
+            sys.modules.update(saved)
+        self.assertTrue(s["fallback"])
+        self.assertEqual(s["c_uf"], 470.0)
+        self.assertAlmostEqual(s["t_chg_ms"], 275.16, delta=0.05)
+        t = s["hold"](3.0 * 2.908)
+        self.assertAlmostEqual(t[0], 22.9, delta=0.3)
+        self.assertAlmostEqual(t[1], 16.5, delta=0.3)
+
+    def test_capture_capacity_source(self):
+        cap = _cap_plp("3.3")
+        self.assertIsNone(cap._dut_capacity())
+        cap._pre_nvme = {"drives": [{"capacity_b": 960_197_124_096}]}
+        self.assertEqual(cap._dut_capacity(), 960_197_124_096)
+        cap._nvme_last = {"drives": [{"capacity_b": 480_103_981_056}]}
+        self.assertEqual(cap._dut_capacity(), 480_103_981_056)              # 最近一次認碟優先
+        cap.cfg["dut"] = {"cap": "480GB"}
+        self.assertEqual(cap._dut_capacity(), "480GB")                        # 手動欄位最優先
+
+    def test_report_uses_run_capacity(self):
+        from scope_wave_saver import report as RP
+        caps = ReportTest()._caps()
+        for js in caps:
+            js["arb"]["channels"][0]["vin"] = "3.3"
+        self.assertIsNone(RP._run_cap(caps))
+        caps[1]["nvme"] = {"drives": [{"capacity_b": 480_103_981_056}]}
+        self.assertEqual(RP._run_cap(caps), 480_103_981_056)
+        caps[0]["plp"]["dut_cap"] = "960GB"
+        self.assertEqual(RP._run_cap(caps), "960GB")
+
+
 class WaveTest(unittest.TestCase):
     def test_brownout_vstr_min_and_recovery(self):
         """12-18 使用者：「Test ID 12 Brown-out 加 VSTR 放電最低值、VSTR 回復時間」"""
         t, vin, vbus, pg, vstr, v_lo = _brownout_u2()
         r = WC.brownout(t, vin, vbus, pg, vstr=vstr)
         vs = r["vstr"]
-        self.assertAlmostEqual(vs["base"], 28.43, places=2)
+        self.assertAlmostEqual(vs["base"], V_U2, places=2)
         self.assertAlmostEqual(vs["min"], v_lo, delta=0.05)
         self.assertAlmostEqual(vs["t_min_ms"], 10.0, delta=0.3)
         self.assertTrue(vs["moved"])
-        thr = 28.43 - max(0.2, 0.02 * 28.43)
+        thr = V_U2 - max(0.2, 0.02 * V_U2)
         exp_rec = (thr - v_lo) / (0.5 / (C_UF * 1e-6) * 1e-3)                 # ms
         self.assertAlmostEqual(vs["rec_ms"], exp_rec, delta=0.6)
         self.assertAlmostEqual(vs["thr"], thr, places=2)
@@ -119,7 +203,7 @@ class WaveTest(unittest.TestCase):
 
     def test_brownout_vstr_not_moved(self):
         t, vin, vbus, pg, _vs, _lo = _brownout_u2()
-        r = WC.brownout(t, vin, vbus, pg, vstr=np.full_like(t, 28.43))
+        r = WC.brownout(t, vin, vbus, pg, vstr=np.full_like(t, V_U2))
         self.assertFalse(r["vstr"]["moved"])
         self.assertIsNone(r["vstr"]["rec_ms"])
         self.assertIn("沒掉到", r["vstr"]["rec_note"])
@@ -132,14 +216,14 @@ class WaveTest(unittest.TestCase):
 
     def test_plp_events_vstr(self):
         t, vin, vbus, pg, vstr, t_end = _poweroff_u2()
-        r = WC.plp_events(t, vin, vbus, pg, vstr, uvlo_v=8.4, uvlo_span=(8.4, 9.0), vstr_full=24.77)
-        self.assertAlmostEqual(r["pre"]["vstr"], 28.43, places=2)
+        r = WC.plp_events(t, vin, vbus, pg, vstr, uvlo_v=8.4, uvlo_span=(8.4, 9.0), vstr_full=STRPG_U2)
+        self.assertAlmostEqual(r["pre"]["vstr"], V_U2, places=2)
         self.assertNotIn("p_w", r["pre"])                                     # 負載由 capture 用 N6705 補
         f = r["pg_fall"]
         self.assertEqual(f["plp_end"], "down")
         self.assertAlmostEqual(f["plp_ms"], t_end * 1e3, delta=0.3)
         self.assertAlmostEqual(f["vstr_end"], 9.6, delta=0.2)
-        self.assertAlmostEqual(f["vstr_at"], 28.43, delta=0.05)              # BUSPG ↓ 那一刻（VSTR 才剛開始放）
+        self.assertAlmostEqual(f["vstr_at"], V_U2, delta=0.05)              # BUSPG ↓ 那一刻（VSTR 才剛開始放）
         ce = DR.c_est_uf(28.0, f["plp_ms"], r["pre"]["vstr"], f["vstr_end"])
         self.assertAlmostEqual(ce, C_UF, delta=0.03 * C_UF)                   # 用 VSTR 實測頭尾估回設計電容
 
@@ -148,10 +232,10 @@ class WaveTest(unittest.TestCase):
         vin = np.where(t < 0, 0.0, 12.0)
         vbus = np.where(t < 0.04, 0.0, 12.0)
         pg = np.where(t < 0.05, 0.0, 3.3)
-        vstr = np.clip((t - 0.045) * 1e3 * 0.15, 0, 28.43)
-        r = WC.plp_events(t, vin, vbus, pg, vstr, uvlo_v=8.4, uvlo_span=(8.4, 9.0), vstr_full=24.77)
-        self.assertAlmostEqual(r["on"]["chg_ms"], 45 + 24.77 / 0.15, delta=0.5)
-        self.assertAlmostEqual(r["on"]["vstr_end"], 28.43, places=2)
+        vstr = np.clip((t - 0.045) * 1e3 * 0.15, 0, V_U2)
+        r = WC.plp_events(t, vin, vbus, pg, vstr, uvlo_v=8.4, uvlo_span=(8.4, 9.0), vstr_full=STRPG_U2)
+        self.assertAlmostEqual(r["on"]["chg_ms"], 45 + STRPG_U2 / 0.15, delta=0.5)
+        self.assertAlmostEqual(r["on"]["vstr_end"], V_U2, places=2)
 
     def test_edges_skip_vstr(self):
         t = np.linspace(0, 1, 4000)
@@ -229,7 +313,7 @@ class CaptureTest(unittest.TestCase):
         self.assertTrue(any("PLP 負載功率" in x and "N6705 VIN 讀回" in x for x in cap.logs), cap.logs)
         log = next(x for x in cap.logs if "SGM41664" in x)
         self.assertIn("設計撐住", log)                                        # 有負載 → 設計 hold-up 算得出來
-        self.assertIn("斷電前 VSTR 28.43 V", log)
+        self.assertIn(f"斷電前 VSTR {V_U2:.2f} V", log)
         self.assertIn("儲能電容估算", log)
 
     def test_no_sampler_reason(self):
@@ -248,6 +332,12 @@ class CaptureTest(unittest.TestCase):
         self.assertIn("p_why", r["pre"])
         self.assertFalse(smp.stopped)
 
+    def test_plp_records_capacity(self):
+        cap = _cap_plp("3.3")
+        cap.cfg["dut"] = {"cap": "480GB"}
+        r = cap._plp_events(7, self._waves(), True)
+        self.assertEqual((r["dut_cap"], r["c_str_uf"]), ("480GB", 470.0))
+
     def test_vl_start_needs_psu(self):
         cap = _cap_plp()
         cap.psu = None
@@ -258,7 +348,7 @@ class CaptureTest(unittest.TestCase):
 class ReportTest(unittest.TestCase):
     def _caps(self):
         t, vin, vbus, pg, vstr, _te = _poweroff_u2()
-        plp = WC.plp_events(t, vin, vbus, pg, vstr, uvlo_v=8.4, uvlo_span=(8.4, 9.0), vstr_full=24.77)
+        plp = WC.plp_events(t, vin, vbus, pg, vstr, uvlo_v=8.4, uvlo_span=(8.4, 9.0), vstr_full=STRPG_U2)
         plp["pre"]["p_w"] = 28.0
         caps = [{"seq": 1, "arb": {"channels": [{"test_id": 4, "case": 2, "case_label": "Power Off", "vin": "12"}]},
                  "plp": plp}]
@@ -277,7 +367,7 @@ class ReportTest(unittest.TestCase):
         rows = {r[0]: r for r in tables[0][2]}
         self.assertIn("VSTR（斷電前，PLP 儲能電壓）", rows)
         self.assertTrue(rows["VSTR（斷電前，PLP 儲能電壓）"][3].startswith("✓"))
-        self.assertIn("27.50", rows["VSTR（斷電前，PLP 儲能電壓）"][1])
+        self.assertIn("30.52", rows["VSTR（斷電前，PLP 儲能電壓）"][1])
         ce = next(r for k, r in rows.items() if k.startswith("儲能電容估算"))
         self.assertTrue(ce[3].startswith("✓"), ce)
         hold = rows["PLP 撐住（BUSPG ↓ → PLP 放完）"]
@@ -292,7 +382,7 @@ class ReportTest(unittest.TestCase):
         self.assertEqual(tb[1], RP.BO_VSTR_HEAD)
         row = tb[2][0]
         self.assertIn("Case 8", row[0])
-        self.assertIn("28.43", row[1])
+        self.assertIn(f"{V_U2:.2f}", row[1])
         self.assertIn("V", row[2])
         self.assertNotEqual(row[3], "—")                                     # 設計預期最低（typ／worst）
         self.assertIn("ms", row[4])                                          # 回復時間實測
