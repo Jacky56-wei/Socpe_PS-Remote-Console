@@ -166,11 +166,11 @@ class FfBannerGuiTest(unittest.TestCase):
         a._pick_tpl("SV13")
         self._settle(0.4)
         hint = [w for w in a.arb_par.winfo_children()
-                if "探棒通道變動" in str(w.cget("text") if "text" in w.keys() else "")]
+                if "輔 6104B C4：" in str(w.cget("text") if "text" in w.keys() else "")]
         self.assertEqual(len(hint), 1)
         self.assertTrue(self._shown(hint[0], 10))
-        self.assertIn("自動確認 C4 開著", hint[0].cget("text"))
-        self.assertIn("探棒要夾回 VSTR", hint[0].cget("text"))                     # 0.171：C4 平常量 VSTR
+        self.assertIn("自動切回 VSTR", hint[0].cget("text"))                       # 0.178：繼電器 CH3 切
+        self.assertIn("選「無」→ 要自己換探棒", hint[0].cget("text"))
         cfg = a._capture_cfg()
         self.assertIn((4, "PWRDIS"), cfg["chans"]["6104B"])
         self.assertIn("C4 PWRDIS", a._legend())

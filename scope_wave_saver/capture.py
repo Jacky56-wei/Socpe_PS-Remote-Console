@@ -537,6 +537,8 @@ class Capture:
         self.log(f"▶ 開始擷取：{'一直到 ■ 停止' if n_tot <= 0 else f'{n_tot} 次'} → {self.run_dir}")
         seq = 1
         try:
+            from . import c4relay as C4R
+            C4R.apply(self)                                      # 0.178：C4 繼電器 → VSTR／PWRDIS（DUT 上電、擷取之前）
             self._drop_off_traces()
             self._pm_setup()
             self._vstate_init()
@@ -598,6 +600,8 @@ class Capture:
             self._restore_master_trig()
             self._pw_i_stop()                                     # 0.135：PWRDIS 電流量測沒收的收掉（量測檔改回）
             self._vl_stop()                                       # 0.171：N6705 VIN 負載量測沒收的收掉
+            from . import c4relay as C4R
+            C4R.apply(self, end=True)                             # 0.178：跑完（含停止、錯誤）C4 回 VSTR
             try:
                 self._slave_names_restore()                       # 0.117：Test ID 13 的 C4 PWRDIS → 0.171 起改回 VSTR（通道照開）
             except Exception as e:  # noqa: BLE001
@@ -2648,7 +2652,8 @@ class Capture:
                 BN.set_names(ss.w, None if sim else ss.q, pairs, mode="label" if sim else "both", log=None)
                 ss.names_set = {c: n for c, n in {**prev, **dict(pairs)}.items() if n != default.get(c)}
                 self.log(f"輔 {ss.model} 通道名稱＋Label：" + "、".join(f"C{c} → {n}" for c, n in pairs)
-                         + ("（Test ID 13：C4 探棒改勾 PWRDIS IO（N6705 CH3），不是 VSTR）" if any(n == PWRDIS_SIG for _c, n in pairs)
+                         + ((f"（Test ID 13：繼電器 CH{self.cfg['c4_relay']} 把 C4 切到 PWRDIS IO，不用換探棒）" if self.cfg.get("c4_relay") else
+                             "（Test ID 13：C4 探棒改勾 PWRDIS IO（N6705 CH3），不是 VSTR）") if any(n == PWRDIS_SIG for _c, n in pairs)
                             else "（改回預設）"))
             except Disconnected:
                 raise
@@ -2750,7 +2755,7 @@ class Capture:
         BN.set_names(ss.w, None if sim else ss.q, pairs, mode="label" if sim else "both", log=None)
         ss.names_set = {}
         self.log(f"輔 {ss.model} 通道名稱＋Label 改回預設：" + "、".join(f"C{c} → {n}" for c, n in pairs)
-                 + "（通道照開；C4 探棒要夾回 VSTR）")
+                 + ("（通道照開）" if self.cfg.get("c4_relay") else "（通道照開；C4 探棒要夾回 VSTR）"))
 
     def _std_slave_timebase(self):
         """12-08 使用者：「我有調到 6104 水平，跑 margin 要調回來正確」→ Test ID 10 開始前輔 6104B 時基一律設成標準值

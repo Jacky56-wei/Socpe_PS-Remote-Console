@@ -101,7 +101,7 @@ ARB_OLD_DEFAULTS = {"arb_SV12_pat": "1/2/3/4",
 SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "addr_T3AFG", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv_v2", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
              "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each", "nvme_dut_on_v2",
-             "rl_sw_ch", "rl_sw_wr", "rl_sw_auto",
+             "rl_sw_ch", "rl_sw_wr", "rl_sw_auto", "rl_c4_ch",
              "nvme_auto", "nvme_settle", "nvme_timeout", "nvme_retries", "nvme_expect", "nvme_stop_drop", "nvme_remove",
              "shot_every", "live", "ref", "ps_volt", "ps_curr", "cham_temps",
              "dut_model", "dut_cap", "dut_rev", "operator",
@@ -1638,9 +1638,9 @@ class WaveSaverUI(tk.Tk):
                 "每個 case：主機在 Start 準位開好機 → arm → 跑 pattern（擷取第一個觸發）→ 跑完重開主機（OS 關機 → PWR_SW 開機，PWRDIS L）"
                 "認碟 = 結果；重開時主機關著那段 DUT VIN 先放電到 0 V，按下開機那一刻才上電。\n"
                 "觸發：pattern 期間 VIN 不會動 → ③ 主觸發改 RSTn 或 VBUS（PWRDIS H 時掉下來）；I/O Run／Verify 本工具不跑（略過）。\n"
-                "⚠ 探棒通道變動：輔 6104B C4 平常量 VSTR（PLP 儲能電壓，電壓探棒）→ 跑 Test ID 13 時 C4 探棒改勾 "
-                "PWRDIS IO（N6705 CH3 輸出）；程式自動確認 C4 開著、通道名稱＋Label 改 PWRDIS、刻度看得到 0–High。"
-                "跑完名稱自動改回 VSTR（通道照開）；探棒要夾回 VSTR。"))
+                "輔 6104B C4：平常量 VSTR（PLP 儲能電壓），跑 Test ID 13 時繼電器（④「C4 切換」，預設 CH3）自動切到 "
+                "PWRDIS IO（N6705 CH3 輸出），通道名稱＋Label、刻度一起改；跑完自動切回 VSTR。"
+                "「C4 切換」選「無」→ 要自己換探棒，跑完夾回 VSTR。"))
             lb.grid(row=(len(T.FIELDS.get(tpl, [])) + 3) // 4 * 2, column=0, columnspan=4, sticky="w", pady=(2, 4))
         lb = getattr(self, "lb_n7", None)              # 0.144 Test ID 7：注入來源（依 VIN 自動分 M.2／U.2）＋ ripple board ＋ 接線提醒
         if lb is not None:                             # 只建一次（參數格每次切 Test ID 會重建，說明列不跟著建，免得 autowrap 綁到舊的）
@@ -2747,6 +2747,13 @@ class WaveSaverUI(tk.Tk):
         self.btn_pwrsw = bsw
         self.Tip(bsw, "點一下：確認 PWR_SW 接哪顆繼電器：選好的 CH 按住 5 s 再放開，看繼電器板的燈／聽喀一聲、看主機反應"
                       "（主機開著 → 5 秒多後關機；關著 → 開機）。擷取中不能點（主機沒連回時會叫出「測試主機沒連回」視窗）")
+        from . import c4relay as C4R                     # 0.178：輔 C4 依 Test ID 切 VSTR／PWRDIS
+        ttk.Label(rw, text=C4R.NAME).pack(side="left", padx=(10, 2))
+        cc4 = ttk.Combobox(rw, textvariable=self._sv("rl_c4_ch", C4R.CH_DEF), values=("無",) + chs, state="readonly", width=4)
+        cc4.pack(side="left")
+        self.cb_c4_ch = cc4
+        self.Tip(cc4, "輔 6104B C4 用繼電器切訊號：COM = C4 探棒、NC = VSTR、NO = PWRDIS IO。\n"
+                      "Test ID 13 自動吸合量 PWRDIS，其他 Test ID 釋放量 VSTR，跑完回 VSTR。選「無」= 人工換探棒")
         csw = ttk.Checkbutton(rw, text="卡住 → 自動救", variable=self._bv("rl_sw_auto", True))
         csw.pack(side="left", padx=(10, 0))
         lps = ttk.Label(rw, text=f"（CH{pson} = PS_ON# COM–NC，只給 SPOR）", style="U.Muted.TLabel")
@@ -4859,7 +4866,7 @@ class WaveSaverUI(tk.Tk):
             tlv = self._trig_vnom(TRIG_NAME) * 0.5
         trig = {"src": self.v["trig_src"].get().split()[0], "level": tlv, "slope": self.v["trig_slope"].get()}
         force = True                                   # 12-07：沒觸發一律強制擷取存波形（勾選框拿掉）
-        return dict(count=n, trig_timeout_s=to, base=base, prefix=self.v["prefix"].get().strip(),
+        return dict(c4_relay=self._c4_ch(), count=n, trig_timeout_s=to, base=base, prefix=self.v["prefix"].get().strip(),
                     chans={m: [(i + 1, nmr[m][i]) for i in range(NCH[m])] for m in NCH},
                     fmt={"png": True, "trc": self.v["fmt_trc"].get(), "csv": self.v["fmt_csv_v2"].get(), "npz": self.v["fmt_npz"].get()},
                     legend=self._legend(), trig=trig, trig_text=self._trig_text(), nvme=self._nvme_cfg(),
@@ -4912,7 +4919,7 @@ class WaveSaverUI(tk.Tk):
             self.v_arb_msg.set("✗ N6705 還沒連線（背景重連中）")
             self.v_status.set("✗ N6705 還沒連線（背景重連中）")
             return
-        why = self._fg_needed(arb)                        # 0.144 Test ID 7：要用 T3AFG 注入的頻點 → T3AFG 要連得上
+        why = self._c4_conflict(arb) or self._fg_needed(arb)   # 0.178 C4 切換不能跟別路同 CH；0.144 Test ID 7：要用 T3AFG 注入的頻點 → T3AFG 要連得上
         if why:
             self.v_arb_msg.set(f"✗ {why}")
             self.v_status.set(f"✗ {why}")
@@ -4989,24 +4996,59 @@ class WaveSaverUI(tk.Tk):
             return sim
         S = getattr(self.pclink, "S", None) or self._chamS()
 
+        return lambda on, log: self._relay_set(S, ch, on, log, f"AC ripple board {'ON' if on else 'OFF'}",
+                                               "Test ID 7 參數改 CH1–{n}（不能跟 PWR_SW／PS_ON 同一路）")
+
+    @staticmethod
+    def _relay_set(S, ch, on, log, what, hint):
+        """切一路繼電器（COM–NO，吸合 = on）並讀回 → 說明；同一時間只跑一個動作、跟別路至少隔 hostpower.RELAY_GAP_S"""
+        from u2core import usbrelay as UR
+        from . import hostpower as HP
+        with HP.acting(what, wait=True, ch=ch, log=log):
+            try:
+                r = HP.open_relay(S, ch, "NO")
+            except HP.RelayChannelError as e:
+                raise RuntimeError(f"繼電器板只有 {e.nch} 路，{what} 選 CH{ch} → {hint.format(n=e.nch)}") from e
+            try:
+                r.on_note = log
+                r.set_relay(UR.energize_for(bool(on), "NO"))
+                g = HP._guard_notes(r)
+                return f"{HP.relay_name(r)} CH{ch} {'吸合' if on else '釋放'}" + (f"；{g}" if g else "")
+            finally:
+                try:
+                    r.close()
+                except Exception:  # noqa: BLE001
+                    pass
+
+    def _c4_ch(self):
+        """④「C4 切換」的繼電器通道 → int；「無」→ None"""
+        from . import hostpower as HP
+        return HP.ch_override(self.v["rl_c4_ch"].get()) if "rl_c4_ch" in self.v else None
+
+    def _c4_conflict(self, arb=None):
+        from . import c4relay as C4R
+        from . import hostpower as HP
+        from . import noise7 as NZ
+        x = ((arb or {}).get("chans") or [{}])[0]
+        return C4R.conflict(self._c4_ch(), HP.ch_override(self.v["rl_sw_ch"].get()), self._pson_ch(),
+                            NZ.board_ch(x.get("p") or {}) if x.get("tpl") == "SV7" else None)
+
+    def _c4_fn(self):
+        """0.178：輔 C4 繼電器 fn(吸合?, log) → 說明；「無」→ None"""
+        ch = self._c4_ch()
+        if ch is None:
+            return None
+        if self.demo:
+            self._sim_c4 = getattr(self, "_sim_c4", None) or []
+
+            def sim(on, log):
+                self._sim_c4.append(bool(on))
+                return f"（示範）CH{ch} {'吸合' if on else '釋放'}"
+            return sim
+
         def real(on, log):
-            from u2core import usbrelay as UR
-            with HP.acting(f"AC ripple board {'ON' if on else 'OFF'}", wait=True, ch=ch, log=log):
-                try:
-                    r = HP.open_relay(S, ch, "NO")
-                except HP.RelayChannelError as e:
-                    raise RuntimeError(f"繼電器板只有 {e.nch} 路，AC ripple board relay 選 CH{ch} → Test ID 7 參數改 CH1–{e.nch}"
-                                       "（不能跟 PWR_SW／PS_ON 同一路）") from e
-                try:
-                    r.on_note = log
-                    r.set_relay(UR.energize_for(bool(on), "NO"))
-                    g = HP._guard_notes(r)
-                    return f"{HP.relay_name(r)} CH{ch} {'吸合' if on else '釋放'}" + (f"；{g}" if g else "")
-                finally:
-                    try:
-                        r.close()
-                    except Exception:  # noqa: BLE001
-                        pass
+            S = getattr(self.pclink, "S", None) or self._chamS()
+            return self._relay_set(S, ch, on, log, "C4 切換", "④「C4 切換」改選「無」或換 4 路板")
         return real
 
     def start_capture(self, count=None, arb=None, temp=None):
@@ -5018,6 +5060,11 @@ class WaveSaverUI(tk.Tk):
             return
         if (getattr(self, "_cdm", None) or {}).get("run"):
             self.v_status.set("✗ CDM 測試還在跑，先停止或等它跑完")
+            return
+        why = self._c4_conflict(arb)
+        if why:
+            self.v_status.set(f"✗ {why}")
+            self.log(f"✗ {why}")
             return
         self._read_back_now()
         self.autosave()
@@ -5041,6 +5088,7 @@ class WaveSaverUI(tk.Tk):
         if env is not None:
             self.cap.env_fn = env.snapshot                # 每個 case 讀溫箱 PV／SV、GL840（擷取執行緒）
         self.cap.fg = getattr(self, "fg_link", None)      # 0.144 Test ID 7：T3AFG 注入
+        self.cap.c4_fn = self._c4_fn()                    # 0.178：輔 C4 繼電器（VSTR／PWRDIS）
         self.cap.board_fn = self._board_fn(arb)           # 0.144 Test ID 7：AC ripple board 繼電器（比 T3AFG 早開、晚關）
         n = cfg["count"]
         self.pb.configure(mode="determinate" if n > 0 else "indeterminate", maximum=max(n, 1), value=0)

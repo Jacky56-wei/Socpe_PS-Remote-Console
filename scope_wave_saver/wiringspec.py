@@ -129,6 +129,8 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
                         "輔 6104B C1 VIN 量實際注入成分（目標 0.5–1.5 倍外 = 測試環境 ERROR；空載校正的頻點只記錄）"))
     # ---- 兩台示波器：主 8208HD（MASTER，rail＋RSTn）、輔 6104B（SLAVE，VIN／VBUS／BUSPG／C4）
     chans = cfg.get("chans") or {}
+    c4ch = cfg.get("c4_relay")                           # 0.178：C4 由繼電器切 VSTR／PWRDIS
+    from . import c4relay as C4R
     probe = {"VSTR": "電壓探棒", PWRDIS_SIG: "電壓探棒", "IBUS": "電流探棒"}
     for model, title in (("8208HD", "8208HD"), ("6104B", "HDO6104B")):
         rows = [(int(c), str(n), probe.get(str(n), "")) for c, n in (chans.get(model) or [(i + 1, x) for i, x in
@@ -140,7 +142,8 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
                 g["lines"] = [(port, sig, "PLP 儲能電壓（約 28–31 V），通道常開" if sig == "VSTR" else note)
                               for port, sig, note in g["lines"]]
             elif names.get(4) == PWRDIS_SIG:
-                g["lines"] = [(port, sig, "Test ID 13：C4 探棒從 VSTR 改勾 PWRDIS IO（N6705 CH3）" if sig == PWRDIS_SIG else note)
+                g["lines"] = [(port, sig, (f"Test ID 13：繼電器 CH{c4ch} 切到 PWRDIS IO（N6705 CH3）" if c4ch else
+                                          "Test ID 13：C4 探棒從 VSTR 改勾 PWRDIS IO（N6705 CH3）") if sig == PWRDIS_SIG else note)
                               for port, sig, note in g["lines"]]
         groups.append(g)
     # ---- USB 繼電器：測試主機 PWR_SW（0.115 起每個 case「OS 關機 → PWR_SW 開機」，PS_ON 不控制）
@@ -154,8 +157,10 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
             notes.append(f"Test ID 7：USB 繼電器 CH{brd} 控制 AC ripple board ON／OFF（COM–NO，吸合 = ON）；"
                          f"ripple board 先開、{gap:g} s 後 T3AFG 輸出 ON；T3AFG 先關、{gap:g} s 後 ripple board 關")
     brd_line = ([(f"CH{brd} COM／NO", "AC ripple board ON／OFF（Test ID 7）", "吸合 = ripple board ON")] if brd is not None else [])
+    brd_line += C4R.lines(c4ch) if c4ch else []
     if brd_line and not (rch and rch not in ("無", "0")):
-        groups.append({"name": "USB 繼電器", "sub": f"{relay.get('backend') or 'USB 繼電器'} · CH{brd}", "color": W.COLORS["other"],
+        groups.append({"name": "USB 繼電器", "sub": f"{relay.get('backend') or 'USB 繼電器'} · CH{c4ch if brd is None else brd}",
+                       "color": W.COLORS["other"],
                        "lines": brd_line + [("USB", "中控 PC", "DLL / HID")]})
     if rch and rch not in ("無", "0"):
         wr = str(relay.get("wr") or "NO").upper()
@@ -168,7 +173,8 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
         lines.append(("USB", "中控 PC", "DLL / HID"))
         groups.append({"name": "USB 繼電器", "sub": f"{relay.get('backend') or 'USB 繼電器'} · CH{rch}", "color": W.COLORS["other"],
                        "lines": lines})
-        notes.append("每個 case：OS 關機 → USB 繼電器短接 PWR_SW 開機（PS_ON 不控制）；繼電器只接乾接點，不接電壓源"
+        notes.append("每個 case：OS 關機 → USB 繼電器短接 PWR_SW 開機（PS_ON 不控制）；"
+                     + (f"繼電器只接乾接點，只有 CH{c4ch} 接量測訊號" if c4ch else "繼電器只接乾接點，不接電壓源")
                      + (f"；CH{pson} 接 ATX PS_ON#（All in Test 用）" if pson and pson != rch else ""))
     # ---- 中控 PC ⇄ 測試主機（pclink ETH）、測試主機 PCIe → DUT
     eth = W.eth_caption(addr.get("host", ""))
@@ -179,7 +185,8 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
         notes.insert(0, f"DUT 規格：{ffname}；N6705 直接供 DUT VIN（不經主機板），VIN 標稱 {vin:g} V"
                         + ("；M.2 > 6 V 一律拒絕" if ff == "M2" else ""))
     if tpl == T.PWRDIS:
-        notes.append("輔 6104B C4 平常量 VSTR → Test ID 13 探棒改勾 PWRDIS IO；程式自動確認 C4 開著、名稱＋Label 改 PWRDIS，"
+        notes.append(f"輔 6104B C4 平常量 VSTR → Test ID 13 由繼電器 CH{c4ch} 自動切到 PWRDIS IO，名稱＋Label 一起改，跑完切回 VSTR" if c4ch else
+                     "輔 6104B C4 平常量 VSTR → Test ID 13 探棒改勾 PWRDIS IO；程式自動確認 C4 開著、名稱＋Label 改 PWRDIS，"
                      "跑完名稱改回 VSTR（通道照開）；探棒要夾回 VSTR")
     if tpl in REV_TIDS:                                  # 0.137：Test ID 12、0.141 Test ID 4 也用這條線
         notes.append(REV_NOTE)
@@ -386,7 +393,13 @@ def guide_sections(cfg, relay=None):
                  "示波器畫面上的通道名稱（英文）要跟實際探棒位置一致；連線後程式會自動寫入通道名稱"]))
     s_ = dict((int(c), n) for c, n in (chans.get("6104B") or [(i + 1, x) for i, x in enumerate(NAMES.get("6104B", []))]))
     sl = [f"C1 {s_.get(1, 'VIN')}（DUT 輸入）、C2 {s_.get(2, 'VBUS')}、C3 {s_.get(3, 'BUSPG')}"]
-    if s_.get(4) == PWRDIS_SIG:
+    c4ch = cfg.get("c4_relay")
+    c4g = []
+    if c4ch:
+        from . import c4relay as C4R
+        c4g = C4R.guide(c4ch)
+        sl.append(f"C4 經過 USB 繼電器 CH{c4ch}：平常 VSTR（U.2 約 31.6 V、M.2 約 31.2 V），Test ID 13 自動切 PWRDIS，不用換探棒；刻度自動設")
+    elif s_.get(4) == PWRDIS_SIG:
         sl.append("C4 探棒從 VSTR 改勾 PWRDIS IO（電壓探棒，N6705 PWRDIS 通道的輸出）；程式自動確認 C4 開著、通道名稱＋Label 改 PWRDIS，"
                   "跑完名稱自動改回 VSTR（通道照開）；探棒要夾回 VSTR")
     else:
@@ -406,10 +419,10 @@ def guide_sections(cfg, relay=None):
                      "每個 case：OS 關機 → 繼電器短接 PWR_SW 開機（PS_ON 不控制）"]
                     + ([f"同一塊板 CH{pson} 接 ATX PS_ON#（PS_ON# 只用在 SPOR）；本工具不切 CH{pson}，開關機都用 PWR_SW"]
                        if pson and pson != rch else [])
-                    + _brd_guide(tpl, p)))
+                    + _brd_guide(tpl, p) + c4g))
     else:
         out.append(("5. USB 繼電器 → 測試主機 PWR_SW",
-                    ["④ PWR_SW 通道選「無」：沒有接繼電器，每個 case 重開主機要人工按電源鍵"] + _brd_guide(tpl, p)))
+                    ["④ PWR_SW 通道選「無」：沒有接繼電器，每個 case 重開主機要人工按電源鍵"] + _brd_guide(tpl, p) + c4g))
     try:
         from u2core import hostos as HO
         host = HO.pick("Linux 主機（u2agent.py）", "Win11 主機（w2agent）")

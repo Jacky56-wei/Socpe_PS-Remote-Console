@@ -11,6 +11,16 @@
 
 ## 更新紀錄
 
+## 0.178 輔 6104B C4 用繼電器 CH3 自動切 VSTR／PWRDIS，不用換探棒（2026-12-18 使用者：「Relay ch3 com:6104 ch4 ; nc:vstr; no:pwrdis 這樣對應test id 切換」）
+
+- 接法：4 路 USB 繼電器板 **CH3 COM = 6104B C4 探棒、NC = VSTR、NO = PWRDIS IO**（N6705 CH3 輸出）。取代 12-16「Relay Ch3 不用控制」。
+- Test ID 13 開始前吸合（量 PWRDIS），其他 Test ID 釋放（量 VSTR）；跑完、按停止、出錯都切回 VSTR。通道名稱、Label、刻度照舊一起改。切換跟 PWR_SW 至少隔 5 s，切完讀回。
+- 切不到 PWRDIS → 不開始，免得 VSTR 的波形存成 PWRDIS。釋放失敗：上一輪吸合過才擋，沒吸合過只提醒（NC 本來就是 VSTR）。
+- ④ 多一格「C4 切換」（預設 CH3）；選「無」= 照舊人工換探棒。跟 PWR_SW、PS_ON#、AC ripple board 同一路會擋下來。
+- 接線圖、接線說明、操作手冊跟著改；All in Test 同步（同一組訊號名、同一個接法）。
+- 順便修：All in Test 0.344 之後，Test ID 7 讀取表的降幅又變成跟 Initial 比（表頭認不出來）→ 改回跟開跑前沒打 noise 比；EQ1 的 CORE（0.857 V）、PHYIO（1.24 V）備用設計值跟 All in Test 對齊。
+- 測試：`tests/test_c4_relay.py`、`tests/gui_c4_relay.py`。**未實機**。
+
 ## 0.177 PJ2 實際量測對齊 designspec：超出 spec 的 case 判 WARN；Test ID 12／Test ID 5 的 PJ2 條件改由 designspec 算（2026-12-13）
 
 使用者：「PJ2 designspec」「實際量測需與 designspec 對齊」→ 選「修正不一致的地方」「超出 spec 判 WARN」「測試條件從 designspec 算」。
@@ -2268,7 +2278,7 @@ py -3 -m pytest tests/gui_smoke_simple.py
 | 6 | 中 | 時基涵蓋 ARB 事件 | Test ID 3（最長 5 s ramp）、Test ID 12（3 s hold）、長的自訂 ARB 要調 T/div、Delay | 使用者確認 |
 | 7 | 低 | Test ID 11 case 7–10 | 需 DUT UART 下 CAP test，本工具不跑，結果表 N/A | 不做（用 All in Test tool） |
 | 8 | 低 | Test ID 5 階梯 | 實機確認 RSTn 有越過、每階 20 ms 夠 reset IC 反應 | 未實機 |
-| 9 | 高 | 實機：輔 C4 VSTR（0.171） | C4 換電壓探棒夾 VSTR；開始時 V/div、Offset 讀回與 5 V/div、−17 V 寫入；N6705 ARB 跑的時候 MEAS:CURR? 讀得到 DUT 電流；Test ID 13 換 PWRDIS 後探棒夾回 VSTR | 未實機 |
+| 9 | 高 | 實機：輔 C4 VSTR（0.171） | C4 換電壓探棒夾 VSTR；開始時 V/div、Offset 讀回與 5 V/div、−17 V 寫入；N6705 ARB 跑的時候 MEAS:CURR? 讀得到 DUT 電流；繼電器 CH3 切 VSTR／PWRDIS，聽到喀聲、波形跟名稱對得上（0.178） | 未實機 |
 | 10 | 中 | VSTR 設計疑點（0.171） | EQ1 FBS 上電阻 680k 還是 690k（設計檔第 77 列寫 690k → 28.83 V）；PJ2 STRPG ↑ 30.42 V 高於 VSTR 最低 30.10 V；電容額定 35 V vs 1.2 × VSTR max（見 docs/VSTR比對評估.md 第 3 節） | 待實測／確認 BOM |
 
 ## 參考（Autotest_tool）

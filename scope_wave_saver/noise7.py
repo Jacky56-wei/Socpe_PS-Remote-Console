@@ -1717,7 +1717,7 @@ def fix_perf_tables(tables, results):
         return tables
     SV, b, out = _SV(), base.get(k), []
     for t, h, rows, o in tables:
-        if h == SV.ID7_XL_SW_HEAD and k == "read":
+        if [x.replace("Read", "Write") for x in h] == SV.ID7_XL_SW_HEAD and k == "read":   # All in Test 0.344 起讀的時候表頭已經是 Read
             h, new = [x.replace("Write", "Read") for x in h], []
             b_ = b or next(((r.get("wl_perf") or {}).get(k) for r in results if r.get("case") == 0), None)
             for r, old in zip(results, rows):
@@ -1824,7 +1824,7 @@ def report_tables(caps, log=None):
         out += [tuple(x) if len(x) == 4 else tuple(x) + ({},) for x in SV.id7_report_tables(res)[:2]]
         out += [tuple(x) if len(x) == 4 else tuple(x) + ({},) for x in SV._id7_fft_table(res)]
         if any("Read" in str(r.get("wl_name")) for r in res):  # 0.164：Workload 是讀 → 「Sequential Write script」標題照實寫
-            out = [(t.replace("Sequential Write script", WL_READ_NAME), h, rr, o) for t, h, rr, o in out]
+            out = [(t.replace("Sequential Write script", WL_READ_NAME).replace("Sequential Read script", WL_READ_NAME), h, rr, o) for t, h, rr, o in out]
         out = fix_perf_tables(out, res)
         if any(r.get("base_wl") for r in res):                # 0.161：Workload 段的基準不再是「沒跑 Workload」那一份 → 標題照實寫
             fix = (("打 noise 前、沒跑 Workload；", "打 noise 前、Idle；"),

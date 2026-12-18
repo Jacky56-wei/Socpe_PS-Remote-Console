@@ -175,7 +175,7 @@ class RelayRowGuiTest(Tid13GuiTest):
             self.assertTrue(self._shown(b), b.cget("text"))
             self.assertGreater(b.winfo_width(), 40)
         cbs = [c for c in kids if c.winfo_class() == "TCombobox"]
-        self.assertEqual(len(cbs), 2)                                                # PWR_SW 通道＋接法
+        self.assertEqual(len(cbs), 3)                                                # PWR_SW 通道＋接法、0.178 C4 切換
         for c in cbs:
             self.assertTrue(self._shown(c))
         chk = [c for c in kids if c.winfo_class() == "TCheckbutton"]                # 「卡住 → 自動救」在同一列

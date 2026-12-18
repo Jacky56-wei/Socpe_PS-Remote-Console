@@ -81,8 +81,8 @@ DC_DUT = {"PJ2": ("PJ2-GW3T84P（M.2 3.3 V）", "dut_power/M2_3V3_PowerIC_Design
           "EQ1": ("EQ1（U.2 12 V）", "dut_power/U2_12V_PowerIC_DesignSpec.json")}
 DC_FALLBACK = {   # 讀不到 Autotest_tool 時的備用值（2026-12-07 自 dut_power/*.json 抄出；以 Autotest_tool 為準）
     "PJ2": FALLBACK["volt"],
-    "EQ1": {"VIN": (12.0, 11.4, 13.2), "CORE": (0.84, 0.8443, 0.8703), "DDRVPP": (2.5, 2.4629, 2.5439),
-            "GPIO": (1.8, 1.772, 1.8298), "DDRIO": (1.2, 1.1874, 1.2126), "PHYIO": (1.2, None, None),
+    "EQ1": {"VIN": (12.0, 11.4, 13.2), "CORE": (0.857, 0.8443, 0.8703), "DDRVPP": (2.5, 2.4629, 2.5439),
+            "GPIO": (1.8, 1.772, 1.8298), "DDRIO": (1.2, 1.1874, 1.2126), "PHYIO": (1.24, 1.227, 1.253),
             "NFIO": (1.2, 1.1874, 1.2126), "NFCORE": (2.5, 2.4632, 2.5168), "VBUS": (12.0, None, None),
             "BUSPG": (1.8, None, None), "RSTn": (1.8, None, None)},
 }
