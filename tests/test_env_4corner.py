@@ -225,7 +225,7 @@ class ReportEnv(unittest.TestCase):
 class EnvText(unittest.TestCase):
     def test_parse_and_text(self):
         from scope_wave_saver.envcard import parse_temps, env_text, TEMPS_DEF, TEMPS_OLD_DEF, GL840_N
-        self.assertEqual(parse_temps(TEMPS_OLD_DEF), [0.0, 25.0, 38.0, 50.0])  # 12-16：4 corner（勾溫箱自動控溫時填）
+        self.assertEqual(parse_temps(TEMPS_OLD_DEF), [0.0, 25.0, 38.0, 50.0])  # 12-16：4 corner（勾啟動溫箱環溫測試時填）
         self.assertEqual(parse_temps(TEMPS_DEF), [25.0])                      # 0.174：預設同 PLP-MISC-IO-Lite
         self.assertEqual(parse_temps("0, 25、38 °C"), [0.0, 25.0, 38.0])
         self.assertEqual(GL840_N, 20)                                         # 0.174：跟 Lite／All in Test 同一份 20 ch

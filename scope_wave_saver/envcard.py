@@ -7,13 +7,13 @@
 PLP-MISC-IO-Lite 0.7.2（plp_misc_lite/envbar.py：三張卡片＋GL840「通道…」對話框）；本工具多一張 NVMe SMART 溫度卡（Lite 沒有）。
 
   ┌ 溫度條件 [人工設溫] ──────────────────────────┐┌ 溫箱 SU-221 [未連線] ─── PV …┐┌ 溫度記錄 GL840 [已連線] ── 另 N 路┐
-  │ 溫度點 [25] °C  到溫 ± [1.0] °C，維持 [60] 秒  ☐ 溫箱自動控溫   ││ COM [ ][連線] │ 手動設溫 [25] °C [設溫][待機][進階…] ││ [中斷][通道…] PLP_CAP 28.0 °C …  │
+  │ 溫度點 [25] °C  到溫 ± [1.0] °C，維持 [60] 秒  ☐ 啟動溫箱環溫測試   ││ COM [ ][連線] │ 手動設溫 [25] °C [設溫][待機][進階…] ││ [中斷][通道…] PLP_CAP 28.0 °C …  │
   └─────────────────────────────────────────┘└────────────────────────┘└─────────────────────┘
   ┌ NVMe SMART 溫度 [每個 case 記錄] ───────────────────────────────────── AEN／Warn 一起記┐
   │ [通道…] 綜合 38 °C  SoC 45 °C  NAND CH0 40 °C …                                                          │
   └─────────────────────────────────────────────────────────────┘
 
-  · 溫箱自動控溫：勾 → 每個溫度點 SU-221 設溫、到溫才跑；沒勾 → 溫箱不動，溫度點有多個時每個溫度開始前跳確認窗（人工設溫，
+  · 啟動溫箱環溫測試：勾 → 每個溫度點 SU-221 設溫、到溫才跑；沒勾 → 溫箱不動，溫度點有多個時每個溫度開始前跳確認窗（人工設溫，
     同 Lite／All in Test）；單一溫度 → 只跑一輪
   · GL840 通道（記錄哪幾路／名稱／熱電偶）跟 PLP-MISC-IO-Lite、All in Test PLP 健康度同一份（shared.json plp_health.temps，20 ch）；
     0.173 以前本工具另存的 scope.gl840_ch 第一次用時搬過去
@@ -32,9 +32,11 @@ import tkinter as tk
 from tkinter import ttk
 from types import SimpleNamespace
 
-CHAM_KEY = "scope"                 # 「溫箱自動控溫」勾選（u2core.chamberpanel.on_var；所有 Test ID 共用一個）
-TEMPS_DEF = "25"                   # 0.174：同 Lite（4 corner 0/25/38/50 勾溫箱自動控溫時再填；沒勾＋多個溫度 = 每點人工設溫）
+CHAM_KEY = "scope"                 # 「啟動溫箱環溫測試」勾選（u2core.chamberpanel.on_var；所有 Test ID 共用一個）
+TEMPS_DEF = "25"                   # 0.174：同 Lite（4 corner 0/25/38/50 勾啟動溫箱環溫測試時再填；沒勾＋多個溫度 = 每點人工設溫）
 TEMPS_OLD_DEF = "0/25/38/50"       # 0.143–0.173 的預設（12-16 4 corner）
+CK_NAME = "啟動溫箱環溫測試"       # 勾選的名稱（訊息裡用；畫面上的字 = All in Test chamberpanel.CK_TEXT「🌡 啟動溫箱環溫測試」）
+CK_FG, CK_PT = "#BC4C00", 13       # 0.178：橘色粗體、比 All in Test（12 pt）大一點
 GL840_N = 20                       # 0.174：跟 Lite／All in Test 同一份 20 ch（12-16「10ch 就可以」→ 預設只勾前 5 路，要幾路勾幾路）
 GL_KEY = ("plp_health", "plp_health.temps")       # Lite／All in Test PLP 健康度的 GL840 通道設定
 GL_OLD_KEY = ("scope", "gl840_ch")                # 0.143–0.173 本工具另存的 10 ch
@@ -311,7 +313,12 @@ class EnvCard:
         self.ent_hold = a.entry(CP.hold_var(self.S), 4)
         a.text("秒", padx=(0, 16))
         self.v_on = CP.on_var(self.S, CHAM_KEY)
-        self.ck = ttk.Checkbutton(a.body, text="溫箱自動控溫", variable=self.v_on, onvalue="1", offvalue="0")
+        # 0.178（12-18 使用者：「改成 All in Test 的「🌡 啟動溫箱環溫測試」，放大一點」）：字用 All in Test 同一個（chamberpanel.CK_TEXT）、
+        #   橘色粗體 13 pt（All in Test 是 12 pt）；0.174 照 Lite 叫「啟動溫箱環溫測試」
+        st = ttk.Style(app)
+        st.configure("EnvCk.TCheckbutton", background=W, foreground=CK_FG, font=(F, CK_PT, "bold"))
+        st.map("EnvCk.TCheckbutton", background=[("active", W)], foreground=[("active", CK_FG), ("disabled", "#8C959F")])
+        self.ck = ttk.Checkbutton(a.body, text=CP.CK_TEXT, variable=self.v_on, onvalue="1", offvalue="0", style="EnvCk.TCheckbutton")
         self.ck.pack(side="left")
         self.on = tk.BooleanVar(app, value=self.v_on.get() == "1")      # 舊介面（0.143 AutoBar.on）：兩邊同步
 
@@ -384,7 +391,7 @@ class EnvCard:
         return parse_temps(self.v_temps.get())
 
     def chamber(self):
-        """勾「溫箱自動控溫」且溫箱連著 → EspecChamber；否則 None"""
+        """勾「啟動溫箱環溫測試」且溫箱連著 → EspecChamber；否則 None"""
         try:
             return self.CP.get(self.S) if self.CP.enabled(self.S, CHAM_KEY) else None
         except Exception:  # noqa: BLE001
@@ -398,7 +405,7 @@ class EnvCard:
 
     def plan(self, demo=False):
         """按開始 → (模式, 溫箱, 溫度點, 不能開始的原因)（同 Lite plpenv.begin／temp_flow）：
-        "auto"   勾溫箱自動控溫且溫箱連著 → 每個溫度點設溫、到溫才跑
+        "auto"   勾啟動溫箱環溫測試且溫箱連著 → 每個溫度點設溫、到溫才跑
         "manual" 沒勾（示範模式：勾了但沒連也算）、溫度點 ≥ 2 → 每個溫度開始前跳確認窗（示範模式不跳）
         None     只有一個溫度 → 只跑一輪
         實機：勾了但溫箱沒連、或溫箱是模擬連線（COM 空白）→ 不能開始"""
@@ -409,7 +416,7 @@ class EnvCard:
             return None, None, temps, f"溫度點填錯：{err}"
         if on and not demo:
             if ch is None:
-                return None, None, temps, "已勾「溫箱自動控溫」，但溫箱 SU-221 沒有連線 → 先按「連線」，或取消勾選"
+                return None, None, temps, "已勾「啟動溫箱環溫測試」，但溫箱 SU-221 沒有連線 → 先按「連線」，或取消勾選"
             if getattr(ch, "simulate", False):
                 return None, None, temps, "溫箱是模擬連線（COM 空白），實機測試不能用。請填 COM 後重新連線"
         if on and ch is not None:
@@ -429,9 +436,9 @@ class EnvCard:
                 return "manual", f"人工設溫：溫箱不動，每個溫度（{tt}）開始前跳確認窗"
             return "off", "人工設溫：溫箱不動，只在目前溫度跑一輪"
         if ch is None:
-            return "wait", "⚠ 已勾「溫箱自動控溫」但溫箱 SU-221 還沒連線 → 按「連線」（COM 空白 = 模擬，實機不能用）"
+            return "wait", "⚠ 已勾「啟動溫箱環溫測試」但溫箱 SU-221 還沒連線 → 按「連線」（COM 空白 = 模擬，實機不能用）"
         tol, hold = self.tol_hold()
-        return "ready", (f"✓ 溫箱自動控溫：{tt}，每個溫度設溫、到溫（±{tol:g} °C 維持 {hold:g} s）才跑；全部跑完溫箱轉待機")
+        return "ready", (f"✓ 啟動溫箱環溫測試：{tt}，每個溫度設溫、到溫（±{tol:g} °C 維持 {hold:g} s）才跑；全部跑完溫箱轉待機")
 
     def _live_read(self):
         """背景：溫箱連著 → 讀 PV／SV（溫箱驅動有鎖，跟控制列／等到溫的讀值不打架）"""

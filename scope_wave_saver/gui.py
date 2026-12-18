@@ -91,7 +91,7 @@ REBOOT_TXT = "OS 關機 → PWR_SW 開機"
 #   CH1 = ATX PS_ON#（COM–NC；All in Test SPOR／PWRDIS／主機當機救回用，本工具不切）、CH4 = PWR_SW（COM–NO；本工具開／關機）
 PWRSW_CH_DEF, PWRSW_WR_DEF, PSON_CH_DEF = "4", "NO", 1
 RELAY_MAP_V = "1216"            # 設定檔標記：舊存檔的 PWR_SW 通道／接法（以前預設 CH2）一次改成 CH4、COM–NO
-ENV_TEMPS_V = "1218"            # 0.174：⑤ 溫度點舊預設 0/25/38/50（沒勾溫箱自動控溫）一次改成 25（同 PLP-MISC-IO-Lite）
+ENV_TEMPS_V = "1218"            # 0.174：⑤ 溫度點舊預設 0/25/38/50（沒勾啟動溫箱環溫測試）一次改成 25（同 PLP-MISC-IO-Lite）
 # 0.116（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」→ Pattern 預設改 1–10）：設定檔存的是舊預設 → 換新預設
 ARB_OLD_DEFAULTS = {"arb_SV12_pat": "1/2/3/4",
                     # 0.170：Test ID 7 標準頻點加 50K、55K、58K、62K、65K
@@ -356,7 +356,7 @@ class WaveSaverUI(tk.Tk):
 
     # ------------------------------------------------------------------ 設定自動儲存
     def _env_temps_mig(self, saved):
-        """0.174：存檔的溫度點是 0.143–0.173 的舊預設 0/25/38/50、又沒勾「溫箱自動控溫」→ 改成 25（只做一次）。
+        """0.174：存檔的溫度點是 0.143–0.173 的舊預設 0/25/38/50、又沒勾「啟動溫箱環溫測試」→ 改成 25（只做一次）。
         0.174 起沒勾＋多個溫度點 = 每個溫度開始前跳確認窗（人工設溫，同 PLP-MISC-IO-Lite）；以前沒勾只跑一輪 → 換成 25 跑法不變。
         有勾自動控溫、或使用者自己改過的溫度點 → 不動"""
         from .envcard import TEMPS_DEF, TEMPS_OLD_DEF, parse_temps
@@ -365,7 +365,7 @@ class WaveSaverUI(tk.Tk):
             return
         self.v["cham_temps"].set(TEMPS_DEF)
         self.after(1500, lambda: self.log(
-            f"🌡 ⑤ 溫度點 {TEMPS_OLD_DEF} → {TEMPS_DEF}（0.174：沒勾「溫箱自動控溫」時，多個溫度點會每點跳確認窗、人工設溫，"
+            f"🌡 ⑤ 溫度點 {TEMPS_OLD_DEF} → {TEMPS_DEF}（0.174：沒勾「啟動溫箱環溫測試」時，多個溫度點會每點跳確認窗、人工設溫，"
             f"同 PLP-MISC-IO-Lite；4 corner 用溫箱時再填 {TEMPS_OLD_DEF}）"))
 
     def _load_settings(self):
@@ -1241,7 +1241,7 @@ class WaveSaverUI(tk.Tk):
             return
         ch, t = s["ch"], self._sched_temp()
         i, n = s["ti"], len(s["temps"])
-        if ch is None:                                    # 0.174：人工設溫（沒勾溫箱自動控溫）→ 確認窗，確定才跑這個溫度
+        if ch is None:                                    # 0.174：人工設溫（沒勾啟動溫箱環溫測試）→ 確認窗，確定才跑這個溫度
             self.v_status.set(f"🌡 排程溫度點 {i + 1}/{n}：人工設溫 {t:g} °C，等確認…")
             if s["stop"] or not self._ask_temp(t):
                 self._sched_end("已停止" if s["stop"] else f"✗ 溫度 {t:g} °C 沒有確認，排程停止")
@@ -1732,7 +1732,7 @@ class WaveSaverUI(tk.Tk):
 
     def _temp_plan(self):
         """→ (模式, 溫箱, 溫度點, 不能開始的原因)（envcard.EnvCard.plan；0.174 同 PLP-MISC-IO-Lite）：
-        "auto" 勾溫箱自動控溫且連著；"manual" 沒勾、溫度點 ≥ 2（每個溫度開始前跳確認窗）；None 只跑一輪"""
+        "auto" 勾啟動溫箱環溫測試且連著；"manual" 沒勾、溫度點 ≥ 2（每個溫度開始前跳確認窗）；None 只跑一輪"""
         env = getattr(self, "env", None)
         if env is None:
             return None, None, [], ""
@@ -1765,7 +1765,7 @@ class WaveSaverUI(tk.Tk):
     def _temp_run(self, ch, temps, arb, count):
         """單一 Test ID：每個溫度點 SU-221 設溫、等到溫 → 跑一輪勾選的 case（一個 Capture，一份報告）→ 下一個溫度；
         全部跑完轉待機（0.143 起所有 Test ID；排程另走 _sched_soak：每個溫度跑完整個排程）。
-        0.174 ch=None（沒勾溫箱自動控溫、溫度點 ≥ 2）→ 人工設溫：每個溫度開始前跳確認窗，取消 = 停止（同 PLP-MISC-IO-Lite）"""
+        0.174 ch=None（沒勾啟動溫箱環溫測試、溫度點 ≥ 2）→ 人工設溫：每個溫度開始前跳確認窗，取消 = 停止（同 PLP-MISC-IO-Lite）"""
         import threading
         from u2core import chamberpanel as CP
         S = self._chamS()
