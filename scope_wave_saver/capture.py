@@ -2616,6 +2616,21 @@ class Capture:
         pairs = [(c, want.get(c, default.get(c))) for c in sorted(set(want) | set(prev))
                  if want.get(c, default.get(c)) != prev.get(c, default.get(c))]
         sim = bool(getattr(getattr(ss, "dev", None), "sim", False))
+        # 0.171（12-18 使用者：「要更新UI 接線訊號名」）：示波器畫面上 C4 的名稱還是舊的（例：0.170 以前寫的 IBUS、
+        # 連線時寫名稱失敗、前面板被改過）→ 讀回不是這輪的名稱就一起改（只看 C4，其他通道連線時已經寫好）
+        if not sim:
+            chk = [c for c, n in want.items() if n in (VSTR_SIG, PWRDIS_SIG) and c not in {p_[0] for p_ in pairs}]
+            try:
+                now = BN.read_names(ss.q, chk) if chk else {}
+            except Disconnected:
+                raise
+            except Exception:  # noqa: BLE001
+                now = {c: BN.alias_text(want[c], c) for c in chk}         # 讀不到 → 當作對的，不亂寫
+            stale = [(c, want[c]) for c in chk if now.get(c, "") != BN.alias_text(want[c], c)]
+            if stale:
+                self.log(f"輔 {ss.model} 示波器上的通道名稱跟接線不同：" + "、".join(
+                    f"C{c} 是「{now.get(c) or '（沒有名稱）'}」→ 改成 {n}" for c, n in stale))
+                pairs = sorted(pairs + stale)
         if pairs:
             try:
                 BN.set_names(ss.w, None if sim else ss.q, pairs, mode="label" if sim else "both", log=None)

@@ -66,13 +66,14 @@ class NamesTest(unittest.TestCase):
 
 class _Ln:
     """假的輔 6104B：記錄送出的指令；Cn:TRACE? 照 trace（預設 C4 關著）；Cn:VOLT_DIV?／OFFSET? 照 vdiv／ofs（寫了會記住）"""
-    def __init__(self, model="6104B", sim=False, trace=None, vdiv=None, ofs=None):
+    def __init__(self, model="6104B", sim=False, trace=None, vdiv=None, ofs=None, alias=None):
         self.model = model
         self.dev = type("D", (), {"sim": sim})()
         self.sent = []
         self.trace = dict(trace or {1: "ON", 2: "ON", 3: "ON", 4: "OFF"})
         self.vdiv = dict(vdiv or {1: 1.0, 2: 1.0, 3: 1.0, 4: 5.0})
         self.ofs = dict(ofs or {1: -2.0, 2: 1.0, 3: 2.0, 4: -17.0})
+        self.alias0 = dict(alias or {1: "VIN", 2: "VBUS", 3: "BUSPG", 4: "VSTR"})   # 連線時寫好的名稱
 
     def w(self, c):
         self.sent.append(c)
@@ -82,6 +83,12 @@ class _Ln:
         m = re.fullmatch(r"C(\d):(VOLT_DIV|OFFSET) ([-+0-9.eE]+)V", c)
         if m:
             (self.vdiv if m.group(2) == "VOLT_DIV" else self.ofs)[int(m.group(1))] = float(m.group(3))
+        m = re.search(r'C(\d)\.Alias = "(.*)"', c)                         # 寫了通道名稱 → 示波器記住
+        if m:
+            self.alias0[int(m.group(1))] = m.group(2)
+
+    def alias(self, ch):
+        return self.alias0.get(ch, "")
 
     def q(self, c):
         m = re.fullmatch(r"C(\d):TRACE\?", c)
@@ -90,10 +97,12 @@ class _Ln:
         m = re.fullmatch(r"C(\d):(VOLT_DIV|OFFSET)\?", c)
         if m:
             return f"{(self.vdiv if m.group(2) == 'VOLT_DIV' else self.ofs).get(int(m.group(1)), 0.0):g}"
+        m = re.fullmatch(r"VBS\? 'return=Len\(app\.Acquisition\.C(\d)\.Alias\)'", c)
+        if m:
+            return f"VBS {len(self.alias(int(m.group(1))))}"
         if c.startswith("VBS? 'return=app.Acquisition.C"):
             ch = int(re.search(r"C(\d)", c).group(1))
-            al = [x for x in self.sent if f"C{ch}.Alias" in x]
-            return re.search(r'Alias = \\"(.*)\\"', al[-1]).group(1) if al else ""
+            return f"VBS {self.alias(ch)}"
         return "0"
 
 
@@ -140,6 +149,20 @@ class SlaveNamesApplyTest(unittest.TestCase):
         self.assertFalse(any("Alias" in x for x in ss.sent), ss.sent)
         self.assertIn("C4:VOLT_DIV 5V", ss.sent)                                 # PWRDIS 的 1 V/div 看不到 VSTR → 改回 VSTR 刻度
         self.assertIn("C4:OFFSET -17V", ss.sent)
+
+    def test_stale_ibus_name_renamed(self):
+        """12-18 使用者：「要更新UI 接線訊號名」→ 示波器上 C4 還叫 IBUS（0.170 以前寫的）→ 開始時改成 VSTR"""
+        ss = _Ln(trace={1: "ON", 2: "ON", 3: "ON", 4: "ON"}, alias={1: "VIN", 2: "VBUS", 3: "BUSPG", 4: "IBUS"})
+        c3 = _cap("SV10", ss)
+        c3._slave_names_apply()
+        self.assertTrue(any("C4.Alias" in x and "VSTR" in x for x in ss.sent), ss.sent)
+        self.assertTrue(any("C4" in x and "Label" in x and "VSTR" in x for x in ss.sent), ss.sent)
+        self.assertFalse(any(".C1." in x or ".C2." in x or ".C3." in x for x in ss.sent if "Alias =" in x or "LabelsText =" in x))
+        self.assertTrue(any("C4 是「IBUS」→ 改成 VSTR" in x for x in c3.logs), c3.logs)
+        self.assertEqual(ss.names_set, {})                                      # 是預設名稱 → 不用跑完改回
+        ss.sent.clear()
+        _cap("SV10", ss)._slave_names_apply()                                    # 已經是 VSTR → 不再寫
+        self.assertFalse(any("Alias =" in x for x in ss.sent), ss.sent)
 
     def test_vstr_always_on(self):
         """其他 Test ID：C4 VSTR 關著 → 打開，跑完也不關（不再「留給其他 Test ID」）"""
