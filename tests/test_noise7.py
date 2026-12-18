@@ -1466,6 +1466,31 @@ class ZoomTest(unittest.TestCase):
         self.assertEqual(cur[1]["vdiv"], 0.2)
         self.assertTrue(any("碰到畫面邊緣" in x for x in logs), logs)
 
+    def _moved(self, off, y):
+        """跑到一半有人把 VBUS 的 Offset 轉成 off，接著抓到 y → (VBUS 現在的設定, 送出的指令, log)"""
+        rows = [{"ch": 1, "vdiv": 0.1, "offset": -3.322}, {"ch": 2, "vdiv": 0.1, "offset": -3.402}]
+        t = np.arange(len(y)) / 1e6
+
+        def fn(c, s):
+            c.links["slave"].call(lambda d: d.w(f"C2:OFFSET {off}V"))
+            NZ.v_fix(c, s, {"VIN": (t, np.linspace(3.2, 3.4, len(t))), "VBUS": (t, np.asarray(y, float))})
+        _st, sent, cur, logs = self._run(rows, fn=fn)
+        return cur[2], sent[1:], logs
+
+    def test_knob_moved_restored(self):
+        """0.168（12-18 實機數字）：Offset 被轉到 −3.534 V，Workload 的 VBUS 整條在畫面下面 → 調回 −3.402，不放寬"""
+        c, sent, logs = self._moved(-3.534, np.full(100, 3.134))
+        self.assertEqual((c["vdiv"], c["offset"]), (0.1, -3.402))
+        self.assertTrue(all(x.startswith("C2") for x in sent), sent)                # VIN 正常 → 不碰
+        self.assertTrue(any("整條在畫面外" in x and "被改成" in x for x in logs), logs)
+        c, _s, _l = self._moved(-3.534, np.clip(np.linspace(3.06, 3.2, 100), 3.134, None))   # 只切到一半
+        self.assertEqual(c["offset"], -3.402)
+
+    def test_knob_moved_still_visible(self):
+        """使用者自己移、還在畫面內 → 照他的；整段同一個值但在畫面中間 = 壞讀值，也不動"""
+        self.assertEqual(self._moved(-3.534, np.linspace(3.25, 3.45, 100))[1], [])
+        self.assertEqual(self._moved(-3.402, np.full(100, 3.4))[1], [])
+
     def test_freq(self):
         from scope_wave_saver import pmeas as PM
         rng = np.random.default_rng(7)
