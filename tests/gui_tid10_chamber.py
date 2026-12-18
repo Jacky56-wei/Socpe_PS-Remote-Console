@@ -63,10 +63,12 @@ class Tid10ChamberTest(unittest.TestCase):
         for tpl in ("SV10", "SV11", "SV4"):
             a._pick_tpl(tpl)
             self._spin(0.4)
-            self.assertTrue(self._shown(a.cham_auto), f"{tpl}：用溫箱自動設溫列沒顯示")
+            self.assertTrue(self._shown(a.env.ck), f"{tpl}：溫箱自動控溫勾選沒顯示")
+            self.assertTrue(self._shown(a.env.ent_temps), f"{tpl}：溫度點沒顯示")
             self.assertTrue(self._shown(a.cham_ctl), f"{tpl}：溫箱 SU-221 控制列沒顯示")
             self.assertTrue(self._shown(a.cham_ctl.b_conn))
-        self.assertEqual(a._tid10_temps(), [0.0, 25.0, 38.0, 50.0])     # 舊名照用
+        self.assertEqual(a._tid10_temps(), [25.0])                      # 舊名照用；0.174 預設同 Lite
+        a.v["cham_temps"].set("0/25/38/50")
         self.assertEqual(a._cham_temps(), [0.0, 25.0, 38.0, 50.0])
 
     def test_three_temps_run(self):

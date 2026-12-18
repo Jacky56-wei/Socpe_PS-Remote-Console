@@ -192,6 +192,14 @@ def main(argv=None):
     take("⑤ 溫度環境")
     if getattr(app, "env", None) is not None:
         app.env.auto.on.set(False)
+        pump(app, 5.5)                                                       # 0.174：GL840 小方塊有讀值
+        take("⑤ 溫度環境（GL840 讀值）")
+        for fn, nm in ((app.env.open_gl_names, "GL840 通道設定"), (app.env.open_sm_names, "NVMe SMART 溫度設定")):
+            w = fn()
+            pump(app, 0.8)
+            take(nm, w)
+            w.destroy()
+        app.env.close()
     app.folds["nvme_cfg"].set_open(True)
     for k in ("arb", "trig"):
         app.folds[k].set_open(True)

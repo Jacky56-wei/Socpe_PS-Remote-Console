@@ -63,20 +63,37 @@ class EnvCardTest(unittest.TestCase):
 
     def test_card_shown(self):
         e, a = self.env, self.app
-        for w in (e.cham_bar, e.auto, e.auto.ck, e.ent_temps, e.lb_cham_st, e.ctl, e.ctl.b_conn, e.row_gl, e.btn_gl, e.btn_drv,
-                  e.cb_gl_on, e.gl_panel, e.sm_panel, e.lb_aen):
+        """0.174（12-18「可跟 plp+misc io ui 一樣」「su-221/gl840 可參考PLP+MISC IO UI Lite ui 排版，要統一」）：
+        三張卡片一列（溫度條件｜溫箱 SU-221｜溫度記錄 GL840）＋ NVMe SMART 溫度卡，真的顯示、不超出、按鈕字沒被切"""
+        c1, c2, c3 = e.cards
+        k = e.ctl
+        for w in (c1, c2, c3, e.card_sm, e.ent_temps, e.ent_tol, e.ent_hold, e.ck, k.e_com, k.b_conn, k.e_sv, k.b_run, k.b_stby,
+                  k.b_tool, e.btn_gl, e.btn_names, e.btn_sm, c1.pill, c2.pill, c3.pill, e.card_sm.pill, e.lb_aen):
             self.assertTrue(self._shown(w), w)
-        self.assertEqual(str(e.auto.ck.cget("text")), "🌡 啟動溫箱環溫測試")          # 12-16：改名、大字
-        self.assertEqual(a.v["cham_temps"].get(), "0/25/38/50")
-        self.assertEqual(str(e.btn_drv.cget("text")), "安裝 USB 驅動")
-        self.assertEqual((len(e.gl_panel.rows), len(e.sm_panel.rows)), (10, 18))         # GL840 10 ch；SMART 綜合＋8＋SoC＋NAND 8
-        self.assertLess(e.gl_panel.winfo_rootx() + e.gl_panel.winfo_width(), e.sm_panel.winfo_rootx())   # 兩張並排
-        self.assertEqual(e.gl_panel.winfo_rooty(), e.sm_panel.winfo_rooty())
+        self.assertEqual([c.title.cget("text") for c in e.cards], ["溫度條件", "溫箱 SU-221", "溫度記錄 GL840"])
+        self.assertEqual((str(e.ck.cget("text")), str(k.b_run.cget("text")), str(k.b_tool.cget("text"))),
+                         ("溫箱自動控溫", "設溫", "進階…"))
+        self.assertEqual((str(e.btn_gl.cget("text")), str(e.btn_names.cget("text"))), ("連線", "通道…"))
+        self.assertEqual(a.v["cham_temps"].get(), "25")                                  # 預設同 Lite
+        self.assertEqual([c.pill.cget("text") for c in e.cards], ["人工設溫", "未連線", "未連線"])
+        self.assertEqual(len({c.winfo_rooty() for c in e.cards}), 1)                     # 三張同一列
+        self.assertLess(c1.winfo_rootx() + c1.winfo_width(), c2.winfo_rootx() + 1)
+        self.assertLess(c2.winfo_rootx() + c2.winfo_width(), c3.winfo_rootx() + 1)
+        self.assertGreater(e.card_sm.winfo_rooty(), c1.winfo_rooty() + c1.winfo_height() - 1)
         card = a.folds["env"]
-        self.assertLessEqual(e.sm_panel.winfo_rootx() + e.sm_panel.winfo_width(), card.winfo_rootx() + card.winfo_width(),
-                             "SMART 表超出卡片")
-        for b in (e.btn_gl, e.btn_drv):
+        for c in (c3, e.card_sm):
+            self.assertLessEqual(c.winfo_rootx() + c.winfo_width(), card.winfo_rootx() + card.winfo_width(), "卡片超出")
+        for b in (e.btn_gl, e.btn_names, e.btn_sm, k.b_conn, k.b_run, k.b_stby, k.b_tool):
             self.assertGreaterEqual(b.winfo_width(), b.winfo_reqwidth() - 2)
+        self.assertFalse(e.btn_drv.winfo_ismapped())                                     # 連線失敗才出現
+        self.assertEqual((len(e.gl_rows()), len(e.sm_rows())), (20, 18))                 # GL840 20 ch（同 Lite）；SMART 18 組
+        e._gl_err = "USBError: no backend"
+        e.refresh()
+        self._spin(0.2)
+        self.assertTrue(self._shown(e.btn_drv))
+        self.assertEqual(c3.pill.cget("text"), "連線失敗")
+        self.assertGreaterEqual(e.btn_drv.winfo_width(), e.btn_drv.winfo_reqwidth() - 2)
+        self.assertLessEqual(e.btn_drv.winfo_rootx() + e.btn_drv.winfo_width(), c3.winfo_rootx() + c3.winfo_width())
 
     def test_chamber_state_and_chip(self):
         from u2core import chamberpanel as CP
@@ -85,8 +102,14 @@ class EnvCardTest(unittest.TestCase):
         self._spin(1.3)
         self.assertEqual(e.cham_state()[0], "off")
         self.assertFalse(a.lb_cham_chip.winfo_ismapped())
+        a.v["cham_temps"].set("0/25/38/50")
+        self._spin(1.3)
+        self.assertEqual(e.cham_state()[0], "manual")                                   # 沒勾＋多個溫度 → 每點人工設溫
+        self.assertEqual(a.v_cham_chip.get(), "🌡 人工設溫 0/25/38/50 °C")
         e.auto.on.set(True)
         self._spin(1.3)
+        self.assertEqual(e.v_on.get(), "1")
+        self.assertEqual(e.cards[0].pill.cget("text"), "溫箱未連線")
         self.assertEqual(e.cham_state()[0], "wait")                                     # 勾了但溫箱沒連
         self.assertTrue(self._shown(a.lb_cham_chip))
         self.assertEqual(a.v_cham_chip.get(), "🌡 環溫測試 0/25/38/50 °C（溫箱未連線）")
@@ -97,6 +120,7 @@ class EnvCardTest(unittest.TestCase):
         self._spin(1.3)
         k, txt = e.cham_state()
         self.assertEqual(k, "ready")
+        self.assertEqual([c.pill.cget("text") for c in e.cards[:2]], ["自動控溫", "模擬連線"])
         self.assertIn("0 → 25 → 38 → 50 °C", txt)
         t = time.time()
         while "溫箱 25.0 °C" not in a.v_cham_chip.get() and time.time() - t < 8:   # 「測試過程多一個目前溫箱溫度/SMART溫度」
@@ -112,16 +136,161 @@ class EnvCardTest(unittest.TestCase):
     def test_gl840_names_and_snapshot(self):
         e = self.env
         self.assertTrue(e.connect(wait=True))                                           # 示範 = 模擬 GL840
-        e.gl_panel.rows[0]["name"].set("VCC_CAP")                                       # 「要能輸入溫度通道名」
-        e.gl_panel.rows[1]["en"].set(False)
+        d = e.open_gl_names()                                                           # 12-18「多一個channel name」
+        self._spin(0.5)
+        self.assertTrue(self._shown(d))
+        self.assertTrue(self._shown(d.b_ok) and self._shown(d.b_cancel) and self._shown(d.lb_note))
+        self.assertEqual(len(d.v), 20)
+        self.assertLessEqual(d.winfo_rooty() + d.winfo_height(), 1080)
+        self.assertGreaterEqual(d.b_ok.winfo_width(), d.b_ok.winfo_reqwidth() - 2)
+        d.v[0]["name"].set("Controller")                                                # 跟 CH2 同名 → 不給存
+        d.save()
+        self.assertTrue(d.winfo_exists())
+        self.assertEqual(d.msg.cget("text"), "名稱重複：Controller")
+        d.v[0]["name"].set("VCC_CAP")                                                   # 「要能輸入溫度通道名」
+        d.v[1]["en"].set(False)
+        d.save()
+        self._spin(0.2)
+        self.assertFalse(d.winfo_exists())
+        import json
+        saved = json.loads(e.S.tab_var("plp_health", "plp_health.temps", "").get())    # 跟 Lite／All in Test 同一份
+        self.assertEqual((saved[0]["name"], saved[1]["en"], len(saved)), ("VCC_CAP", False, 20))
         sel = e.prepare()
         self.assertEqual(sel["gl840"][0], "VCC_CAP")
         self.assertNotIn("Controller", sel["gl840"])
         snap = e.snapshot()
         self.assertIn("VCC_CAP", snap["gl840"])
         self.assertIsInstance(snap["gl840"]["VCC_CAP"], float)
-        self._spin(6)                                                                   # 每 5 s 讀一次 → 表格「目前 °C」
-        self.assertIn("VCC_CAP", e.v_gl_vals.get())
+        self._spin(6)                                                                   # 每 5 s 讀一次 → 卡片小方塊
+        self.assertEqual(e.cards[2].pill.cget("text"), "已連線")
+        self.assertEqual(str(e.btn_gl.cget("text")), "中斷")
+        shown = e.chips.shown()
+        self.assertEqual(shown[0], "VCC_CAP")
+        self.assertNotIn("Controller", shown)
+        n = len(e.gl_channels())
+        self.assertEqual(e.cards[2].right.cget("text"), f"另 {n - len(shown)} 路" if n > len(shown) else "")   # 不切一半
+        for f, _nm, _x in e.chips.items:
+            if f.winfo_manager():
+                self.assertLessEqual(f.winfo_rootx() + f.winfo_width(), e.chips.winfo_rootx() + e.chips.winfo_width() + 1)
+        d = e.open_gl_names()
+        self._spin(0.3)
+        self.assertNotEqual(d.cur[0].cget("text"), "—")                                 # 視窗裡看得到目前溫度
+        d.destroy()
+
+    def test_gl_old_setting_migrated(self):
+        """0.143–0.173 本工具另存的 scope.gl840_ch（10 ch）→ 共用設定還沒設過才搬一次"""
+        import json
+        from scope_wave_saver.envcard import merge_rows
+        e = self.env
+        old = [{"name": f"OLD{i}", "tc": "K", "lim": "", "en": i < 2} for i in range(10)]
+        e.S.tab_var("plp_health", "plp_health.temps", "").set("")
+        e.S.tab_var("scope", "gl840_ch", "").set(json.dumps(old))
+        e._migrate_gl()
+        self.assertEqual([n for _i, n in e.gl_channels()], ["OLD0", "OLD1"])
+        self.assertEqual(len(e.gl_rows()), 20)
+        e.S.tab_var("scope", "gl840_ch", "").set(json.dumps([dict(old[0], name="NEWER")]))
+        e._migrate_gl()                                                                 # 已經有共用設定 → 不再蓋
+        self.assertEqual(e.gl_rows()[0]["name"], "OLD0")
+        e.S.tab_var("plp_health", "plp_health.temps", "").set(json.dumps(merge_rows("", e.H.DEF_CH)))
+
+    def test_smart_dialog_and_chips(self):
+        e, a = self.env, self.app
+        d = e.open_sm_names()
+        self._spin(0.5)
+        self.assertTrue(self._shown(d))
+        self.assertEqual(len(d.v), 18)
+        self.assertLessEqual(d.winfo_rooty() + d.winfo_height(), 1080)
+        d.v[1]["en"].set(False)
+        d.v[0]["name"].set("SSD T")
+        d.save()
+        self.assertEqual(e.smart_sel()[0], ["temp", "SSD T"])
+        self.assertNotIn("s1", [k for k, _n in e.smart_sel()])
+        e.show_smart({"health": {"smart": {"temp": 38, "s1": 41, "soc": 45}}})
+        self._spin(1.2)
+        self.assertEqual(e.chips_sm.shown(), ["SSD T", "SoC"])
+        self.assertEqual(e.card_sm.pill.cget("text"), "自動認碟沒開")
+        a.v["nvme_on"].set(True)
+        self._spin(1.2)
+        self.assertEqual(e.card_sm.pill.cget("text"), "每個 case 記錄")
+        d = e.open_sm_names()
+        d.v[1]["en"].set(True)
+        d.v[0]["name"].set("SSD 溫度 (SMART)")
+        d.save()
+
+    def test_plan_modes(self):
+        """同 Lite plpenv.begin：實機勾了但溫箱沒連／模擬連線 → 不能開始；沒勾＋多個溫度 → 人工設溫"""
+        from u2core import chamberpanel as CP
+        e, a = self.env, self.app
+        S = a._chamS()
+        e.auto.on.set(False)
+        a.v["cham_temps"].set("25")
+        self.assertEqual(e.plan()[0::3], (None, ""))
+        a.v["cham_temps"].set("0/25")
+        self.assertEqual(e.plan()[0], "manual")
+        a.v["cham_temps"].set("25/x")
+        self.assertIn("溫度點填錯", e.plan()[3])
+        a.v["cham_temps"].set("0/25")
+        e.auto.on.set(True)
+        self.assertIn("沒有連線", e.plan(demo=False)[3])
+        self.assertEqual(e.plan(demo=True)[0], "manual")                                # 示範：照人工設溫跑（不跳窗）
+        CP.com_var(S).set("")
+        self.assertTrue(CP.connect(S)[0])
+        self.assertIn("模擬連線", e.plan(demo=False)[3])
+        m, ch, ts, why = e.plan(demo=True)
+        self.assertEqual((m, ts, why), ("auto", [0.0, 25.0], ""))
+        self.assertIsNotNone(ch)
+
+    def test_manual_temps_run_each(self):
+        """沒勾溫箱自動控溫、溫度點 2 個 → 每個溫度確認後跑一輪（確認窗用假的回答）；取消 → 停止"""
+        a, e = self.app, self.env
+        e.auto.on.set(False)
+        a.v["cham_temps"].set("0/25")
+        asked, runs = [], []
+
+        class FakeCap:
+            run_dir = None
+            running = False
+
+        def fake_start(count=None, arb=None, temp=None):
+            runs.append(temp)
+            a.cap = FakeCap()
+            a.after(30, lambda: a._temp_done and a._temp_done.set())
+        ans = [True, True]
+        try:
+            with mock.patch.object(a, "_ask_temp", lambda t: (asked.append(t), ans.pop(0))[1]), \
+                    mock.patch.object(a, "start_capture", fake_start):
+                a.start_arb_capture(loops=1)
+                self.assertTrue(a._temp_active)
+                t = time.time()
+                while a._temp_active and time.time() - t < 30:
+                    self._spin(0.1)
+                self.assertEqual((asked, runs), ([0.0, 25.0], [0.0, 25.0]))
+                self.assertIn("全部跑完（人工設溫）", a.v_status.get())
+                asked.clear(), runs.clear()
+                ans[:] = [False]
+                a.start_arb_capture(loops=1)
+                t = time.time()
+                while a._temp_active and time.time() - t < 30:
+                    self._spin(0.1)
+                self.assertEqual((asked, runs), ([0.0], []))
+                self.assertIn("沒有確認", a.v_status.get())
+        finally:
+            a.cap = None
+
+    def test_old_default_temps_migrated(self):
+        """存檔是舊預設 0/25/38/50 又沒勾自動控溫 → 25（一次）；有勾或自己改過的不動"""
+        a, e = self.app, self.env
+        e.auto.on.set(False)
+        a.v["cham_temps"].set("0/25/38/50")
+        a._env_temps_mig("0/25/38/50")
+        self.assertEqual(a.v["cham_temps"].get(), "25")
+        a.v["cham_temps"].set("0/25/50")
+        a._env_temps_mig("0/25/50")
+        self.assertEqual(a.v["cham_temps"].get(), "0/25/50")
+        e.auto.on.set(True)
+        a.v["cham_temps"].set("0/25/38/50")
+        a._env_temps_mig("0/25/38/50")
+        self.assertEqual(a.v["cham_temps"].get(), "0/25/38/50")
 
     def test_vendor_flag(self):
         e, a = self.env, self.app
@@ -129,10 +298,14 @@ class EnvCardTest(unittest.TestCase):
         a._nvme_toggle(start=False)
         self.assertTrue(e.vendor_on())                                                  # 同 All in Test：SoC／NAND 預設勾
         self.assertTrue(a._nvme_cfg()["vendor_temps"])
+        rows = e.sm_rows()
+        keep = [dict(r) for r in rows]
         for i in range(9, 18):
-            e.sm_panel.rows[i]["en"].set(False)
+            rows[i]["en"] = False
+        e.sm_save(rows)
         self.assertFalse(a._nvme_cfg()["vendor_temps"])
         self.assertEqual([k for k, _n in e.smart_sel()], ["temp"] + [f"s{i}" for i in range(1, 9)])
+        e.sm_save(keep)
 
     def test_install_driver_button(self):
         e = self.env
@@ -142,6 +315,8 @@ class EnvCardTest(unittest.TestCase):
             while "USB 驅動" not in e.v_gl_st.get() and time.time() - t < 5:
                 self._spin(0.1)
         self.assertEqual(e.v_gl_st.get(), "USB 驅動：已是 libusbK（免裝）")
+        self._spin(0.3)
+        self.assertEqual(e.cards[2].right.cget("text"), "USB 驅動：已是 libusbK（免裝）")
 
     def test_schedule_each_temp_runs_whole_schedule(self):
         a = self.app
@@ -173,7 +348,8 @@ class EnvCardTest(unittest.TestCase):
                 a._sched_after("finished")
             a.after(20, fin)
         try:
-            with mock.patch.object(a, "_cham_on", lambda: FakeCh()), mock.patch.object(a, "start_arb_capture", fake_start):
+            with mock.patch.object(a, "_temp_plan", lambda: ("auto", FakeCh(), [0.0, 25.0], "")), \
+                    mock.patch.object(a, "start_arb_capture", fake_start):
                 a.sched_start()
                 t = time.time()
                 while a._sched is not None and time.time() - t < 60:
@@ -207,8 +383,10 @@ class EnvCardTest(unittest.TestCase):
         CP.hold_var(S).set("0")
         e.auto.on.set(True)
         a.CHAM_POLL_S = 0.05
-        self.assertTrue(e.connect(wait=True))
-        e.gl_panel.rows[0]["name"].set("VCC_CAP")
+        rows = e.gl_rows()
+        rows[0]["name"] = "VCC_CAP"
+        e.gl_save(rows)
+        self.assertIsNone(e.dev)                                                         # 溫度點流程開始前自己連 GL840
         a.start_arb_capture(loops=1)
         t = time.time()
         while (a._temp_active or (a.cap is not None and a.cap.running)) and time.time() - t < 300:
