@@ -1163,6 +1163,111 @@ class UnifyFlowTest(unittest.TestCase):
         after = cap._nvme_collect(1, None)
         return during, after
 
+    # ---- 0.169（12-18 使用者：「進行每個test case 前正常認碟後，才開始noise on 這樣才有意義」）
+    def _pre(self, states, gate_fail="next", lr=None, rb=None, cw0=0):
+        """states = 依序每次認碟的結果；lr／rb = link reset／重開主機後變成什麼 → (cap, pre_check 回傳 或 "停")"""
+        import tempfile
+        from unittest import mock
+        from scope_wave_saver.capture import Stopped
+        cap, NVC = self._cap(NVC_OK, NVC_OK, NVC_OK, gate_fail=gate_fail)
+        q, nv = list(states), cap._nv
+
+        def one(seq, r=None):
+            r = r or (q.pop(0) if len(q) > 1 else q[0])
+            cw = {"hot": 2, "ro": 8}.get(r, 0)
+            res = {"hot": NVC.SMART_WARN, "ro": NVC.SMART_WARN}.get(r, r)
+            n = int(res not in (NVC.DROP, NVC.ERR))
+            return {"result": res, "found": n, "link": {NVC.DOWN_SPEED: "Gen4 x4"}.get(res, "Gen5 x4") if n else "", "attempts": 1,
+                    "seq": seq, "detail": "", "drives": [{"smart_cw": cw, "dev": "/dev/nvme0n1"}] if n else []}
+
+        def wait(seq):
+            nv.job = None
+            return one(seq)
+
+        def link_reset(seq, bdfs=None):
+            nv.kicks.append("link reset")
+            q[:] = [lr or q[0]]
+            return True, "SBR", one(seq)
+
+        def reboot(log, stop_evt, **kw):
+            cap.reboots.append(kw)
+            q[:] = [rb or q[0]]
+            return True, "PWR_SW 開機"
+        nv.wait, nv.link_reset_check = wait, link_reset
+        cap.cfg["nvme"]["reboot"] = reboot
+        cap._pre_nvme = {"drives": [{"smart_cw": cw0}]}
+        cap.run_dir = tempfile.mkdtemp()
+        with open(os.path.join(cap.run_dir, "run_info.json"), "w", encoding="utf-8") as f:
+            f.write("{}")
+        with mock.patch.object(NZ, "PRE_POLL_S", 0.01), mock.patch.object(NZ, "PRE_COOL_S", 0.3), mock.patch.object(NZ, "_vin_back", lambda *a: False):
+            try:
+                r = NZ.pre_check(cap, {}, 2, lambda *a, **k: None, "Case 01 1K")
+            except Stopped:
+                r = "停"
+        return cap, r
+
+    def test_pre_ok(self):
+        cap, r = self._pre([NVC_OK])
+        self.assertEqual(r, ("OK Gen5 x4", ""))
+        self.assertEqual((cap._nv.kicks, cap.reboots), (["打 noise 前（主機開著）"], []))
+
+    def test_pre_drop_link_reset(self):
+        cap, r = self._pre([NVC_DROP], lr=NVC_OK)
+        self.assertEqual(r[0], "OK Gen5 x4")
+        self.assertIn("link reset 後正常才打", r[1])
+        self.assertEqual(cap.reboots, [])
+
+    def test_pre_drop_reboot(self):
+        cap, r = self._pre([NVC_DROP], rb=NVC_OK)
+        self.assertIn("PWR_SW 重開主機 後正常才打", r[1])
+        self.assertEqual(len(cap.reboots), 1)
+
+    def test_pre_speed_down_not_accepted(self):
+        """以前「降速」算認到、照打；現在要救到 Gen5 才打"""
+        from scope_wave_saver import nvmecheck as NVC
+        cap, r = self._pre([NVC.DOWN_SPEED], lr=NVC_OK)
+        self.assertIn("降速", r[1])
+        self.assertIn("link reset", cap._nv.kicks)
+
+    def test_pre_cannot_recover_stops(self):
+        import json
+        cap, r = self._pre([NVC_DROP])
+        self.assertEqual(r, "停")
+        self.assertEqual(len(cap.reboots), NZ.PRE_REBOOTS)
+        self.assertTrue(cap.stop_evt.is_set() and cap._hold_output)
+        with open(os.path.join(cap.run_dir, "run_info.json"), encoding="utf-8") as f:
+            self.assertIn("這個頻點沒打", json.load(f)["n7_stop"])
+
+    def test_pre_keep_scene_no_reboot(self):
+        """「認不到時」= 停止（留現場）→ link reset 照做，不重開主機"""
+        cap, r = self._pre([NVC_DROP], gate_fail="stop", rb=NVC_OK)
+        self.assertEqual((r, cap.reboots), ("停", []))
+
+    def test_pre_hot_waits(self):
+        cap, r = self._pre(["hot", "hot", NVC_OK])
+        self.assertIn("等降溫", r[1])
+        self.assertNotIn("link reset", cap._nv.kicks)
+        cap, r = self._pre(["hot"])                                   # 一直降不下來 → 停，不重開主機
+        self.assertEqual((r, cap.reboots), ("停", []))
+
+    def test_pre_old_warning_accepted(self):
+        """開跑前就有的非溫度警告 → 不擋；測試中才出現的 → 停"""
+        self.assertEqual(self._pre(["ro"], cw0=8)[1][1], "")
+        self.assertEqual(self._pre(["ro"])[1], "停")
+
+    def test_pre_host_offline_waits(self):
+        from scope_wave_saver import nvmecheck as NVC
+        cap, r = self._pre([NVC.ERR, NVC.ERR, NVC_OK])
+        self.assertIn("等測試主機連回", r[1])
+        self.assertEqual(cap.reboots, [])
+
+    def test_pre_before_noise_on(self):
+        """順序：基準 → 認碟 → 等碟閒 → 打 noise"""
+        import inspect
+        src = inspect.getsource(NZ.run_case)
+        pos = [src.index(x) for x in ("baseline(cap", "pre_check(cap", "idle_wait(cap", "_inject_on(cap")]
+        self.assertEqual(pos, sorted(pos))
+
     def test_during_noise_drop_only_observed(self):
         cap, NVC = self._cap(NVC_DROP, NVC_DROP, NVC_DROP)
         cap._nvme_kick(1, "雜訊注入中（主機開著）", 0.0)
@@ -1285,7 +1390,7 @@ class ReportTest(unittest.TestCase):
         self.assertTrue(all(len(t) == 4 for t in tabs))
         rows = tabs[0][2]
         self.assertEqual([r[0] for r in rows], ["00", "07"])        # 照 case 編號排
-        self.assertEqual(rows[1][8], "PASS")
+        self.assertEqual(rows[1][9], "PASS")
 
     def test_report_wording(self):
         """0.157：注入寫實際輸出、VIN 寫注入成分、結論寫注入不足與 Workload 沒跑"""
@@ -1395,6 +1500,17 @@ class ReportTest(unittest.TestCase):
         self.assertIn("10217 MB/s", g["注意 1"])
         self.assertIn("Read 9764–10215 MB/s（最低 -4.4 %）", RP._key_of_base(7, "1K", [caps[1], caps[3]]))
         self.assertEqual(list(dict(dict(RP._header({"test_id": 7}, [], ""))["測試說明"])), ["目的"])
+
+    def test_pre_column(self):
+        """總表「打 noise 前認碟」：新資料用那一次；舊資料用上一個頻點結束時那次、註明"""
+        caps = self._caps_rd()
+        caps[0]["nvme_after"] = {"result": "OK", "link": "Gen5 x4"}
+        caps[3]["noise7"].update(pre="OK Gen5 x4", pre_fix="打 noise 前碟不正常：掉盤，link reset 後正常才打")
+        _t, h, rows, o = self._tab(caps, "Noise on VIN 總表")
+        i = h.index("打 noise 前認碟")
+        self.assertEqual([r[i] for r in rows], ["N/A", "N/A", "OK Gen5 x4（上一個頻點結束時）", "OK Gen5 x4（救回）"])
+        self.assertEqual(h[o["verdict_col"]], "判定")
+        self.assertTrue(any("救回後才打的有 1 次（1K）" in x for x in NZ.conclusion_notes(NZ.results_from_caps(caps))))
 
     def test_no_workload_no_table(self):
         t = [x[0] for x in NZ.report_tables([self._res(7, 10e3, "10K")])]
