@@ -90,6 +90,8 @@ REBOOT_TXT = "OS 關機 → PWR_SW 開機"
 #   「PSON:COM-NC; PWRSW:COM-NO」）：4 路 USB 繼電器板
 #   CH1 = ATX PS_ON#（COM–NC；All in Test SPOR／PWRDIS／主機當機救回用，本工具不切）、CH4 = PWR_SW（COM–NO；本工具開／關機）
 PWRSW_CH_DEF, PWRSW_WR_DEF, PSON_CH_DEF = "4", "NO", 1
+C4_RELAY_CH_DEF = "3"           # 0.179（12-18 使用者）：繼電器 CH3 切輔 6104B C4 訊號：COM = C4 探棒、NC = VSTR、NO = PWRDIS
+C4_BLINK_S = 3.0                # 「💡 C4 切換」吸合幾秒再放開
 RELAY_MAP_V = "1216"            # 設定檔標記：舊存檔的 PWR_SW 通道／接法（以前預設 CH2）一次改成 CH4、COM–NO
 ENV_TEMPS_V = "1218"            # 0.174：⑤ 溫度點舊預設 0/25/38/50（沒勾啟動溫箱環溫測試）一次改成 25（同 PLP-MISC-IO-Lite）
 # 0.116（12-10 使用者：「Brown out 預計 10 個 test case」，選「照建議做」→ Pattern 預設改 1–10）：設定檔存的是舊預設 → 換新預設
@@ -101,7 +103,7 @@ ARB_OLD_DEFAULTS = {"arb_SV12_pat": "1/2/3/4",
 SAVE_KEYS = ("addr_8208HD", "addr_6104B", "addr_N6705", "addr_T3AFG", "trig_src", "trig_level", "trig_slope", "trig_mode", "tdiv", "delay", "tdiv_s", "delay_s",
              "cap_n", "cap_to", "folder", "prefix", "fmt_trc", "fmt_csv_v2", "fmt_npz", "arb_ch", "arb_lb", "arb_tpl",
              "arb_loops", "arb_end", "nvme_on", "nvme_wait", "nvme_gate", "nvme_gate_s", "nvme_gate_fail", "nvme_reboot", "nvme_reboot_each", "nvme_dut_on_v2",
-             "rl_sw_ch", "rl_sw_wr", "rl_sw_auto",
+             "rl_sw_ch", "rl_sw_wr", "rl_sw_auto", "rl_c4_ch",
              "nvme_auto", "nvme_settle", "nvme_timeout", "nvme_retries", "nvme_expect", "nvme_stop_drop", "nvme_remove",
              "shot_every", "live", "ref", "ps_volt", "ps_curr", "cham_temps",
              "dut_model", "dut_cap", "dut_rev", "operator",
@@ -1638,9 +1640,7 @@ class WaveSaverUI(tk.Tk):
                 "每個 case：主機在 Start 準位開好機 → arm → 跑 pattern（擷取第一個觸發）→ 跑完重開主機（OS 關機 → PWR_SW 開機，PWRDIS L）"
                 "認碟 = 結果；重開時主機關著那段 DUT VIN 先放電到 0 V，按下開機那一刻才上電。\n"
                 "觸發：pattern 期間 VIN 不會動 → ③ 主觸發改 RSTn 或 VBUS（PWRDIS H 時掉下來）；I/O Run／Verify 本工具不跑（略過）。\n"
-                "⚠ 探棒通道變動：輔 6104B C4 平常量 VSTR（PLP 儲能電壓，電壓探棒）→ 跑 Test ID 13 時 C4 探棒改勾 "
-                "PWRDIS IO（N6705 CH3 輸出）；程式自動確認 C4 開著、通道名稱＋Label 改 PWRDIS、刻度看得到 0–High。"
-                "跑完名稱自動改回 VSTR（通道照開）；探棒要夾回 VSTR。"))
+                + self._c4_probe_note()))
             lb.grid(row=(len(T.FIELDS.get(tpl, [])) + 3) // 4 * 2, column=0, columnspan=4, sticky="w", pady=(2, 4))
         lb = getattr(self, "lb_n7", None)              # 0.144 Test ID 7：注入來源（依 VIN 自動分 M.2／U.2）＋ ripple board ＋ 接線提醒
         if lb is not None:                             # 只建一次（參數格每次切 Test ID 會重建，說明列不跟著建，免得 autowrap 綁到舊的）
@@ -2755,6 +2755,28 @@ class WaveSaverUI(tk.Tk):
         self.Tip(csw, f"開主機沒連回（主機卡在 BIOS）→ DUT 先斷電、PWR_SW 長按 {HP_LONG_S():g} s 強制關機、"
                       f"等 5 s、短按開機、等連回（最多 {HP_BOOT_S():g} s：強制關機後 BIOS 會重做記憶體 training），最多 2 次；"
                       "救回自動繼續，救不回才跳提示等人。PWR_SW CH = 無 → 不自動救")
+        # 0.179（12-18 使用者：「Relay ch3 com:6104 ch4 ; nc:vstr; no:pwrdis 這樣對應test id 切換」）：
+        #   繼電器一路切輔 6104B C4 量的訊號：COM = C4 探棒、NC = VSTR、NO = PWRDIS IO；Test ID 13 自動吸合，其他放開
+        rc = ttk.Frame(nl)
+        rc.pack(fill="x", pady=(4, 0))
+        self.relay_c4_row = rc
+        ttk.Label(rc, text="繼電器 C4 訊號").pack(side="left")
+        cbc = ttk.Combobox(rc, textvariable=self._sv("rl_c4_ch", C4_RELAY_CH_DEF), values=("無",) + chs, state="readonly", width=4)
+        cbc.pack(side="left", padx=2)
+        self.cb_c4_ch = cbc
+        self.v["rl_c4_ch"].trace_add("write", lambda *_: self.after_idle(self._c4_ch_changed))
+        self.Tip(cbc, f"4 路 USB 繼電器板 CH{C4_RELAY_CH_DEF}：COM 接輔 6104B C4 探棒、NC 接 VSTR、NO 接 PWRDIS IO。\n"
+                      "跑 Test ID 13 時程式自動吸合（C4 量 PWRDIS），跑完放開；其他 Test ID 開始時放開（C4 量 VSTR）。"
+                      "繼電器板沒電 = VSTR。\n選「無」= 沒接這一路，Test ID 13 要人工把 C4 探棒改勾 PWRDIS。"
+                      "不能跟 PWR_SW、PS_ON#、Test ID 7 的 AC ripple board 同一路")
+        bc4 = ttk.Button(rc, text="💡 C4 切換", style="U.Small.TButton", command=self._c4_blink)
+        bc4.pack(side="left", padx=(8, 0))
+        self.btn_c4_relay = bc4
+        self.Tip(bc4, f"點一下：這一路吸合 {C4_BLINK_S:g} s 再放開，確認接線——吸合時示波器輔 C4 應該看到 PWRDIS（0／3.3 V），"
+                      "放開回到 VSTR（約 31 V）。不會動到測試主機。擷取中不能點")
+        lc4 = ttk.Label(rc, text="（COM = 6104B C4 探棒、NC = VSTR、NO = PWRDIS；Test ID 13 自動吸合，其他放開）", style="U.Muted.TLabel")
+        lc4.pack(side="left", padx=(10, 0))
+        self.lb_c4_relay = lc4
         rg = ttk.Frame(nl)
         rg.pack(fill="x", pady=(4, 0))
         cg = ttk.Checkbutton(rg, text="開始前、每個 case 後都要認到 NVMe 才跑", variable=self._bv("nvme_gate", True))
@@ -4912,7 +4934,7 @@ class WaveSaverUI(tk.Tk):
             self.v_arb_msg.set("✗ N6705 還沒連線（背景重連中）")
             self.v_status.set("✗ N6705 還沒連線（背景重連中）")
             return
-        why = self._fg_needed(arb)                        # 0.144 Test ID 7：要用 T3AFG 注入的頻點 → T3AFG 要連得上
+        why = self._c4_relay_why(arb) or self._fg_needed(arb)   # 0.179 C4 繼電器通道衝突；0.144 Test ID 7：T3AFG 要連得上
         if why:
             self.v_arb_msg.set(f"✗ {why}")
             self.v_status.set(f"✗ {why}")
@@ -4967,6 +4989,131 @@ class WaveSaverUI(tk.Tk):
             return ""                                     # 連線中 → 開始後最多等 15 s
         return (f"Test ID 7 的 {need[0]}{'…' if len(need) > 1 else ''} 等 {len(need)} 個頻點要用 T3AFG 注入，T3AFG 還沒連線"
                 f"（{(ln.detail or '連線中')[:80]}）— 確認 T3AFG 開機、USB 接好（⚙ 位址可改 VISA）")
+
+    # ---- 0.179 繼電器切輔 6104B C4 訊號（COM = C4 探棒、NC = VSTR、NO = PWRDIS；12-18 使用者）
+    def _c4_relay_ch(self):
+        """④「繼電器 C4 訊號」通道 → int；「無」→ None（人工換探棒）"""
+        from . import hostpower as HP
+        return HP.ch_override(self.v["rl_c4_ch"].get()) if "rl_c4_ch" in self.v else None
+
+    def _c4_ch_changed(self):
+        """④「繼電器 C4 訊號」改了 → 目前是 Test ID 13 就重畫參數區最後一行（探棒怎麼換）"""
+        try:
+            if self.v["arb_tpl"].get() == self._T.PWRDIS:
+                self._arb_fields()
+        except Exception:  # noqa: BLE001
+            pass
+
+    def _c4_probe_note(self):
+        """Test ID 13 參數區最後一行：C4 怎麼從 VSTR 換到 PWRDIS（有設繼電器 → 自動切；沒設 → 人工換探棒）"""
+        ch = self._c4_relay_spec()
+        if ch:
+            return (f"輔 6104B C4：探棒接繼電器 CH{ch} COM（NC = VSTR、NO = PWRDIS IO）→ 跑 Test ID 13 程式自動吸合切到 PWRDIS、"
+                    "通道名稱＋Label 改 PWRDIS、刻度看得到 0–High；跑完放開回 VSTR、名稱改回，不用換探棒。")
+        return ("⚠ 探棒通道變動：輔 6104B C4 平常量 VSTR（PLP 儲能電壓，電壓探棒）→ 跑 Test ID 13 時 C4 探棒改勾 "
+                "PWRDIS IO（N6705 CH3 輸出）；程式自動確認 C4 開著、通道名稱＋Label 改 PWRDIS、刻度看得到 0–High。"
+                "跑完名稱自動改回 VSTR（通道照開）；探棒要夾回 VSTR。（④「繼電器 C4 訊號」有設通道就會自動切）")
+
+    def _c4_relay_spec(self):
+        """接線圖／接線視窗用：C4 訊號繼電器通道文字（"3"）；沒設或跟別路衝突 → """""
+        ch = self._c4_relay_ch()
+        return str(ch) if ch is not None and not self._c4_relay_why() else ""
+
+    def _c4_relay_why(self, arb=None):
+        """C4 訊號那一路跟別的用途同一路 → 不能開始的原因（切 C4 會變成按電源鍵／斷主機電源／關 ripple board）；沒問題 → """""
+        from . import hostpower as HP
+        ch = self._c4_relay_ch()
+        if ch is None:
+            return ""
+        if ch == HP.ch_override(self.v["rl_sw_ch"].get()):
+            return f"④「繼電器 C4 訊號」選 CH{ch}，跟 PWR_SW 同一路 → 請改別路（預設 CH{C4_RELAY_CH_DEF}），沒接就選「無」"
+        if ch == self._pson_ch():
+            return f"④「繼電器 C4 訊號」選 CH{ch}，這一路是 All in Test 的 PS_ON# → 請改別路（預設 CH{C4_RELAY_CH_DEF}），沒接就選「無」"
+        x = ((arb or {}).get("chans") or [{}])[0]
+        if x.get("tpl") == "SV7":
+            from . import noise7 as NZ
+            if NZ.board_ch(x.get("p") or {}) == ch:
+                return (f"Test ID 7 的 AC ripple board relay 選 CH{ch}，跟 ④「繼電器 C4 訊號」同一路 → "
+                        f"ripple board 改別路（預設 CH2）或 C4 訊號改別路")
+        return ""
+
+    def _c4_fn(self):
+        """→ fn(pwrdis, log) → 說明：吸合 = COM–NO（量 PWRDIS）、放開 = COM–NC（量 VSTR）；沒設通道 → None。
+        實機：同一時間只跑一個繼電器動作、跟別路至少隔 hostpower.RELAY_GAP_S（同 PWR_SW 的規則），切完讀回整塊板。"""
+        from . import hostpower as HP
+        ch = self._c4_relay_ch()
+        if ch is None or self._c4_relay_why():
+            return None
+        if self.demo:
+            self._sim_c4 = getattr(self, "_sim_c4", None) or []
+
+            def sim(pwrdis, log):
+                self._sim_c4.append((time.monotonic(), bool(pwrdis)))
+                return f"（示範）CH{ch} {'吸合（COM–NO）' if pwrdis else '放開（COM–NC）'}"
+            return sim
+        S = getattr(self.pclink, "S", None) or self._chamS()
+
+        def real(pwrdis, log):
+            from u2core import usbrelay as UR
+            with HP.acting(f"C4 訊號 → {'PWRDIS' if pwrdis else 'VSTR'}", wait=True, ch=ch, log=log):
+                try:
+                    r = HP.open_relay(S, ch, "NO")
+                except HP.RelayChannelError as e:
+                    raise RuntimeError(f"繼電器板只有 {e.nch} 路，④「繼電器 C4 訊號」選 CH{ch} → 改 CH1–{e.nch} 或選「無」") from e
+                try:
+                    r.on_note = log
+                    r.set_relay(UR.energize_for(bool(pwrdis), "NO"))
+                    g = HP._guard_notes(r)
+                    return (f"{HP.relay_name(r)} CH{ch} {'吸合（COM–NO）' if pwrdis else '放開（COM–NC）'}" + (f"；{g}" if g else ""))
+                finally:
+                    try:
+                        r.close()
+                    except Exception:  # noqa: BLE001
+                        pass
+        return real
+
+    def _c4_blink(self):
+        """💡 C4 切換：吸合 C4_BLINK_S 再放開（確認接線；不動測試主機）。擷取中不能點"""
+        import threading
+        if (self.cap is not None and self.cap.running) or self._temp_active or getattr(self, "_c4_blinking", False):
+            self.v_status.set("擷取中／切換中，不能點「💡 C4 切換」")
+            return
+        why = self._c4_relay_why()
+        fn = self._c4_fn()
+        if fn is None:
+            self.v_status.set(f"✗ {why}" if why else "✗ ④「繼電器 C4 訊號」選「無」，沒有可以切的通道")
+            return
+        ch = self._c4_relay_ch()
+        self._c4_blinking = True
+        self.btn_c4_relay.configure(state="disabled")
+        self.v_status.set(f"💡 繼電器 CH{ch} 吸合 {C4_BLINK_S:g} s：輔 C4 應該看到 PWRDIS（0／3.3 V）…")
+        ui = lambda f: self.q_ui.put(("call", f))  # noqa: E731
+        log = lambda m: ui(lambda m=m: self.log(m))  # noqa: E731
+
+        def job():
+            msg = ""
+            try:
+                log(f"💡 C4 切換：{fn(True, log)} → C4 = PWRDIS（{C4_BLINK_S:g} s）")
+                time.sleep(C4_BLINK_S)
+                log(f"💡 C4 切換：{fn(False, log)} → C4 = VSTR")
+                msg = f"💡 繼電器 CH{ch} 已放開：輔 C4 回到 VSTR"
+            except Exception as e:  # noqa: BLE001
+                msg = f"✗ 繼電器 CH{ch} 切換失敗：{type(e).__name__}: {e}"
+                log(msg)
+                try:
+                    fn(False, log)
+                except Exception:  # noqa: BLE001
+                    pass
+
+            def done():
+                self._c4_blinking = False
+                try:
+                    self.btn_c4_relay.configure(state="normal")
+                except tk.TclError:
+                    pass
+                self.v_status.set(msg)
+            ui(done)
+        threading.Thread(target=job, daemon=True, name="c4-relay-blink").start()
 
     def _board_fn(self, arb):
         """0.144 Test ID 7（12-16「Noise on 要再加入一組 relay 去控制 ripple test board 控制 on off」）：
@@ -5042,6 +5189,7 @@ class WaveSaverUI(tk.Tk):
             self.cap.env_fn = env.snapshot                # 每個 case 讀溫箱 PV／SV、GL840（擷取執行緒）
         self.cap.fg = getattr(self, "fg_link", None)      # 0.144 Test ID 7：T3AFG 注入
         self.cap.board_fn = self._board_fn(arb)           # 0.144 Test ID 7：AC ripple board 繼電器（比 T3AFG 早開、晚關）
+        self.cap.c4_fn = self._c4_fn()                    # 0.179：繼電器切輔 C4 訊號（Test ID 13 吸合 = PWRDIS，其他放開 = VSTR）
         n = cfg["count"]
         self.pb.configure(mode="determinate" if n > 0 else "indeterminate", maximum=max(n, 1), value=0)
         if n <= 0:
@@ -5072,7 +5220,7 @@ class WaveSaverUI(tk.Tk):
         addr["host"] = str((cfg.get("nvme") or {}).get("host") or "")
         relay = {"ch": self.v["rl_sw_ch"].get() if "rl_sw_ch" in self.v else "",
                  "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "backend": "USB 繼電器",
-                 "pson": str(self._pson_ch())}
+                 "pson": str(self._pson_ch()), "c4": self._c4_relay_spec()}
         return WS.build_spec(cfg, addr=addr, relay=relay, sim=bool(self.demo))
 
     def _wiring_attach(self, cfg):
@@ -5100,7 +5248,8 @@ class WaveSaverUI(tk.Tk):
             self.log(f"接線圖：② ARB 設定有錯（{e}）→ 畫「只擷取」的接線")
         spec = self._wiring_spec(cfg)
         relay = {"ch": self.v["rl_sw_ch"].get() if "rl_sw_ch" in self.v else "",
-                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "pson": str(self._pson_ch())}
+                 "wr": self.v["rl_sw_wr"].get() if "rl_sw_wr" in self.v else "NO", "pson": str(self._pson_ch()),
+                 "c4": self._c4_relay_spec()}
         old = getattr(self, "wiring_win", None)
         if old is not None:
             try:

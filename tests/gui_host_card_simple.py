@@ -18,7 +18,7 @@ if _ROOT not in sys.path:
     sys.path.insert(0, _ROOT)
 
 HAVE_DISPLAY = bool(os.environ.get("DISPLAY")) or os.name == "nt"
-COMMON = {"↻ 立刻 rescan", "⏻ 重開主機…", "⏻ 關機…", "💡 PWR_SW"}          # ④ 主區只留這幾顆（＋「▸ 更多」）
+COMMON = {"↻ 立刻 rescan", "⏻ 重開主機…", "⏻ 關機…", "💡 PWR_SW", "💡 C4 切換"}          # ④ 主區只留這幾顆（＋「▸ 更多」）
 
 
 @unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
@@ -73,7 +73,7 @@ class HostCardSimpleTest(unittest.TestCase):
         card = a.folds["nvme_cfg"]
         # 常用的真的顯示：測試主機列（rescan／重開主機／關機）、繼電器 PWR_SW 列、認到才跑、每個 case 重開、預期 link
         for w in (a.host_btn_row, a.btn_nvme_now, a.btn_host_reboot, a.btn_host_off, a.relay_row, a.btn_pwrsw,
-                  a.btn_host_more):
+                  a.relay_c4_row, a.btn_c4_relay, a.btn_host_more):                   # 0.179：繼電器 C4 訊號那一列也在常用區
             self.assertTrue(self._shown(w), w)
         self.assertGreater(a.btn_host_off.winfo_rootx(), a.btn_host_reboot.winfo_rootx())   # 關機在重開主機右邊
         body = card.body
