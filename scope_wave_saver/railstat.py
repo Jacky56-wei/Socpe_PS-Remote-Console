@@ -111,7 +111,7 @@ class RailStats:
             head += [f"{KEY_TXT[k]} 平均 ms", f"{KEY_TXT[k]} 最小 ms", f"{KEY_TXT[k]} 最大 ms", f"{KEY_TXT[k]} 次數"]
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
-            w.writerow([f"# 上電 {self.n_up} 次、下電 {self.n_dn} 次；Rise／Fall = 10 % ↔ 90 %；Δt = 上／下電時間 − 參考 {self.ref}"
+            w.writerow([f"# 上電 {self.n_up} 次、下電 {self.n_dn} 次；Rise／Fall = 10 % ↔ 90 %（上電前就墊高的 rail：用「上電前位準 → 穩態」的 10–90 %，取最後那一段上升）；Δt = 上／下電時間 − 參考 {self.ref}"
                         "（高門檻穿越，RSTn／BUSPG 用邏輯門檻）；時間 = 觸發相對；電流 rail（舊資料 IBUS）用峰值／起始電流的 10–90 %；"
                         "電壓 = ON 那一端穩定段平均（±3 % 內、至少 5 % 長；沒穩定不抓），電流 rail 為 A"])
             w.writerow(head)
