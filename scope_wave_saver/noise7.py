@@ -171,7 +171,7 @@ def zoom_vdiv(p):
 
 
 V_SLOT = {"VIN": 1.0, "VBUS": -1.5}          # 兩路錯開 2.5 格，Idle 時 120 mVpp（1.2 格）不會疊在一起
-V_LO, V_HI = 0.925, 1.035                   # 要裝得進畫面的範圍（× 標稱）：12-17 實機 Workload 最低 3.108 V、Idle 最高 3.40 V
+V_LO, V_HI = 0.89, 1.035                    # 要裝得進畫面的範圍（× 標稱）：12-18 實機全速讀＋noise，VBUS 最低 2.964 V；Idle 最高 3.40 V
 V_STEPS = [m * 10 ** e for e in range(-3, 2) for m in (1, 2, 5)]
 
 
@@ -789,23 +789,43 @@ def v_setup(cap, st):
         cap.log(f"⚠ {ln.model} VIN／VBUS 放大失敗（照原刻度跑）：{type(e).__name__}: {e}")
 
 
-def v_fix(cap, st, sigs):
-    """這一張 VIN／VBUS 碰到畫面上下緣（讀值會被切平）→ 下一張前把刻度放寬一檔、重新擺位置"""
+def v_fix(cap, st, raw):
+    """這一張 VIN／VBUS 碰到畫面上下緣（讀值會被切平）或整條在畫面外 → 下一張前修好：
+    測試中有人轉過旋鈕 → 調回工具記的位置；沒人動過 → 刻度放寬一檔、重新擺位置。還在畫面內就不管（使用者自己移的照他的）。
+    0.168（12-18 實機：VBUS 工具放寬成 200 mV/div、Offset −3.534 V 之後，V/div 被轉回 100，Workload 整條掉到畫面外，33K 起連續沒量到）：
+    每次讀示波器現在的 V/div、Offset 來判斷；raw 要給還沒刪掉無效波形的那份，整條在畫面外才看得出來"""
     from . import settings as ST
+    from .lecroy import saturated
+    vz = {nm: z for nm, z in (st.get("vz") or {}).items() if (raw or {}).get(nm) is not None}
+    if not vz:
+        return []
     ln, rows = cap.links["slave"], []
-    for nm, z in (st.get("vz") or {}).items():
-        w = (sigs or {}).get(nm)
-        if w is None:
+    units = (cap.cfg.get("units") or {}).get(ln.model) or {}
+    try:
+        cur = {int(r["ch"]): r for r in ln.call(lambda d: ST.read_vdiv(d.q, ln.model, units))}
+    except Exception as e:  # noqa: BLE001
+        if cap.stop_evt.is_set():
+            raise
+        cap.log(f"⚠ {ln.model} V/div 讀不到，照上次記的判斷：{type(e).__name__}: {e}")
+        cur = {}
+    for nm, z in vz.items():
+        c = cur.get(z["ch"]) or {}
+        vd, off = c.get("vdiv") or z["vdiv"], c.get("offset") if c.get("offset") is not None else z["offset"]
+        lo, hi = float(np.min(raw[nm][1])), float(np.max(raw[nm][1]))
+        if v_fits(vd, off, lo, hi):                        # 在畫面內；整段同一個值但不在邊緣 = 壞讀值，跟位置無關
             continue
-        lo, hi = float(np.min(w[1])), float(np.max(w[1]))
-        if v_fits(z["vdiv"], z["offset"], lo, hi):
-            continue
-        z["vdiv"], z["offset"] = v_plan(nm, st["vin"], next(x for x in V_STEPS + [1e9] if x > z["vdiv"] * 1.001))
+        what = "整條在畫面外" if saturated(raw[nm][1]) else f"{lo:.3f}–{hi:.3f} V 碰到畫面邊緣（這張的峰值可能被切掉）"
+        if abs(vd - z["vdiv"]) > 0.02 * z["vdiv"] or abs(off - z["offset"]) > 0.05 * z["vdiv"]:
+            cap.log(f"⚠ {ln.model} C{z['ch']} {nm} {what}：測試中被改成 {vd * 1e3:g} mV/div、Offset {off:g} V"
+                    f" → 下一張調回 {z['vdiv'] * 1e3:g} mV/div、Offset {z['offset']:g} V")
+        else:
+            z["vdiv"], z["offset"] = v_plan(nm, st["vin"], next(x for x in V_STEPS + [1e9] if x > z["vdiv"] * 1.001))
+            cap.log(f"⚠ {nm} {what}→ 下一張改 {z['vdiv'] * 1e3:g} mV/div")
         rows.append(dict(z))
-        cap.log(f"⚠ {nm} {lo:.3f}–{hi:.3f} V 碰到畫面邊緣（這張的峰值可能被切掉）→ 下一張改 {z['vdiv'] * 1e3:g} mV/div")
     if rows:
-        units = (cap.cfg.get("units") or {}).get(ln.model) or {}
-        ln.call(lambda d: ST.write_vdiv(d.w, d.q, ln.model, rows, units))
+        bad = ln.call(lambda d: ST.write_vdiv(d.w, d.q, ln.model, rows, units))
+        if bad:
+            cap.log(f"⚠ {ln.model} V/div 讀回不符：{'；'.join(bad)}")
     return [r["ch"] for r in rows]
 
 
@@ -2515,7 +2535,8 @@ def run_case(cap, seq, n_tot):
             waves, fl, pngs, stack, t_trig, s_ok = _shot(cap, seq, ph, folder, wpre, prog, main=main)
             fs_check(cap, st, waves)
             files += fl
-            sigs = drop_bad(cap, named(waves, c["chans"], ms.model, ss.model), res, ph)
+            raw = named(waves, c["chans"], ms.model, ss.model)
+            sigs = drop_bad(cap, raw, res, ph)
             sigs = drop_shift(cap, sigs, (st.get("ref") or {}).get(ph) or (st.get("ref") or {}).get("Idle"), res, ph)
             if sigs.get("VIN") is not None:                     # 0.158：DUT 寫入時 VIN 會被拉低，記下來才看得出餘量
                 y_ = np.asarray(sigs["VIN"][1], float)
@@ -2548,7 +2569,7 @@ def run_case(cap, seq, n_tot):
             d["freq"] = pf
             if pf:
                 cap.log(f"第 {seq} 次 {tag} · {ph}：{freq_text(pf)}")
-            v_fix(cap, st, sigs)
+            v_fix(cap, st, raw)
             res["phases"][ph] = d
             cap.log(f"〰 第 {seq} 次 {tag} · " + phase_text(ph, d))
             if injected and (st.get("ref") or {}).get(ph):
