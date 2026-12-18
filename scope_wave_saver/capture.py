@@ -1480,6 +1480,18 @@ class Capture:
                 out.append(f"CH{ch} PWRDIS 設 {level} 失敗：{e}")
         return "；".join(out)
 
+    def _dut_capacity(self):
+        """0.173 DUT 容量（PJ2 C_STR 依容量：960GB／4TB 560 µF、240GB／480GB／2TB 470 µF）：手動「容量」欄優先，
+        沒填 → 最近一次認碟（沒有 → 開始前認碟）的 NVMe 容量 bytes；都沒有 → None（PJ2 用 560 µF、說明寫容量不明）"""
+        man = str(((self.cfg.get("dut") or {}).get("cap")) or "").strip()
+        if man:
+            return man
+        for res in (getattr(self, "_nvme_last", None), getattr(self, "_pre_nvme", None)):
+            for d in ((res or {}).get("drives") or []):
+                if d.get("capacity_b"):
+                    return d["capacity_b"]
+        return None
+
     def _vl_start(self, seq, t_end):
         """0.171（12-18 使用者：「IBUS 拿掉後沒有負載電流，設計 hold-up 要改寫法（例如讀 N6705 電流），不可以留空或算錯」）：
         ARB pattern 一開始（*TRG）就背景量 N6705 DUT VIN 通道（= ARB 通道）的 V／I（vinload.Sampler，每 0.2 s，到 pattern 結束）；
@@ -3946,7 +3958,8 @@ class Capture:
             vn = float(((((self.cfg.get("arb") or {}).get("chans") or [{}])[0]).get("p") or {}).get("vin") or 0) or None
         except (TypeError, ValueError):
             vn = None
-        sp = DR.plp_spec(vn) if vn else None
+        cap = self._dut_capacity()                                # 0.173：PJ2 C_STR 依容量（560／470 µF）
+        sp = DR.plp_spec(vn, cap=cap) if vn else None
         if sp is None:
             return None
         w = self._slave_named(waves, ("VIN", "VBUS", "BUSPG", "VSTR"))
@@ -3965,6 +3978,10 @@ class Capture:
             return None
         if not r:
             return None
+        if cap not in (None, ""):                                 # 0.173：報告重算設計值用同一個容量
+            r["dut_cap"] = cap
+        if sp.get("c_uf"):
+            r["c_str_uf"] = sp["c_uf"]
         pre = r.get("pre")
         if pre is not None:                                       # 0.171：負載功率 = N6705 VIN 讀回 × 示波器 VIN
             if vl is None:

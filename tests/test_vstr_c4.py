@@ -100,6 +100,77 @@ class DesignTest(unittest.TestCase):
         self.assertEqual(DR.recharge_ms(1800, 29.0, 28.43, 0.5), 0.0)
 
 
+class Pj2CapacityTest(unittest.TestCase):
+    """0.173（12-18 使用者上傳 PJ2-GW3T84P_V4A_0605_Final.pdf）：p.1 HV_STORAGE EC1–EC10 ×10 顆，
+    56 µF（4TB、960GB）／47 µF（2TB、480GB、240GB）→ C_STR 依容量 560／470 µF"""
+
+    def test_capacity_parse(self):
+        self.assertEqual(DR.cap_gb("960GB"), 960.0)
+        self.assertEqual(DR.cap_gb("0.96 TB"), 960.0)
+        self.assertEqual(DR.cap_gb("3,840,755,982,336 bytes（3.84 TB）"), 3840.0)
+        self.assertAlmostEqual(DR.cap_gb(480_103_981_056), 480.104, places=3)
+        self.assertIsNone(DR.cap_gb(""))
+        self.assertIsNone(DR.cap_gb("abc"))
+
+    def test_cstr_by_capacity(self):
+        for cap, uf in (("240GB", 470.0), ("480GB", 470.0), (480_103_981_056, 470.0), ("960GB", 560.0),
+                        ("2TB", 470.0), ("1.92 TB", 470.0), ("3.84 TB", 560.0), ("4TB", 560.0)):
+            self.assertEqual(DR.pj2_cstr(cap)[0], uf, cap)
+        uf, why = DR.pj2_cstr(None)
+        self.assertEqual(uf, 560.0)
+        self.assertIn("容量不明", why)
+
+    def test_plp_spec_follows_capacity(self):
+        s560, s470 = DR.plp_spec(3.3, cap="960GB"), DR.plp_spec(3.3, cap="480GB")
+        self.assertEqual((s560["c_uf"], s470["c_uf"]), (560.0, 470.0))
+        p = 3.0 * 2.908
+        t560, t470 = s560["hold"](p), s470["hold"](p)
+        self.assertAlmostEqual(t470[0] / t560[0], 470 / 560, delta=0.01)       # hold-up 跟電容成正比
+        self.assertIn("C_STR 470 µF（480 GB → 10 × 47 µF）", s470["src"]["hold"])
+        self.assertIn("EC1–EC10", s470["src"]["cstr"])
+        self.assertIn("C_STR 470 µF／35 V（480 GB → 10 × 47 µF）", s470["src"]["vstr"])
+        self.assertNotIn("560", s470["src"]["vstr"] + s470["src"]["hold"])
+        self.assertEqual(DR.plp_spec(12, cap="480GB")["c_uf"], 1800.0)        # U.2 EQ1 不受影響
+        self.assertAlmostEqual(s470["t_chg_ms"], 275.16, delta=0.05)          # Boost 充電段跟 C 成正比
+
+    def test_fallback_scales_with_capacity(self):
+        import sys
+        saved = {k: sys.modules.pop(k) for k in list(sys.modules) if k == "u2core" or k.startswith("u2core.")}
+        sys.modules["u2core"] = None                                          # 模擬讀不到 Autotest_tool
+        try:
+            s = DR.plp_spec(3.3, cap="480GB")
+        finally:
+            sys.modules.pop("u2core", None)
+            sys.modules.update(saved)
+        self.assertTrue(s["fallback"])
+        self.assertEqual(s["c_uf"], 470.0)
+        self.assertAlmostEqual(s["t_chg_ms"], 275.16, delta=0.05)
+        t = s["hold"](3.0 * 2.908)
+        self.assertAlmostEqual(t[0], 22.9, delta=0.3)
+        self.assertAlmostEqual(t[1], 16.5, delta=0.3)
+
+    def test_capture_capacity_source(self):
+        cap = _cap_plp("3.3")
+        self.assertIsNone(cap._dut_capacity())
+        cap._pre_nvme = {"drives": [{"capacity_b": 960_197_124_096}]}
+        self.assertEqual(cap._dut_capacity(), 960_197_124_096)
+        cap._nvme_last = {"drives": [{"capacity_b": 480_103_981_056}]}
+        self.assertEqual(cap._dut_capacity(), 480_103_981_056)              # 最近一次認碟優先
+        cap.cfg["dut"] = {"cap": "480GB"}
+        self.assertEqual(cap._dut_capacity(), "480GB")                        # 手動欄位最優先
+
+    def test_report_uses_run_capacity(self):
+        from scope_wave_saver import report as RP
+        caps = ReportTest()._caps()
+        for js in caps:
+            js["arb"]["channels"][0]["vin"] = "3.3"
+        self.assertIsNone(RP._run_cap(caps))
+        caps[1]["nvme"] = {"drives": [{"capacity_b": 480_103_981_056}]}
+        self.assertEqual(RP._run_cap(caps), 480_103_981_056)
+        caps[0]["plp"]["dut_cap"] = "960GB"
+        self.assertEqual(RP._run_cap(caps), "960GB")
+
+
 class WaveTest(unittest.TestCase):
     def test_brownout_vstr_min_and_recovery(self):
         """12-18 使用者：「Test ID 12 Brown-out 加 VSTR 放電最低值、VSTR 回復時間」"""
@@ -247,6 +318,12 @@ class CaptureTest(unittest.TestCase):
         r = cap._plp_events(7, self._waves(), True)
         self.assertIn("p_why", r["pre"])
         self.assertFalse(smp.stopped)
+
+    def test_plp_records_capacity(self):
+        cap = _cap_plp("3.3")
+        cap.cfg["dut"] = {"cap": "480GB"}
+        r = cap._plp_events(7, self._waves(), True)
+        self.assertEqual((r["dut_cap"], r["c_str_uf"]), ("480GB", 470.0))
 
     def test_vl_start_needs_psu(self):
         cap = _cap_plp()
