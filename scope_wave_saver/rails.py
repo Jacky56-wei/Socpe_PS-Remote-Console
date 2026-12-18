@@ -9,22 +9,29 @@ ROLE = {MASTER_DEF: "主", SLAVE_DEF: "輔"}
 NCH = {"8208HD": 8, "6104B": 4}
 # 預設 bus name（示波器實際接線）
 # 2026-12-04 上午改過主 C8 = VIN、輔 C1 = RSTn；中午使用者：「主 CH8 改回 RSTN；Slave ch1 改回 VIN」→ 回到原本接線
+# 0.171（12-18 使用者：「ScopeWave 的 6104B CH4 改成 VSTR（平常）／PWRDIS（Test ID 13），不再量 IBUS」
+#   「12根訊號 IBUS 改為VSTR or pwrdis」）：輔 C4 常態 = VSTR（PLP 儲能電壓，電壓探棒、單位 V、通道常開）
 NAMES = {"8208HD": ["CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn"],
-         "6104B": ["VIN", "VBUS", "BUSPG", "IBUS"]}
+         "6104B": ["VIN", "VBUS", "BUSPG", "VSTR"]}
 TRIG_NAME = "RSTn"                # 主觸發訊號（預設觸發通道 = 主機上這個名字的通道）
-# 列表列序（與示波器 CH 編號分開，只看訊號名）：VIN, VBUS, IBUS, BUSPG，再 CORE … RSTn
-SIGNAL_ORDER = ("VIN", "VBUS", "IBUS", "PWRDIS", "BUSPG",
+# 列表列序（與示波器 CH 編號分開，只看訊號名）：VIN, VBUS, VSTR, BUSPG，再 CORE … RSTn
+# IBUS：0.171 起不量了，留在排序裡只為了 12-18 以前的舊擷取資料（報告照樣打得開、列序不變）
+SIGNAL_ORDER = ("VIN", "VBUS", "VSTR", "IBUS", "PWRDIS", "BUSPG",
                 "CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn")
+LEGACY = {"IBUS"}                 # 舊資料才有的通道名（新擷取不會出現；預設清單不列）
+# VSTR 標稱：U.2 EQ1 31.55 V（SGM41664 FBS 680k／27k，0.173）；vnom_for 依 VIN 選 DUT（M.2 PJ2 MP5519 31.2 V），見 designref.vstr_design
 VNOM = {"CORE": 0.84, "DDRVPP": 2.5, "GPIO": 1.8, "DDRIO": 1.2, "PHYIO": 1.2, "NFIO": 1.2, "NFCORE": 0.9, "RSTn": 1.8,
-        "VIN": 12.0, "VBUS": 12.0, "BUSPG": 3.3, "IBUS": 0.0, "PWRDIS": 3.3}
+        "VIN": 12.0, "VBUS": 12.0, "BUSPG": 3.3, "VSTR": 31.55, "PWRDIS": 3.3}
+VSTR_SIG = "VSTR"
 # 0.117（12-10 使用者：「PWRDIS 時候 IBUS 改為勾 PWRDIS IO（CH3）」「PWRDIS 頁面說明探棒通道變動」）：
-# Test ID 13 跑的時候輔 6104B C4 的探棒從 IBUS（電流探棒）改勾 PWRDIS IO（N6705 CH3 輸出，電壓探棒）→ 名稱 PWRDIS、單位 V、邏輯訊號
+# Test ID 13 跑的時候輔 6104B C4 的探棒改勾 PWRDIS IO（N6705 CH3 輸出，電壓探棒）→ 名稱 PWRDIS、單位 V、邏輯訊號
+# 0.171：C4 平常是 VSTR → Test ID 13 換成 PWRDIS，跑完名稱改回 VSTR（探棒夾回 VSTR）
 PWRDIS_SIG = "PWRDIS"
-PWRDIS_SWAP = {"SV13": {"6104B": {"IBUS": PWRDIS_SIG}}}
+PWRDIS_SWAP = {"SV13": {"6104B": {VSTR_SIG: PWRDIS_SIG}}}
 
 
 def names_for(tpl=None):
-    """這個 Test ID 的通道名稱 {model: [C1 名稱, …]}：Test ID 13 → 輔 C4 IBUS 換成 PWRDIS；其他 = NAMES"""
+    """這個 Test ID 的通道名稱 {model: [C1 名稱, …]}：Test ID 13 → 輔 C4 VSTR 換成 PWRDIS；其他 = NAMES"""
     out = {m: list(v) for m, v in NAMES.items()}
     for m, sw in (PWRDIS_SWAP.get(str(tpl or "").upper()) or {}).items():
         out[m] = [sw.get(n, n) for n in out.get(m, [])]
@@ -33,7 +40,8 @@ def vnom_for(vin=None, top=None):
     """12-08 使用者：「Test ID 10 · 25 °C report 有些不合理」→ VNOM 是 U.2（EQ1：VIN 12 V、DDRVPP 2.5、PHYIO 1.2、BUSPG 3.3）的值，
     PJ2 M.2 拿來算 10–90 % 門檻：VIN／VBUS／BUSPG／DDRVPP／PHYIO 永遠到不了 90 % → Rail 時序整理整列空白、Δt 對 VIN 算不出來。
     → 照 VIN 標稱選 DUT 設計表（designref.dc_ref：< 6 V = PJ2、否則 EQ1）的 typ 蓋過去；VIN／VBUS 用這個 case ARB 的最高電壓
-    （top；Test ID 10 = 這個 margin 準位），沒有 top 用 VIN 標稱。vin 沒給 → 原本的 VNOM。"""
+    （top；Test ID 10 = 這個 margin 準位），沒有 top 用 VIN 標稱。vin 沒給 → 原本的 VNOM。
+    0.171：VSTR 也從 dc_ref 拿（designref 把 PLP 儲能設計值併進去：U.2 EQ1 31.55 V、M.2 PJ2 31.2 V）"""
     out = dict(VNOM)
     if not vin:
         return out
@@ -55,7 +63,9 @@ def vnom_for(vin=None, top=None):
     return out
 
 
-UNIT_A = {"IBUS"}                 # 電流通道（單位 A；Auto scale 不動；上電時序只報峰值）
+# 電流通道（單位 A；Auto scale 不動；上電時序只報峰值）。0.171 起 C4 = VSTR（電壓），新擷取沒有電流通道；
+# 留著只給 12-18 以前的舊資料（輔 C4 IBUS 電流探棒）判單位、類型，報告照樣打得開
+UNIT_A = set(LEGACY)
 LOGIC = {"RSTn", "BUSPG", "PWRDIS"}   # 邏輯訊號：上電時序用單一「高準位門檻」（預設 0.7 × 標稱 = CMOS V_IH）
 
 
@@ -72,10 +82,11 @@ def kind(name):
 
 
 def all_names():
-    """列表用通道名：輔機 VIN / VBUS / IBUS / BUSPG，再主機 CORE … RSTn。
-    0.119：PWRDIS 只在 Test ID 13 換掉 IBUS（PWRDIS_SWAP），SIGNAL_ORDER 裡留著給 name_rank 排序用，預設清單不列"""
+    """列表用通道名：輔機 VIN / VBUS / VSTR / BUSPG，再主機 CORE … RSTn。
+    0.119：PWRDIS 只在 Test ID 13 換掉 C4（PWRDIS_SWAP），SIGNAL_ORDER 裡留著給 name_rank 排序用，預設清單不列；
+    0.171：IBUS（舊資料）也不列"""
     swap = {v for per in PWRDIS_SWAP.values() for sw in per.values() for v in sw.values()}
-    return [n for n in SIGNAL_ORDER if n not in swap]
+    return [n for n in SIGNAL_ORDER if n not in swap and n not in LEGACY]
 
 
 def name_rank(name):
@@ -108,6 +119,6 @@ def sort_key(row):
 
 
 def sort_rails(rows):
-    """列表／圖例／時序 CSV：VIN, VBUS, IBUS, BUSPG，再 CORE … RSTn。"""
+    """列表／圖例／時序 CSV：VIN, VBUS, VSTR, BUSPG，再 CORE … RSTn（舊資料的 IBUS 排在 VSTR 後面）。"""
     return sorted(list(rows or []), key=sort_key)
 

@@ -11,6 +11,16 @@ import numpy as np
 COLORS = ["#F2C744", "#E0457B", "#3FA9F5", "#3BB273", "#F28C28", "#9B59B6", "#1ABC9C", "#D0D0D0"]
 
 
+def _desc(nm, units):
+    """下方 descriptor 方框的 V/div、Offset 字：0.171 輔 C4 VSTR 用程式預設刻度（autorange.VSTR_VIEW 5 V/div、−17 V）"""
+    if nm == "VSTR":
+        from .autorange import VSTR_VIEW
+        return f"{VSTR_VIEW[0]:.2f} V/div", f"{VSTR_VIEW[1]:.1f} V ofst"
+    if units.get(nm) == "A":
+        return "200 mA/div", "0 A ofst"
+    return "200 mV/div", "-700 mV ofst"
+
+
 def make(path, model, names, units=None, size=(1920, 1080), trig="C8 ↓ 0.90 V", ext=False, tdiv="1.00 ms/div",
          delay="-3.00 ms"):
     import matplotlib
@@ -27,6 +37,8 @@ def make(path, model, names, units=None, size=(1920, 1080), trig="C8 ↓ 0.90 V"
         d = (-3 + 0.5 * i) if not ext else (-3.6 + 0.25 * i)
         if units.get(nm) == "A":
             y = base + 0.9 * np.exp(-np.clip(t - d, 0, None) / 1.2) * (t > d) + 0.15 * (t > d)
+        elif nm == "VSTR":                     # 0.171：VBUS 上來後 Boost 才開始充，慢斜坡
+            y = base + 0.8 * np.clip((t - d - 0.4) / 3.0, 0, 1)
         elif nm.endswith("n") or nm.endswith("PG"):
             y = base + 0.8 * (t > d + 1.2)
         else:
@@ -56,10 +68,9 @@ def make(path, model, names, units=None, size=(1920, 1080), trig="C8 ↓ 0.90 V"
         for s in bx.spines.values():
             s.set_color(COLORS[i % 8])
         bx.text(0.05, 0.72, f"C{i + 1}  {nm}", color=COLORS[i % 8], fontsize=9, weight="bold", transform=bx.transAxes)
-        bx.text(0.05, 0.40, "200 mV/div" if units.get(nm) != "A" else "200 mA/div", color="#ddd", fontsize=8,
-                transform=bx.transAxes)
-        bx.text(0.05, 0.10, "-700 mV ofst" if units.get(nm) != "A" else "0 A ofst", color="#aaa", fontsize=8,
-                transform=bx.transAxes)
+        vd, of = _desc(nm, units)
+        bx.text(0.05, 0.40, vd, color="#ddd", fontsize=8, transform=bx.transAxes)
+        bx.text(0.05, 0.10, of, color="#aaa", fontsize=8, transform=bx.transAxes)
     tb = fig.add_axes([0.01 + n * bw, 0.03, bw * 0.95, 0.14], facecolor="#111")
     tb.set_xticks([])
     tb.set_yticks([])
@@ -82,6 +93,7 @@ if __name__ == "__main__":
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
     make(os.path.join(here, "placeholder_8208HD.png"), "WaveRunner 8208HD",
          ["CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn"], size=(1920, 1080))
-    make(os.path.join(here, "placeholder_6104B.png"), "HDO6104B", ["VIN", "VBUS", "BUSPG", "IBUS"], {"IBUS": "A"},
+    from .rails import NAMES                    # 0.171：輔 C4 = VSTR（名稱照 rails，不另抄）
+    make(os.path.join(here, "placeholder_6104B.png"), "HDO6104B", NAMES["6104B"], {},
          size=(1280, 800), ext=True)
     print("ok")

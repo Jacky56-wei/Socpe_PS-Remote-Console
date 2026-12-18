@@ -189,7 +189,7 @@ class TriggerRetry(unittest.TestCase):
         p = {"vin": "3.3", "pct": "100", "dwell": "0.02s"}
         cfg = dict(count=1, trig_timeout_s=0, base=tempfile.mkdtemp(), prefix="rt",
                    chans={"8208HD": [(i + 1, n) for i, n in enumerate(["CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn"])],
-                          "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "IBUS")]},
+                          "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "VSTR")]},
                    units={"6104B": {4: "A"}}, fmt={"png": True, "trc": False, "csv": False, "npz": False}, legend="",
                    trig={"src": "C8", "level": 0.9, "slope": "POS"}, trig_text="", force_on_miss=True,
                    autoscale_on_miss=False, autoscale={}, html=False,

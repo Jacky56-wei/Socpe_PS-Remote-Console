@@ -60,7 +60,7 @@ class SimpleGuiTest(unittest.TestCase):
         self._spin(0.3)
         self.assertFalse(a.shot_area.winfo_ismapped())
         a._pick_view("波形")
-        self.assertEqual(sorted(k for k in a.folds if k != "conn"), ["arb", "nvme_cfg", "railt", "shots", "trig"])
+        self.assertEqual(sorted(k for k in a.folds if k != "conn"), ["arb", "env", "nvme_cfg", "railt", "shots", "trig"])   # 0.143：⑤ 溫度環境
         self.assertFalse(a.saved_txt.winfo_ismapped())       # 12-02：擷取結果不在 UI 顯示
         for k in ("SV3", "SV5", "SV10", "SV11", "SV12", "CUSTOM"):
             self.assertTrue(self._shown(a.arb_tpl_btns[k]), k)
@@ -138,8 +138,10 @@ class SimpleGuiTest(unittest.TestCase):
         self.assertTrue(self._shown(a.lb_banner))            # 0.117：認碟結果改放頂列大字橫幅
         self.assertIn("DEMO SSD 3840GB", a.v_banner.get())
         self.assertEqual(a.lb_banner_tag.cget("text"), "✓ 認碟 OK")
-        # 12-02：認碟後碟機資訊放在 ④ 右邊空白處（型號／序號／韌體／Link…真的有顯示）
-        self.assertTrue(self._shown(a.nvme_info))
+        # 0.142（12-16 使用者：「碟機資訊上面有顯示了 底下是不用了」）：④ 右邊碟機資訊框不顯示（最上面橫幅已經有型號），
+        # 元件照建、內容照填（_nvme_last 給 CDM 選碟用）
+        self.assertFalse(a.nvme_info.winfo_ismapped())
+        self.assertFalse(hasattr(a, "nvme_split"))           # 不再分左右，分隔條一起拿掉
         txt, stack = [], [a.nvme_info]
         while stack:
             w = stack.pop()
@@ -149,9 +151,8 @@ class SimpleGuiTest(unittest.TestCase):
         self.assertIn("型號", txt)
         self.assertIn("DEMO SSD 3840GB", txt)
         self.assertTrue(any("Gen5 x4" in t for t in txt), txt)
-        a.update_idletasks()
-        self.assertGreater(a.nvme_info.winfo_rootx(), a.cb_nvme_auto.winfo_rootx() + 300)   # 在設定列右邊
-        # 12-02：作業系統資訊也要 show
+        self.assertTrue(a._nvme_last and a._nvme_last[0])    # CDM 選碟照樣拿得到認到的碟
+        # 12-02：作業系統資訊照讀（報告「測試主機」段用），只是 ④ 不顯示
         import time
         t = time.time()
         while not getattr(a, "_host_os", None) and time.time() - t < 10:
@@ -162,7 +163,7 @@ class SimpleGuiTest(unittest.TestCase):
         while stack:
             w = stack.pop()
             stack += w.winfo_children()
-            if isinstance(w, __import__("tkinter").Label) and w.winfo_ismapped():
+            if isinstance(w, __import__("tkinter").Label):
                 allt.append(w.cget("text"))
         self.assertIn("作業系統", allt)
         self.assertIn("Windows 11 Pro 24H2", allt)
@@ -205,16 +206,17 @@ class SimpleGuiTest(unittest.TestCase):
         _t, p = a._arb_params()
         self.assertIn("1", p["override"])
         self.assertIn("1", a._arb_cfg()["chans"][0]["p"]["override"])
-        # 0.100：Excel 一個檔（每個 case 一張工作表）匯出 → 改 Case01 → 匯入只動 Case01
+        # 0.132：Excel 一個檔、這個 Test ID 的所有 case 同一張工作表「Test ID 11」（一列一個點）→ 改 Case 1 第一個點 → 只動 Case 1
         x = os.path.join(self.tmp, "TestID11_ARB.xlsx")
         self.assertEqual(a._case_export(xlsx=x), [x])
         from openpyxl import load_workbook
         wb = load_workbook(x)
-        self.assertEqual(wb.sheetnames[:2], ["總表", "Case01"])
-        self.assertEqual(len(wb.sheetnames), n + 1)
-        ws = wb["Case01"]
-        r0 = next(r for r in range(1, ws.max_row + 1) if ws.cell(r, 1).value == "VALUE")
-        ws.cell(r0 + 1, 1).value = 1.234
+        self.assertEqual(wb.sheetnames, ["Test ID 11"])
+        ws = wb["Test ID 11"]
+        cases = sorted({ws.cell(r, 2).value for r in range(5, ws.max_row + 1)})
+        self.assertEqual(len(cases), n)
+        r0 = next(r for r in range(5, ws.max_row + 1) if ws.cell(r, 2).value == 1 and ws.cell(r, 5).value == 1)
+        ws.cell(r0, 6).value = 1.234
         wb.save(x)
         self.assertEqual(a._case_import([x]), 2)                 # Case01 剛改、Case02 之前就編輯過；其他跟定義一樣不標
         self.assertEqual(a.tv_case.item("0", "values")[5], "✎ 已編輯")
@@ -233,6 +235,90 @@ class SimpleGuiTest(unittest.TestCase):
             self.assertEqual(sorted(json.load(fh)["case_ovr"]["SV11"]), ["0", "1"])
         a._case_ovr_clear()
         self.assertEqual(a.tv_case.item("1", "values")[5], "Test ID 定義")
+
+    def test_eta_next_to_dut(self):
+        """0.133（12-15「測試進度預估完成時間，開始測試後，出現並放在 DUT 選項旁空白處」）：
+        開始前看不到；開始測試 → DUT 規格按鈕同一列、右邊真的顯示「⏱ 預估完成 hh:mm（剩約 …）」；跑完 → 「✓ 完成 hh:mm」"""
+        import time
+        a = self.app
+        a._pick_tpl("SV11")
+        self._spin(0.6)
+        self.assertFalse(a.lb_eta.winfo_ismapped())                    # 還沒開始：不佔空間
+        a._case_all(False)
+        a._case_off["SV11"].discard(0)
+        a._case_fill()
+        a.v["folder"].set(self.tmp)
+        a.start_arb_capture(loops=1)
+        self._spin(1.2)
+        self.assertTrue(self._shown(a.lb_eta))
+        self.assertGreater(a.lb_eta.winfo_width(), 100)
+        self.assertIn("⏱ 預估完成", a.v_eta.get())
+        self.assertIn("剩約", a.v_eta.get())
+        self.assertIn("第 1 / 1 次", a.v_eta.get())
+        ff = a.ff_btns[next(iter(a.ff_btns))]
+        self.assertEqual(a.lb_eta.winfo_parent(), ff.winfo_parent())   # 跟 DUT 規格按鈕同一列
+        last = max(b.winfo_rootx() + b.winfo_width() for b in a.ff_btns.values())
+        self.assertGreater(a.lb_eta.winfo_rootx(), last)               # 在按鈕右邊
+        row = a.nametowidget(a.lb_eta.winfo_parent())
+        self.assertLessEqual(a.lb_eta.winfo_rootx() + a.lb_eta.winfo_width(), row.winfo_rootx() + row.winfo_width())
+        t = time.time()
+        while a.cap.running and time.time() - t < 90:
+            self._spin(0.2)
+        self._spin(0.5)
+        self.assertTrue(self._shown(a.lb_eta))
+        self.assertTrue(a.v_eta.get().startswith("✓ 完成"), a.v_eta.get())
+        # 排程：全部跑完的時間
+        a.v["sched"].set("11")
+        a.sched_start()
+        self._spin(1.2)
+        self.assertIn("排程 1/1", a.v_eta.get())
+        a._sched["stop"] = True
+        a.stop_capture() if hasattr(a, "stop_capture") else a.cap.stop()
+        t = time.time()
+        while (a.cap.running or a._sched is not None) and time.time() - t < 90:
+            self._spin(0.2)
+        self._spin(3.5)
+        self.assertTrue(a.v_eta.get().startswith("■ 已停止"), a.v_eta.get())
+
+    def test_case_arb_export_all_import(self):
+        """0.132（12-15「ARB test case 優化用 excel 一次性匯入所有行為 by each test id test case」）＋0.132（「每個 case 要在同一個 sheet」）：
+        「⇩ 全部 Test ID…」按鈕真的有顯示；全部 Test ID 一個 Excel、每個 Test ID 一張工作表 → 改 Test ID 5、11 各一個 case
+        → 一次匯入兩個都套上；切到 Test ID 5 覆寫還在"""
+        a = self.app
+        a._pick_tpl("SV11")
+        self._spin(0.6)
+        for w in (a.btn_case_exp_all, a.btn_case_exp, a.btn_case_imp):
+            self.assertTrue(self._shown(w), w)
+            self.assertGreater(w.winfo_width(), 20, w)
+        bar = a.nametowidget(a.btn_case_exp_all.winfo_parent())      # 同一列的按鈕（全選／全不選／還原全部…）沒被擠掉
+        for w in bar.winfo_children():
+            if w.winfo_class() == "TButton":
+                self.assertTrue(self._shown(w) and w.winfo_width() > 20, w.cget("text"))
+        x0 = min(w.winfo_rootx() for w in bar.winfo_children() if w.winfo_class() == "TButton")
+        self.assertGreaterEqual(x0, bar.winfo_rootx())                # 沒有跑出左邊界
+        x = os.path.join(self.tmp, "全部TestID_ARB.xlsx")
+        self.assertEqual(a._case_export_all(x), [x])
+        from openpyxl import load_workbook
+        wb = load_workbook(x)
+        self.assertEqual(wb.sheetnames, [f"Test ID {t}" for t in (3, 4, 5, 10, 11, 12, 13)])   # 每個 Test ID 一張
+        for tid, no in ((11, 2), (5, 1)):
+            ws = wb[f"Test ID {tid}"]                                  # 那個 Test ID 的 case 都在同一張
+            self.assertEqual({ws.cell(r, 1).value for r in range(5, ws.max_row + 1)}, {tid})
+            r0 = next(r for r in range(5, ws.max_row + 1) if (ws.cell(r, 2).value, ws.cell(r, 5).value) == (no, 1))
+            ws.cell(r0, 6).value = 1.234
+        wb.save(x)
+        self.assertEqual(a._case_import([x]), 2)                  # 其他 case 跟定義一樣 → 不標
+        self.assertEqual(a.tv_case.item("1", "values")[5], "✎ 已編輯")
+        self.assertEqual(a.tv_case.item("0", "values")[5], "Test ID 定義")
+        self.assertEqual(sorted(a._case_ovr.get("SV5", {})), ["0"])
+        a._pick_tpl("SV5")
+        self._spin(0.6)
+        self.assertEqual(a.tv_case.item("0", "values")[5], "✎ 已編輯")   # 切過去覆寫還在
+        self.assertEqual(a.tv_case.item("1", "values")[5], "Test ID 定義")
+        a._case_ovr_clear()
+        a._pick_tpl("SV11")
+        self._spin(0.3)
+        a._case_ovr_clear()
 
     def test_rail_table_after_capture(self):
         """各 rail Rise／Fall／Δt 整理表：擷取後有 12 條 rail、表頭短到不用橫捲"""
@@ -345,6 +431,11 @@ class SimpleGuiTest(unittest.TestCase):
         self.assertFalse(a.nvme_box.winfo_ismapped())          # 自動認碟沒啟用
         row = a.os_row
         self.assertIsNotNone(row)
+        # 0.142（12-16「電腦控制選單簡化」）：OS 列收在 ④ 最下面「▸ 更多」（預設收起、不佔空間）；自動認碟沒啟用也打得開
+        self.assertTrue(self._shown(a.btn_host_more))
+        self.assertFalse(row.winfo_ismapped())
+        a.btn_host_more.invoke()
+        self._spin(0.3)
         for w in (row, row.pill, row.onoff, row.switch_btn, row.reload_btn, row.win_btn, a.btn_winupd, row.cur_label):
             self.assertTrue(self._shown(w), w)
         self._spin(2.0)
@@ -409,6 +500,8 @@ class SimpleGuiTest(unittest.TestCase):
         """12-06「多一個 CDM 選單測試（Linux/Windows）」：④ CDM 測試… 鈕有顯示；視窗設定列、All、4 個測項鈕、
         8 個結果格、記錄框都有高度；示範模式跑 All 填滿 8 格；擷取鈕在 CDM 跑時擋下"""
         a = self.app
+        a._host_more_show(True)                                    # 0.142：CDM 收在 ④「▸ 更多」
+        self._spin(0.3)
         self.assertTrue(self._shown(a.btn_cdm))
         a._nvme_last = ([{"dev": "/dev/nvme1n1", "model": "SSSTC CL5", "serial": "SN-123", "fw": "FW9", "capacity": "3.84 TB",
                           "link": "32GT/s x4", "bdf": "0000:01:00.0"}], None, None)

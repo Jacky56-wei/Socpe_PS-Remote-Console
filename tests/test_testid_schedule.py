@@ -55,8 +55,9 @@ class ScheduleTest(unittest.TestCase):
         self.assertEqual(a._sched_parse("10×3, 3x3；TID11*2 → Test ID 12, 5×1次"),
                          [("SV10", 3), ("SV3", 3), ("SV11", 2), ("SV12", 1), ("SV5", 1)])
         self.assertEqual(a._sched_parse(""), [])
+        self.assertEqual(a._sched_parse("7×3"), [("SV7", 3)])     # 0.144 Test ID 7 Noise on VIN 可以排
         with self.assertRaises(ValueError):
-            a._sched_parse("7×3")
+            a._sched_parse("8×3")
         with self.assertRaises(ValueError):
             a._sched_parse("10×0")
 
@@ -166,9 +167,11 @@ class ScheduleTest(unittest.TestCase):
         a.update()
         self.assertTrue(a.btn_sched.winfo_ismapped())
         self.assertGreater(a.btn_sched.winfo_height(), 10)
-        # 12-10 使用者：「文字面改這樣：排程開始（ARB+截取）」→ 按鈕文字完整、不被同一列擠掉（右緣在列內、寬度夠放文字）
+        # 12-10 使用者：「文字面改這樣：排程開始（ARB+截取）」；0.175（12-18 排程列排版同 PLP-MISC-IO-Lite）→「▶ 排程開始」
+        # 按鈕文字完整、不被同一列擠掉（右緣在列內、寬度夠放文字）
         b = a.btn_sched
-        self.assertEqual(b.cget("text"), "▶ 排程開始（ARB＋擷取）")
+        self.assertEqual(b.cget("text"), "▶ 排程開始")
+        self.assertIn("sched_loop", __import__("scope_wave_saver.gui", fromlist=["x"]).SAVE_KEYS)
         self.assertLessEqual(b.winfo_x() + b.winfo_width(), b.master.winfo_width())
         self.assertGreaterEqual(b.winfo_width(), b.winfo_reqwidth())
         self.assertIn("sched", __import__("scope_wave_saver.gui", fromlist=["x"]).SAVE_KEYS)

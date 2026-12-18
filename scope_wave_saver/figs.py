@@ -100,9 +100,11 @@ def wave_png(waves, chans, units, slave, master, path, title="", pm=None):
     return path
 
 
-COMBO_COLORS = {"VIN": "#E0457B", "VBUS": "#8250DF", "BUSPG": "#3BB273", "IBUS": "#57606A", "PWRDIS": "#1B1F24", "CORE": "#0E9BD8",
+COMBO_COLORS = {"VIN": "#E0457B", "VBUS": "#8250DF", "BUSPG": "#3BB273", "VSTR": "#1B7C83", "PWRDIS": "#1B1F24", "CORE": "#0E9BD8",
                 "DDRVPP": "#BC4C00", "GPIO": "#9A6700", "DDRIO": "#0077B3", "PHYIO": "#6E40C9", "NFIO": "#1A7F37",
-                "NFCORE": "#CF222E", "RSTn": "#F2A100"}
+                "NFCORE": "#CF222E", "RSTn": "#F2A100", "IBUS": "#57606A"}     # IBUS：0.171 以前的舊資料
+# 0.171（12-18 輔 C4 改量 VSTR，28–31 V）：合併圖跟其他 rail 同一個電壓軸會被切掉／把其他 rail 壓扁 → 跟電流一樣放下面小圖
+SEP_V = {"VSTR"}
 
 
 def _spread(ys, lo, hi, gap):
@@ -126,7 +128,8 @@ def combined_png(waves, chans, units, slave, master, path, title="", xlim=None, 
     """主＋輔全部通道疊在同一張（同人工報告的 Power On 圖）：同一時間軸（觸發 = 0）。
     12-04 使用者：「刻度一樣有錯位」「並非每張圖都一樣位置」「label 要調整好位置」→
     · xlim（s）／ylim（V）由呼叫端給整輪固定值，每張圖刻度、位置都一樣（沒給才依資料）
-    · 每條線的名稱標在右邊、上下錯開＋引線，不再擠成一團；電流（A）另放下面小圖
+    · 每條線的名稱標在右邊、上下錯開＋引線，不再擠成一團；電流（A，舊資料的 IBUS）另放下面小圖
+    · 0.171：VSTR（PLP 儲能 28–31 V）也放下面小圖（自己的電壓軸），上面的電壓軸照 ARB 最高電壓不變
     畫面超過 2 s → 時間用 s，否則 ms。"""
     rows = [(m, ch, nm) for m in (slave, master) for ch, nm in chans.get(m, []) if (m, ch) in waves]
     if not rows:
@@ -137,7 +140,9 @@ def combined_png(waves, chans, units, slave, master, path, title="", xlim=None, 
         x0 = min(float(np.min(waves[(m, ch)][0])) for m, ch, _ in rows)
         x1 = max(float(np.max(waves[(m, ch)][0])) for m, ch, _ in rows)
     k, unit = (1.0, "s") if (x1 - x0) > 2.0 else (1e3, "ms")
-    has_a = any((units.get(m) or {}).get(ch, "V") == "A" for m, ch, _ in rows)
+    sep = lambda m, ch, nm: (units.get(m) or {}).get(ch, "V") == "A" or nm in SEP_V   # noqa: E731
+    has_a = any(sep(m, ch, nm) for m, ch, nm in rows)
+    sub_u = sorted({(units.get(m) or {}).get(ch, "V") for m, ch, nm in rows if sep(m, ch, nm)})
     fig = _fig(9.0, 4.6)
     if has_a:
         gs = fig.add_gridspec(2, 1, height_ratios=[4, 1], hspace=0.08)
@@ -155,9 +160,9 @@ def combined_png(waves, chans, units, slave, master, path, title="", xlim=None, 
         t, y = _decimate(t[sel], y[sel])
         u = (units.get(m) or {}).get(ch, "V")
         col = COMBO_COLORS.get(nm, COLORS[i % len(COLORS)])
-        if u == "A" and axi is not None:
-            axi.plot(t * k, y, lw=0.6, color=col, alpha=0.6)
-            axi.text(0.995, 0.92, f"{nm} (A)", transform=axi.transAxes, ha="right", va="top", fontsize=7, color=col)
+        if sep(m, ch, nm) and axi is not None:
+            axi.plot(t * k, y, lw=0.6 if u == "A" else 0.9, color=col, alpha=0.6 if u == "A" else 0.9)
+            axi.text(0.995, 0.92, f"{nm} ({u})", transform=axi.transAxes, ha="right", va="top", fontsize=7, color=col)
         else:
             ax.plot(t * k, y, lw=1.0, color=col)
             n = max(1, len(y) // 20)
@@ -173,7 +178,7 @@ def combined_png(waves, chans, units, slave, master, path, title="", xlim=None, 
         a.tick_params(labelsize=7)
     ax.set_ylabel("V", fontsize=8)
     if axi is not None:
-        axi.set_ylabel("A", fontsize=8)
+        axi.set_ylabel("／".join(sub_u) or "A", fontsize=8)
         axi.set_xlabel(f"時間 ({unit})　觸發 = 0", fontsize=8)
         for lb in ax.get_xticklabels():
             lb.set_visible(False)

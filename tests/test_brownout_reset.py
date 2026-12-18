@@ -176,8 +176,8 @@ def _cap(tpl, p=None):
     cap = C.Capture.__new__(C.Capture)
     cap.links = {"master": _Ln("8208HD"), "slave": _Ln("6104B")}
     cap.cfg = {"arb": {"chans": [{"tpl": tpl, "p": p or {"vin": "3.3"}, "ch": 1}]},
-               "chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "IBUS")], "8208HD": [(8, "RSTn")]},
-               "units": {"6104B": {4: "A"}}}
+               "chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "VSTR")], "8208HD": [(8, "RSTn")]},
+               "units": {}}
     cap._arb_on = lambda: True
     cap.logs = []
     cap.log = cap.logs.append
@@ -197,7 +197,7 @@ class CaptureHooksTest(unittest.TestCase):
         self.assertIn("第 7 次 VBUS：最低 2.70", txt)
         self.assertIn("反彈到 2.95", txt)
         self.assertIn("全程最低 0.30", txt)
-        self.assertIn("回升 1.99", txt)
+        self.assertIn("VBUS 回 3.3 V 斜率 1.99", txt)
         self.assertIn("第 7 次 BUSPG：dip 後", txt)
         self.assertIsNone(_cap("SV10")._brownout(7, self._waves(VB_RESTART, PG_RESTART), True))   # 只有 Test ID 12
 
@@ -433,8 +433,8 @@ class Tid12FlowTest(unittest.TestCase):
             assert ln.wait_up(timeout=10)
         cfg = dict(count=1, trig_timeout_s=0, base=tempfile.mkdtemp(), prefix="bo",
                    chans={"8208HD": [(i + 1, n) for i, n in enumerate(["CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn"])],
-                          "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "IBUS")]},
-                   units={"6104B": {4: "A"}}, fmt={"png": True, "trc": False, "csv": False, "npz": False}, legend="",
+                          "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "VSTR")]},
+                   units={}, fmt={"png": True, "trc": False, "csv": False, "npz": False}, legend="",
                    trig={"src": "C8", "level": 0.9, "slope": "NEG"}, trig_text="", force_on_miss=True,
                    autoscale_on_miss=False, autoscale={}, html=False,
                    arb={"chans": [{"ch": 3, "label": "CH3", "tpl": "SV12", "p": {"vin": "3.3", "pat": "7", "cyc": "10"}}],
@@ -475,7 +475,7 @@ class ReportKeyTest(unittest.TestCase):
         sc = self._sc(12, [{"seq": 1, "brownout": bo[0]}, {"seq": 2, "brownout": bo[1]}])
         k = sc["rows"][0][5]
         self.assertIn("VBUS 最低 2.70 V→反彈 2.95 V", k)
-        self.assertIn("回升 2 V/ms", k)
+        self.assertIn("VBUS 回 3.3 V 斜率 1.99 V/ms", k)
         self.assertIn("BUSPG L 229 ms", k)
         self.assertIn("PLP 重開（DUT reset）", k)
         self.assertIn("rebuck", sc["criteria"])
@@ -562,11 +562,13 @@ class ParamFieldsGuiTest(unittest.TestCase):
         import json
         p = os.path.join(self.tmp, "old.json")
         with open(p, "w", encoding="utf-8") as f:
-            json.dump({"arb_params": {"arb_SV12_pat": "1/2/3/4", "arb_SV12_cyc": "5"}}, f)
+            from scope_wave_saver.gui import ARB_OLD_DEFAULTS
+            json.dump({"arb_params": {"arb_SV12_pat": "1/2/3/4", "arb_SV12_cyc": "5", "arb_SV7_freq": ARB_OLD_DEFAULTS["arb_SV7_freq"]}}, f)
         from scope_wave_saver.gui import WaveSaverUI
         b = WaveSaverUI(demo=True, layout="-", settings=p)
         try:
             self.assertEqual(b.v["arb_SV12_pat"].get(), "1/2/3/4/5/6/7/8/9/10")   # 舊預設 → 新預設
+            self.assertIn("/47K/50K/55K/58K/62K/65K/68K/", b.v["arb_SV7_freq"].get())      # 0.170：舊的標準頻點 → 新的
             self.assertEqual(b.v["arb_SV12_cyc"].get(), "5")                       # 使用者改過的照舊
         finally:
             b._quit()

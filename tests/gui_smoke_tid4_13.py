@@ -70,7 +70,8 @@ class Tid13GuiTest(unittest.TestCase):
         self.assertEqual(a._sched_parse("13×2, 4, 10"), [("SV13", 2), ("SV4", 1), ("SV10", 1)])
 
     def test_tid4_button(self):
-        """12-09「Power sequence 也加入」：② 多一顆 Test ID 4，選了 case 表 2 列（Power On／Off）"""
+        """12-09「Power sequence 也加入」：② 多一顆 Test ID 4，選了 case 表 Power On／Off；
+        0.141 預設多第三列「Power Off 第二張（RSTn ↓ 觸發）」→ 3 列（第二張時基空白 → 2 列）"""
         import time
         a = self.app
         b = a.arb_tpl_btns["SV4"]
@@ -78,10 +79,10 @@ class Tid13GuiTest(unittest.TestCase):
         self.assertIn("Power sequence", b.cget("text"))
         a._pick_tpl("SV4")
         t0 = time.time()
-        while time.time() - t0 < 3 and len(a.tv_case.get_children()) != 2:
+        while time.time() - t0 < 3 and len(a.tv_case.get_children()) != 3:
             a.update()
             time.sleep(0.05)
-        self.assertEqual(len(a.tv_case.get_children()), 2)
+        self.assertEqual(len(a.tv_case.get_children()), 3)
 
 
 if __name__ == "__main__":
@@ -180,18 +181,28 @@ class RelayRowGuiTest(Tid13GuiTest):
         chk = [c for c in kids if c.winfo_class() == "TCheckbutton"]                # 「卡住 → 自動救」在同一列
         self.assertTrue(chk and self._shown(chk[0]))
         labels = " ".join(str(c.cget("text")) for c in kids if c.winfo_class() == "TLabel")
-        self.assertNotIn("PS_ON", labels)
+        # 0.142（12-16「PSON 會用 ch1；PWRSW 會用 ch4」）：PS_ON# 只標出是哪一路（All in Test 用），沒有 PS_ON 的按鈕／通道選單
+        self.assertIn("CH1 = PS_ON#", labels)
+        self.assertTrue(self._shown(a.lb_pson_ch))
+        self.assertNotIn("1", tuple(a.cb_pwrsw_ch.cget("values")))               # PS_ON# 那一路不能選成 PWR_SW
+        self.assertEqual(tuple(a.cb_pwrsw_ch.cget("values")), ("無", "2", "3", "4"))
         self.assertLessEqual(rw.winfo_x() + rw.winfo_reqwidth(), rw.master.winfo_width() + 2, "繼電器列超出框")
         for k in ("rl_sw_ch", "rl_sw_wr", "rl_sw_auto"):
             self.assertIn(k, G.SAVE_KEYS)
         for k in ("rl_ps_ch", "rl_ps_wr", "nvme_reboot_how"):                       # PS_ON 設定不存、不讀
             self.assertNotIn(k, G.SAVE_KEYS)
             self.assertNotIn(k, a.v)
-        self.assertEqual((a.v["rl_sw_ch"].get(), a.v["rl_sw_wr"].get()), ("2", "NO"))   # 12-09：白 PWR_SW CH2
+        self.assertEqual((a.v["rl_sw_ch"].get(), a.v["rl_sw_wr"].get()), ("4", "NO"))   # 0.142：4 路板 PWR_SW CH4
         a.v["rl_sw_ch"].set("無")
         self.assertIsNone(a._nvme_cfg()["pwrsw"])                  # PWR_SW 沒設 → 不自動救
-        a.v["rl_sw_ch"].set("1")                                   # 0.115：CH1 也可以當 PWR_SW（不再跟 PS_ON 比）
-        self.assertTrue(callable(a._nvme_cfg()["pwrsw"]))
+        logs = []
+        log0, a.log = a.log, (lambda m, *_k, **_kw: logs.append(str(m)))
+        try:
+            a.v["rl_sw_ch"].set("1")                               # 舊設定檔手改成 PS_ON# 那一路 → 開始前 log 警告（照跑）
+            self.assertTrue(callable(a._nvme_cfg()["pwrsw"]))
+        finally:
+            a.log = log0
+        self.assertTrue(any("PS_ON#" in m and "CH4" in m for m in logs), logs)
         a.v["rl_sw_ch"].set("2")
         fn = a._nvme_cfg()["pwrsw"]
         self.assertTrue(callable(fn))
@@ -217,6 +228,7 @@ class RebootHowGuiTest(Tid13GuiTest):
         a.v["nvme_on"].set(True)
         a._nvme_toggle(start=False)
         a._apply_fold(unfold="nvme_cfg")
+        a._host_more_show(True)                                  # 0.142：重開方式說明收在 ④「▸ 更多」
         a.update()
         rw = a.reboot_how_row
         self.assertTrue(self._shown(rw), "重開方式列沒顯示")
@@ -227,7 +239,7 @@ class RebootHowGuiTest(Tid13GuiTest):
         self.assertIn(G.REBOOT_TXT, lb[0].cget("text"))
         self.assertIn("PS_ON 不控制", lb[0].cget("text"))
         self.assertFalse(hasattr(G, "REBOOT_HOW"))
-        self.assertEqual(a._reboot_sw_ch(), 2)
+        self.assertEqual(a._reboot_sw_ch(), 4)                     # 0.142：4 路板 PWR_SW CH4
         logs = []
         fn = a._host_reboot_fn()
         ok, _m = fn(logs.append, None)
@@ -263,21 +275,17 @@ class RightPaneSimpleTest(Tid13GuiTest):
 @unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
 class SplitPaneGuiTest(Tid13GuiTest):
     """0.097（12-09「有文字太長造成錯位」「所有子視窗都可以手動縮放」）：
-    ④ 設定／碟機資訊、② case 表／ARB 預覽中間是可拖曳分隔條；碟機資訊不再被擠小"""
+    ④ 設定／碟機資訊、② case 表／ARB 預覽中間是可拖曳分隔條；碟機資訊不再被擠小。
+    0.110 ② 預覽拿掉、0.142 ④ 碟機資訊拿掉 → 兩邊都不再分割"""
     def test_button_cases_hint(self):
         pass
 
     def test_tid4_button(self):
         pass
 
-    def _drag(self, pw, d):
-        a = self.app
-        p0 = pw.sashpos(0)
-        pw.sashpos(0, p0 + d)
-        a.update()
-        return p0, pw.sashpos(0)
-
     def test_nvme_split(self):
+        """0.142（12-16 使用者：「碟機資訊上面有顯示了 底下是不用了」）：④ 不再分設定／碟機資訊（分隔條一起拿掉），
+        設定列佔整個 ④ 寬度、每列都放得下（不超出框）；碟機資訊元件照建不顯示"""
         a = self.app
         a.geometry("1920x1080+0+0")
         a.v["nvme_on"].set(True)
@@ -285,19 +293,12 @@ class SplitPaneGuiTest(Tid13GuiTest):
         a._apply_fold(unfold="nvme_cfg")
         for _ in range(5):
             a.update()
-        pw = a.nvme_split
-        self.assertTrue(self._shown(pw))
-        info = a.nvme_info
-        self.assertTrue(self._shown(info))
-        self.assertGreater(info.winfo_width(), pw.winfo_width() * 0.4, "碟機資訊被擠小")
-        rw = a.relay_row
-        self.assertLessEqual(rw.winfo_reqwidth(), pw.sashpos(0) + 2, "繼電器列比左欄寬（錯位）")
-        w0 = info.winfo_width()
-        p0, p1 = self._drag(pw, 120)
-        self.assertGreater(p1, p0)                                  # 拖得動
-        self.assertLess(info.winfo_width(), w0)
-        self._drag(pw, -240)
-        self.assertGreater(info.winfo_width(), w0)
+        self.assertFalse(hasattr(a, "nvme_split"))
+        self.assertFalse(a.nvme_info.winfo_ismapped())
+        self.assertTrue(self._shown(a.nvme_box))
+        for rw in (a.host_btn_row, a.relay_row):
+            self.assertTrue(self._shown(rw))
+            self.assertLessEqual(rw.winfo_reqwidth(), a.nvme_box.winfo_width() + 2, "列比 ④ 寬（錯位）")
 
     def test_arb_case_table_no_preview(self):
         """0.110（12-10 使用者：「UI 這裡都可刪了」）：② case 表下面的 ARB 預覽圖拿掉（分隔條也拿掉），case 表 12 列、真的顯示"""
