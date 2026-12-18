@@ -467,6 +467,8 @@ class Capture:
         self._nvme_last = None
         self.env_fn = None                     # 0.143：GUI ⑤ 溫度環境 snapshot()（溫箱 PV／SV、GL840）；每個 case 讀一次
         self.fg = None                         # 0.144 Test ID 7：T3AFG Link（GUI 設；Noise on VIN 注入）
+        self.c4_fn = None                      # 0.179：繼電器切輔 C4 訊號 fn(pwrdis, log)（GUI 設；None = 人工換探棒）
+        self._c4_on = False
         self._pre_nvme = None                  # 0.144：開始前認碟結果（Test ID 7 Workload 找 DUT 裸碟）
         self._env_last = None
         self._nohot = None                                   # 12-07：M.2 不支援熱插拔 → 主機開著不 rescan、直接重開（None = 還沒判斷）
@@ -537,8 +539,7 @@ class Capture:
         self.log(f"▶ 開始擷取：{'一直到 ■ 停止' if n_tot <= 0 else f'{n_tot} 次'} → {self.run_dir}")
         seq = 1
         try:
-            from . import c4relay as C4R
-            C4R.apply(self)                                      # 0.178：C4 繼電器 → VSTR／PWRDIS（DUT 上電、擷取之前）
+            self._c4_relay_apply()                                # 0.179：繼電器把輔 C4 切到這輪要量的訊號（VSTR／PWRDIS）
             self._drop_off_traces()
             self._pm_setup()
             self._vstate_init()
@@ -600,12 +601,11 @@ class Capture:
             self._restore_master_trig()
             self._pw_i_stop()                                     # 0.135：PWRDIS 電流量測沒收的收掉（量測檔改回）
             self._vl_stop()                                       # 0.171：N6705 VIN 負載量測沒收的收掉
-            from . import c4relay as C4R
-            C4R.apply(self, end=True)                             # 0.178：跑完（含停止、錯誤）C4 回 VSTR
             try:
                 self._slave_names_restore()                       # 0.117：Test ID 13 的 C4 PWRDIS → 0.171 起改回 VSTR（通道照開）
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 輔通道名稱改回 VSTR 失敗：{type(e).__name__}: {e}（下一個 Test ID 開始時會再改一次）")
+            self._c4_relay_release()                              # 0.179：Test ID 13 跑完 → 繼電器放開，C4 回到 VSTR
             if self._host_on_release() is not None:
                 self.log("⏻ 停止時主機還關著 → 開機（背景等主機回來）")
             try:
@@ -2614,6 +2614,51 @@ class Capture:
         except Exception:  # noqa: BLE001
             pass
 
+    # ---- 0.179（12-18 使用者：「Relay ch3 com:6104 ch4 ; nc:vstr; no:pwrdis 這樣對應test id 切換」）：
+    #   USB 繼電器一路的 COM 接輔 6104B C4 探棒、NC 接 VSTR、NO 接 PWRDIS IO → 程式依 Test ID 切，不用人換探棒：
+    #   Test ID 13 → 吸合（COM–NO，量 PWRDIS）；其他 → 放開（COM–NC，量 VSTR；繼電器板沒電也是 VSTR）
+    C4_RELAY_SETTLE_S = 0.5      # 切完等接點穩定、示波器畫面更新
+
+    def _c4_want_pwrdis(self):
+        """這輪輔 C4 是不是量 PWRDIS（Test ID 13）"""
+        from .rails import PWRDIS_SIG
+        ss = self.links.get("slave") if isinstance(self.links, dict) else None
+        model = getattr(ss, "model", None) or "6104B"
+        return any(n == PWRDIS_SIG for _c, n in (self.cfg.get("chans") or {}).get(model, []))
+
+    def _c4_relay_apply(self):
+        """開始擷取：繼電器把 C4 切到這輪要量的訊號（GUI 給的 cap.c4_fn(pwrdis, log) → 說明；None = 沒設，人工換探棒）。
+        · Test ID 13 切不過去 → RuntimeError（C4 還在量 VSTR，PWRDIS 判定會錯 → 不跑）
+        · 其他 Test ID 放不開 → 只警告（上一輪 Test ID 13 沒放開時 C4 會還在 PWRDIS；VSTR 讀值異常時看這一行）"""
+        fn = getattr(self, "c4_fn", None)
+        self._c4_on = False
+        if fn is None:
+            return
+        want = self._c4_want_pwrdis()
+        try:
+            msg = fn(want, self.log)
+        except Exception as e:  # noqa: BLE001
+            if want:
+                raise RuntimeError(f"Test ID 13：繼電器切不到 PWRDIS（{type(e).__name__}: {e}）→ 輔 C4 還在量 VSTR，不跑。"
+                                   "確認 USB 繼電器接著；要人工換探棒 → ④「繼電器 C4 訊號」選「無」") from e
+            self.log(f"⚠ 繼電器放不開（{type(e).__name__}: {e}）：輔 C4 可能還接在 PWRDIS、不是 VSTR → 這輪的 VSTR 讀值要確認")
+            return
+        self._c4_on = bool(want)
+        self.log(f"繼電器 C4 訊號：{msg} → 輔 C4 量 {'PWRDIS（Test ID 13，跑完自動切回 VSTR）' if want else 'VSTR'}")
+        self.stop_evt.wait(self.C4_RELAY_SETTLE_S)
+
+    def _c4_relay_release(self):
+        """整輪跑完（finally）：這輪吸合過（Test ID 13）→ 放開，C4 回到 VSTR；沒吸合過 → 不動"""
+        fn = getattr(self, "c4_fn", None)
+        if fn is None or not getattr(self, "_c4_on", False):
+            return
+        try:
+            self.log(f"繼電器 C4 訊號：{fn(False, self.log)} → 輔 C4 回到 VSTR")
+            self._c4_on = False
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 繼電器放不開（{type(e).__name__}: {e}）：輔 C4 還接在 PWRDIS → 下一輪開始時會再放開一次；"
+                     "要馬上量 VSTR 請重插繼電器 USB 或手動放開")
+
     def _slave_names_apply(self):
         """0.117（12-10 使用者：「PWRDIS 時候 IBUS 改為勾 PWRDIS IO（CH3）」）→ 0.171（12-18 使用者：「6104B 的 CH4 改成
         VSTR（平常）／PWRDIS（Test ID 13），不再量 IBUS」「VSTR 要常開，C4 關著就打開，跑完只改回名稱 VSTR」）：
@@ -2652,9 +2697,9 @@ class Capture:
                 BN.set_names(ss.w, None if sim else ss.q, pairs, mode="label" if sim else "both", log=None)
                 ss.names_set = {c: n for c, n in {**prev, **dict(pairs)}.items() if n != default.get(c)}
                 self.log(f"輔 {ss.model} 通道名稱＋Label：" + "、".join(f"C{c} → {n}" for c, n in pairs)
-                         + ((f"（Test ID 13：繼電器 CH{self.cfg['c4_relay']} 把 C4 切到 PWRDIS IO，不用換探棒）" if self.cfg.get("c4_relay") else
-                             "（Test ID 13：C4 探棒改勾 PWRDIS IO（N6705 CH3），不是 VSTR）") if any(n == PWRDIS_SIG for _c, n in pairs)
-                            else "（改回預設）"))
+                         + (("（Test ID 13：繼電器會把 C4 切到 PWRDIS IO，不用換探棒）" if getattr(self, "c4_fn", None) is not None
+                             else "（Test ID 13：C4 探棒改勾 PWRDIS IO（N6705 CH3），不是 VSTR）")
+                            if any(n == PWRDIS_SIG for _c, n in pairs) else "（改回預設）"))
             except Disconnected:
                 raise
             except Exception as e:  # noqa: BLE001
@@ -2755,7 +2800,8 @@ class Capture:
         BN.set_names(ss.w, None if sim else ss.q, pairs, mode="label" if sim else "both", log=None)
         ss.names_set = {}
         self.log(f"輔 {ss.model} 通道名稱＋Label 改回預設：" + "、".join(f"C{c} → {n}" for c, n in pairs)
-                 + ("（通道照開）" if self.cfg.get("c4_relay") else "（通道照開；C4 探棒要夾回 VSTR）"))
+                 + ("（通道照開；繼電器放開後 C4 回到 VSTR）" if getattr(self, "c4_fn", None) is not None
+                    else "（通道照開；C4 探棒要夾回 VSTR）"))
 
     def _std_slave_timebase(self):
         """12-08 使用者：「我有調到 6104 水平，跑 margin 要調回來正確」→ Test ID 10 開始前輔 6104B 時基一律設成標準值

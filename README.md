@@ -11,15 +11,37 @@
 
 ## 更新紀錄
 
-## 0.178 輔 6104B C4 用繼電器 CH3 自動切 VSTR／PWRDIS，不用換探棒（2026-12-18 使用者：「Relay ch3 com:6104 ch4 ; nc:vstr; no:pwrdis 這樣對應test id 切換」）
+## 0.180 Test ID 7 讀取表降幅改回跟開跑前沒打 noise 比；EQ1 備用設計值對齊（2026-12-18）
 
-- 接法：4 路 USB 繼電器板 **CH3 COM = 6104B C4 探棒、NC = VSTR、NO = PWRDIS IO**（N6705 CH3 輸出）。取代 12-16「Relay Ch3 不用控制」。
-- Test ID 13 開始前吸合（量 PWRDIS），其他 Test ID 釋放（量 VSTR）；跑完、按停止、出錯都切回 VSTR。通道名稱、Label、刻度照舊一起改。切換跟 PWR_SW 至少隔 5 s，切完讀回。
-- 切不到 PWRDIS → 不開始，免得 VSTR 的波形存成 PWRDIS。釋放失敗：上一輪吸合過才擋，沒吸合過只提醒（NC 本來就是 VSTR）。
-- ④ 多一格「C4 切換」（預設 CH3）；選「無」= 照舊人工換探棒。跟 PWR_SW、PS_ON#、AC ripple board 同一路會擋下來。
-- 接線圖、接線說明、操作手冊跟著改；All in Test 同步（同一組訊號名、同一個接法）。
-- 順便修：All in Test 0.344 之後，Test ID 7 讀取表的降幅又變成跟 Initial 比（表頭認不出來）→ 改回跟開跑前沒打 noise 比；EQ1 的 CORE（0.857 V）、PHYIO（1.24 V）備用設計值跟 All in Test 對齊。
-- 測試：`tests/test_c4_relay.py`、`tests/gui_c4_relay.py`。**未實機**。
+- All in Test 0.344 改了 Test ID 7 讀取表的表頭，本工具認不出來，降幅變成跟 Initial 比 → 兩種表頭都認得，改回跟開跑前沒打 noise 比。
+- 讀不到 Autotest_tool 時用的 EQ1 備用設計值：CORE 0.857 V、PHYIO 1.24 V，跟 All in Test 一致。
+- 測試：`test_noise7`、`test_dcmargin_design`（改之前這兩支是失敗的）。
+
+## 0.179 繼電器 CH3 自動切輔 6104B C4 訊號：VSTR ↔ PWRDIS（2026-12-18）
+
+12-18 使用者：「Relay ch3 com:6104 ch4 ; nc:vstr; no:pwrdis 這樣對應test id 切換」。
+
+- **接線**：4 路 USB 繼電器板 CH3 — COM 接輔 6104B C4 探棒、NC 接 VSTR、NO 接 PWRDIS IO。接一次，之後不用換探棒。
+- **程式依 Test ID 切**：
+  - Test ID 13：開始時 CH3 吸合（COM–NO，C4 量 PWRDIS），整輪跑完（含停止、出錯）放開。
+  - 其他 Test ID、只擷取：開始時放開（COM–NC，C4 量 VSTR）；上一輪沒放開也會在這裡放開。繼電器板沒電 = VSTR。
+  - 排程裡 13 跟其他 Test ID 混著排，中間不用人。C4 的通道名稱、刻度照 0.171 一起換。
+- **④ 新的一列「繼電器 C4 訊號」**：通道（預設 CH3；「無」= 沒接，照舊人工換探棒）、「💡 C4 切換」（吸合 3 秒再放開，確認接線，不動測試主機）。
+- **保護**：
+  - 這一路跟 PWR_SW、PS_ON#、Test ID 7 的 AC ripple board 同一路 → 不給開始（不然切 C4 會變成按電源鍵／斷主機電）。
+  - Test ID 13 繼電器切不過去 → 這輪不跑（C4 還在 VSTR，PWRDIS 判定會錯）。其他 Test ID 放不開 → log 警告、照跑。
+  - 繼電器動作跟 PWR_SW 同一套規則：一次只做一個、不同路間隔 5 秒、切完讀回。
+- 接線圖／接線視窗／Test ID 13 參數區的說明跟著設定寫（有接：CH3 COM／NC／NO 三條線、「不用換探棒」；沒接：照舊「探棒改勾、跑完夾回」）。NC 接點上有 VSTR 約 31 V，接線要包好。
+- 測試：`tests/test_c4_relay.py`（吸合／放開時機、失敗處理、接線文字）、`tests/gui_smoke_tid4_13.py` C4RelayGuiTest（1920×1080 那一列真的顯示、字沒切；通道衝突不給開始；示範模式 Test ID 13 吸合 → 放開、Test ID 10 只放開）。
+
+## 0.178 ⑤ 勾選改回 All in Test 的「🌡 啟動溫箱環溫測試」，字放大（2026-12-18）
+
+12-18 使用者：「改成 All in Test 的「🌡 啟動溫箱環溫測試」，放大一點」。
+
+- ⑤「溫度條件」卡的勾選：0.174 照 PLP-MISC-IO-Lite 叫「溫箱自動控溫」→ 改回「🌡 啟動溫箱環溫測試」（字直接用 All in Test `chamberpanel.CK_TEXT`，兩邊不會不一樣）。
+- 字放大：橘色粗體 13 pt（All in Test 是 12 pt；0.174 是一般 10 pt 黑字）。位置、功能、設定都不變；三張卡片排版照舊。
+- log／提示／操作手冊裡的「溫箱自動控溫」一起改名。
+- 測試：`gui_env_card`（1920×1080 字同 All in Test、13 pt 粗體、沒被切、沒超出卡片）。
 
 ## 0.177 PJ2 實際量測對齊 designspec：超出 spec 的 case 判 WARN；Test ID 12／Test ID 5 的 PJ2 條件改由 designspec 算（2026-12-13）
 
@@ -2278,7 +2300,7 @@ py -3 -m pytest tests/gui_smoke_simple.py
 | 6 | 中 | 時基涵蓋 ARB 事件 | Test ID 3（最長 5 s ramp）、Test ID 12（3 s hold）、長的自訂 ARB 要調 T/div、Delay | 使用者確認 |
 | 7 | 低 | Test ID 11 case 7–10 | 需 DUT UART 下 CAP test，本工具不跑，結果表 N/A | 不做（用 All in Test tool） |
 | 8 | 低 | Test ID 5 階梯 | 實機確認 RSTn 有越過、每階 20 ms 夠 reset IC 反應 | 未實機 |
-| 9 | 高 | 實機：輔 C4 VSTR（0.171） | C4 換電壓探棒夾 VSTR；開始時 V/div、Offset 讀回與 5 V/div、−17 V 寫入；N6705 ARB 跑的時候 MEAS:CURR? 讀得到 DUT 電流；繼電器 CH3 切 VSTR／PWRDIS，聽到喀聲、波形跟名稱對得上（0.178） | 未實機 |
+| 9 | 高 | 實機：輔 C4 VSTR（0.171） | C4 換電壓探棒夾 VSTR；開始時 V/div、Offset 讀回與 5 V/div、−17 V 寫入；N6705 ARB 跑的時候 MEAS:CURR? 讀得到 DUT 電流；Test ID 13 換 PWRDIS 後探棒夾回 VSTR | 未實機 |
 | 10 | 中 | VSTR 設計疑點（0.171） | EQ1 FBS 上電阻 680k 還是 690k（設計檔第 77 列寫 690k → 28.83 V）；PJ2 STRPG ↑ 30.42 V 高於 VSTR 最低 30.10 V；電容額定 35 V vs 1.2 × VSTR max（見 docs/VSTR比對評估.md 第 3 節） | 待實測／確認 BOM |
 
 ## 參考（Autotest_tool）

@@ -72,7 +72,15 @@ class EnvCardTest(unittest.TestCase):
             self.assertTrue(self._shown(w), w)
         self.assertEqual([c.title.cget("text") for c in e.cards], ["溫度條件", "溫箱 SU-221", "溫度記錄 GL840"])
         self.assertEqual((str(e.ck.cget("text")), str(k.b_run.cget("text")), str(k.b_tool.cget("text"))),
-                         ("溫箱自動控溫", "設溫", "進階…"))
+                         ("🌡 啟動溫箱環溫測試", "設溫", "進階…"))                       # 0.178：字同 All in Test
+        from tkinter import font as tkfont, ttk
+        from u2core import chamberpanel as CP
+        self.assertEqual(str(e.ck.cget("text")), CP.CK_TEXT)
+        f = tkfont.Font(root=a, font=ttk.Style(a).lookup("EnvCk.TCheckbutton", "font"))
+        self.assertEqual((f.actual("size"), f.actual("weight")), (13, "bold"))           # 「放大一點」：All in Test 12 → 13
+        self.assertGreaterEqual(e.ck.winfo_width(), e.ck.winfo_reqwidth() - 2)           # 字沒被切
+        self.assertGreaterEqual(e.ck.winfo_height(), e.ck.winfo_reqheight() - 2)
+        self.assertLessEqual(e.ck.winfo_rootx() + e.ck.winfo_width(), c1.winfo_rootx() + c1.winfo_width())
         self.assertEqual((str(e.btn_gl.cget("text")), str(e.btn_names.cget("text"))), ("連線", "通道…"))
         self.assertEqual(a.v["cham_temps"].get(), "25")                                  # 預設同 Lite
         self.assertEqual([c.pill.cget("text") for c in e.cards], ["人工設溫", "未連線", "未連線"])
@@ -241,7 +249,7 @@ class EnvCardTest(unittest.TestCase):
         self.assertIsNotNone(ch)
 
     def test_manual_temps_run_each(self):
-        """沒勾溫箱自動控溫、溫度點 2 個 → 每個溫度確認後跑一輪（確認窗用假的回答）；取消 → 停止"""
+        """沒勾啟動溫箱環溫測試、溫度點 2 個 → 每個溫度確認後跑一輪（確認窗用假的回答）；取消 → 停止"""
         a, e = self.app, self.env
         e.auto.on.set(False)
         a.v["cham_temps"].set("0/25")

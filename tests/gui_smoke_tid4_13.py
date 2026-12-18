@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import os
 import tempfile
+import time
 import unittest
 
 HAVE_DISPLAY = bool(os.environ.get("DISPLAY")) or os.name == "nt"
@@ -175,7 +176,7 @@ class RelayRowGuiTest(Tid13GuiTest):
             self.assertTrue(self._shown(b), b.cget("text"))
             self.assertGreater(b.winfo_width(), 40)
         cbs = [c for c in kids if c.winfo_class() == "TCombobox"]
-        self.assertEqual(len(cbs), 3)                                                # PWR_SW 通道＋接法、0.178 C4 切換
+        self.assertEqual(len(cbs), 2)                                                # PWR_SW 通道＋接法
         for c in cbs:
             self.assertTrue(self._shown(c))
         chk = [c for c in kids if c.winfo_class() == "TCheckbutton"]                # 「卡住 → 自動救」在同一列
@@ -210,6 +211,136 @@ class RelayRowGuiTest(Tid13GuiTest):
         self.assertTrue(ok)
         a.v["rl_sw_auto"].set(False)
         self.assertIsNone(a._nvme_cfg()["pwrsw"])
+
+
+@unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
+class C4RelayGuiTest(Tid13GuiTest):
+    """0.179（12-18 使用者：「Relay ch3 com:6104 ch4 ; nc:vstr; no:pwrdis 這樣對應test id 切換」）：
+    ④「繼電器 C4 訊號」列真的顯示；通道衝突不給開始；Test ID 13 示範跑一輪 → 吸合、跑完放開；其他 Test ID → 只放開"""
+    def test_button_cases_hint(self):
+        pass
+
+    def test_tid4_button(self):
+        pass
+
+    def _host_card(self):
+        a = self.app
+        a.geometry("1920x1080+0+0")
+        a.v["nvme_on"].set(True)
+        a._nvme_toggle(start=False)
+        a._apply_fold(fold="conn,arb,trig,env", unfold="nvme_cfg")
+        for _ in range(8):
+            a.update()
+            time.sleep(0.05)
+
+    def test_row_shown(self):
+        from scope_wave_saver import gui as G
+        a = self.app
+        self._host_card()
+        rw = a.relay_c4_row
+        for w in (rw, a.cb_c4_ch, a.btn_c4_relay, a.lb_c4_relay):
+            self.assertTrue(self._shown(w), w)
+            self.assertGreaterEqual(w.winfo_width(), w.winfo_reqwidth() - 2, w)                 # 字沒被切
+        self.assertGreater(rw.winfo_rooty(), a.relay_row.winfo_rooty())                         # 在 PWR_SW 那一列下面
+        self.assertLessEqual(a.lb_c4_relay.winfo_rootx() + a.lb_c4_relay.winfo_width(), rw.winfo_rootx() + rw.winfo_width())
+        self.assertEqual(a.v["rl_c4_ch"].get(), "3")                                            # 預設 CH3
+        self.assertEqual(tuple(a.cb_c4_ch.cget("values")), ("無", "2", "3", "4"))               # PS_ON# 那一路不能選
+        self.assertEqual(str(a.btn_c4_relay.cget("text")), "💡 C4 切換")
+        self.assertIn("COM = 6104B C4 探棒、NC = VSTR、NO = PWRDIS", str(a.lb_c4_relay.cget("text")))
+        self.assertIn("rl_c4_ch", G.SAVE_KEYS)
+
+    def test_channel_conflicts(self):
+        a = self.app
+        self.assertEqual((a._c4_relay_ch(), a._c4_relay_why(), a._c4_relay_spec()), (3, "", "3"))
+        self.assertTrue(callable(a._c4_fn()))
+        a.v["rl_c4_ch"].set("4")                                                                # = PWR_SW → 切 C4 會按到電源鍵
+        self.assertIn("跟 PWR_SW 同一路", a._c4_relay_why())
+        self.assertIsNone(a._c4_fn())
+        self.assertEqual(a._c4_relay_spec(), "")
+        a.v["rl_c4_ch"].set("1")                                                                # 舊設定檔手改成 PS_ON#
+        self.assertIn("PS_ON#", a._c4_relay_why())
+        self.assertIsNone(a._c4_fn())
+        a.v["rl_c4_ch"].set("無")
+        self.assertEqual((a._c4_relay_ch(), a._c4_relay_why()), (None, ""))
+        self.assertIsNone(a._c4_fn())
+        a.v["rl_c4_ch"].set("2")                                                                # Test ID 7 ripple board 預設 CH2
+        arb7 = {"chans": [{"tpl": "SV7", "p": {"brd": "2"}}]}
+        self.assertIn("AC ripple board relay 選 CH2", a._c4_relay_why(arb7))
+        self.assertEqual(a._c4_relay_why({"chans": [{"tpl": "SV7", "p": {"brd": "0"}}]}), "")
+        a.v["rl_c4_ch"].set("3")
+        self.assertEqual(a._c4_relay_why(arb7), "")
+
+    def test_conflict_blocks_start(self):
+        a = self.app
+        a._pick_tpl("SV13")
+        a.update()
+        a.v["rl_c4_ch"].set("4")
+        a.start_arb_capture(loops=1)
+        a.update()
+        self.assertIsNone(a.cap)
+        self.assertIn("跟 PWR_SW 同一路", a.v_status.get())
+
+    def test_probe_note_follows_setting(self):
+        a = self.app
+        a._pick_tpl("SV13")
+        a.update()
+
+        def note():
+            return " ".join(str(w.cget("text")) for w in a.arb_par.winfo_children() if w.winfo_class() == "TLabel")
+        self.assertIn("繼電器 CH3 COM（NC = VSTR、NO = PWRDIS IO）", note())
+        self.assertIn("不用換探棒", note())
+        a.v["rl_c4_ch"].set("無")
+        for _ in range(5):
+            a.update()
+        self.assertIn("探棒要夾回 VSTR", note())
+        self.assertNotIn("不用換探棒", note())
+
+    def _run(self, tpl):
+        a = self.app
+        t = time.time()
+        while time.time() - t < 20 and not (all(ln.up for ln in a.links.values()) and a.psu is not None and a.psu.up):
+            a.update()                                                                          # 示範儀器連上才開始
+            time.sleep(0.05)
+        a.v["folder"].set(self.tmp)
+        a._pick_tpl(tpl)
+        a.update()
+        a.v["nvme_on"].set(False)
+        a._nvme_toggle(start=False)
+        p = {k: a.v[f"arb_{tpl}_{k}"].get() for k, *_r in a._T.FIELDS.get(tpl, [])}
+        rows = a._T.case_rows(tpl, p)
+        a._case_off[tpl] = {r[0] for r in rows[1:]}                                             # 只跑第一個 case
+        a._sim_c4 = []
+        logs = []
+        log0 = a.log
+        a.log = lambda m, *k, **kw: (logs.append(str(m)), log0(m, *k, **kw))[1]
+        try:
+            a.start_arb_capture(loops=1)
+            t = time.time()
+            self.assertIsNotNone(a.cap, a.v_status.get())
+            while a.cap is not None and a.cap.running and time.time() - t < 240:
+                a.update()
+                time.sleep(0.05)
+            for _ in range(10):
+                a.update()
+                time.sleep(0.05)
+        finally:
+            a.log = log0
+        self.assertFalse(a.cap is not None and a.cap.running, "擷取沒跑完")
+        return [on for _t, on in a._sim_c4], logs
+
+    def test_tid13_demo_switches_and_releases(self):
+        states, logs = self._run("SV13")
+        self.assertEqual(states, [True, False], logs[-12:])                                     # 吸合（PWRDIS）→ 跑完放開（VSTR）
+        self.assertTrue(any("繼電器 C4 訊號" in m and "輔 C4 量 PWRDIS" in m for m in logs), logs)
+        self.assertTrue(any("繼電器 C4 訊號" in m and "回到 VSTR" in m for m in logs), logs)
+        i_sw = next(i for i, m in enumerate(logs) if "輔 C4 量 PWRDIS" in m)
+        i_cap = next((i for i, m in enumerate(logs) if "第 1 次" in m or "Case 1" in m), len(logs))
+        self.assertLess(i_sw, i_cap)                                                            # 先切好才擷取
+
+    def test_other_tid_demo_only_releases(self):
+        states, logs = self._run("SV10")
+        self.assertEqual(states, [False], logs[-12:])
+        self.assertTrue(any("繼電器 C4 訊號" in m and "輔 C4 量 VSTR" in m for m in logs), logs)
 
 
 @unittest.skipUnless(HAVE_DISPLAY, "需要 DISPLAY")
