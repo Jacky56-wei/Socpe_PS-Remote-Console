@@ -53,8 +53,8 @@ class Tid10Test(unittest.TestCase):
         p = {"vin": "3.3", "pct": "90/100", "dwell": "0.02s"}
         cfg = dict(count=4, trig_timeout_s=0, base=tempfile.mkdtemp(), prefix="t10",
                    chans={"8208HD": [(i + 1, n) for i, n in enumerate(["CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn"])],
-                          "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "IBUS")]},
-                   units={"6104B": {4: "A"}},
+                          "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "VSTR")]},
+                   units={},
                    fmt={"png": True, "trc": True, "csv": False, "npz": False}, legend="",
                    trig={"src": "C8", "level": 0.9, "slope": "POS"}, trig_text="",
                    nvme={"on": True, "sim": True, "host": "sim", "auto": True, "settle_s": "0.1", "timeout_s": "1",

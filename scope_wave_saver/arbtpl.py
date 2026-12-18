@@ -135,7 +135,8 @@ FIELDS["CUSTOM"] = []
 # 規範 1–4 都是 50 %（3.3 V 板 1.65 V）；另外 6 個看 PLP IC 門檻（VBUS_DET = PLP 接手、BUSPG ↓；BUSPG release）與 PLP 撐住時間。
 # 0.117（12-10 使用者：「Brown out 也要針對 SGM PLP spec 做調整」「記得要調整給 EQ1 U.2 用」）→ dip 電壓、停留依 DUT 規格：
 #   M.2（PJ2 MP5519）：VBUS_DET 2.74–2.91 V、release 2.96–3.15 V、撐住約 114–158 ms（1.5 W）
-#   U.2（EQ1 SGM41664）：VBUS_DET 8.11–8.83 V、release 9.20–10.23 V、撐住約 18–26 ms（3 A）→ 「短於撐住」改 10 ms；
+#   U.2（EQ1 SGM41664）：VBUS_DET 8.11–8.83 V、release 9.20–10.23 V、撐住約 14–20 ms（3 A、C_STR 1800 µF、VSTR 28.43 V；
+#     0.171 前寫 18–26 ms 是舊的 FBS 27k／VSTR 31.6 V）→ 「短於撐住」改 10 ms；
 #     dip 要高過 R3150 Reset IC −VDET（VBUS ↓ 5.91–6.09 V），PLP 接手的 case 用 7.5 V（同 Test ID 5 半掉電底部）
 #   (case, 種類, {DUT 規格: dip 電壓 V}, {DUT 規格: 停多久 s}, {DUT 規格: 看什麼})
 ID12_EXTRA = (
@@ -150,7 +151,7 @@ ID12_EXTRA = (
       "U2": "PLP 接手後 VIN 馬上回來：SYS[5]=1 → 直接接回不 reset；SYS[5]=0（預設）→ 繼續 Buck 到 VSTR 放完才 POR"}),
     (8, "Dip", {"M2": 2.5, "U2": 7.5}, {"M2": 0.1, "U2": 0.01},
      {"M2": "短於 PLP 撐住時間：撐住期間 VBUS 最低／反彈",
-      "U2": "短於 PLP 撐住時間（EQ1 約 18–26 ms）：撐住期間 VBUS 最低／反彈"}),
+      "U2": "短於 PLP 撐住時間（EQ1 約 14–20 ms @3 A）：撐住期間 VBUS 最低／反彈"}),
     (9, "Dip", {"M2": 2.5, "U2": 7.5}, {"M2": 0.3, "U2": 0.3},
      {"M2": "長於 PLP 撐住時間：一定 reset，看重開後 VBUS 回升斜率、BUSPG",
       "U2": "長於 PLP 撐住時間：一定 reset（VBUS 掉到 R3150 −VDET），看重開後 VBUS 回升斜率、BUSPG"}),

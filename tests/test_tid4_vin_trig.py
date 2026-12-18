@@ -94,7 +94,7 @@ def _cap(tpl="SV4", vin="3.3", vbus=None, sim=False, **p_over):
     p = {k: d for k, _l, d, _u, _s in T.FIELDS[tpl]}
     p.update(vin=vin, **p_over)
     cap.cfg = {"arb": {"chans": [{"tpl": tpl, "p": p, "ch": 1}]}, "count": 3, "trig": {"src": "C8", "level": 0.9, "slope": "EITHER"},
-               "chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "IBUS")], "8208HD": [(8, "RSTn")]}}
+               "chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "VSTR")], "8208HD": [(8, "RSTn")]}}
     cap._arb_on = lambda: True
     cap._pm_slots = {"6104B": PM.parse(PM.fixed_rows("6104B", tpl=tpl), "6104B", 4),
                      "8208HD": PM.parse(PM.fixed_rows("8208HD"), "8208HD", 8)}
@@ -341,18 +341,20 @@ class PowerOnFirst(_TbTmp):
         self.assertEqual(cap.psu.sent, [])
 
 
-class Ibus(_TbTmp):
-    def test_c4_ibus_opened_for_tid4_and_closed_after(self):
+class Vstr(_TbTmp):
+    def test_c4_vstr_opened_and_kept_on(self):
+        """0.171（12-18 使用者：「VSTR 要常開，C4 關著就打開，跑完只改回名稱 VSTR」）：0.141 的「Test ID 4／5 打開 IBUS、
+        跑完關回去」拿掉 → 每個 Test ID 都一樣：C4 VSTR 關著就打開、跑完不關"""
         cap = _cap()
         ss = cap.links["slave"]
         cap._slave_names_apply()
         self.assertIn("C4:TRACE ON", ss.sent)
-        self.assertTrue(any("C4（平常 IBUS 關閉）→ 打開給 IBUS（C4 接電流探棒，單位 A），跑完關回去" in x for x in cap.logs), cap.logs)
+        self.assertTrue(any("C4 關著 → 打開給 VSTR" in x for x in cap.logs), cap.logs)
         cap._slave_names_restore()
-        self.assertEqual(ss.sent[-1], "C4:TRACE OFF")
-        other = _cap("SV10")                                                      # 其他 Test ID 照舊（IBUS 平常關閉）
+        self.assertNotIn("C4:TRACE OFF", ss.sent)
+        other = _cap("SV10")                                                      # 其他 Test ID 也一樣常開
         other._slave_names_apply()
-        self.assertNotIn("C4:TRACE ON", other.links["slave"].sent)
+        self.assertIn("C4:TRACE ON", other.links["slave"].sent)
 
 
 class OnceStrict(_TbTmp):

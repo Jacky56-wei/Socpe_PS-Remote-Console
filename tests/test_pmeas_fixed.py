@@ -1,6 +1,6 @@
 # -*- coding: utf-8 -*-
 """2026-12-05 使用者：「CH1–CH11 P measurement 示波器要 mean；CH9/10 要有 rise time、delta time」
-12 CH 編號：8208HD C1–C8 = CH1–CH8、6104B C1–C4 = CH9–CH12（VIN、VBUS、BUSPG、IBUS）。"""
+12 CH 編號：8208HD C1–C8 = CH1–CH8、6104B C1–C4 = CH9–CH12（VIN、VBUS、BUSPG、VSTR；0.171 前 C4 是 IBUS）。"""
 from __future__ import annotations
 
 import csv
@@ -32,7 +32,7 @@ class FixedRowsTest(unittest.TestCase):
                                (6, "DTLEV", 1, 2)])                                                # Δt CH9 → CH10
         self.assertTrue(all(s["where"] == "scope" for s in sl))            # 6104B 上限 P1–P8，都在示波器量
         self.assertEqual((sl[5]["lv1"], sl[5]["lv2"]), (90.0, 90.0))
-        self.assertNotIn(4, [s["ch1"] for s in sl])                        # CH12 IBUS 不量
+        self.assertNotIn(4, [s["ch1"] for s in sl])                        # CH12（C4 VSTR）不佔 P 欄
 
     def test_tid11_vin_width(self):
         """12-10「測試 test id 11 要有 vin 的 on 波形時間 p」→ 6104B P7；0.129（實機 Width 顯示 ---，MAUI 手冊 PACU 表：

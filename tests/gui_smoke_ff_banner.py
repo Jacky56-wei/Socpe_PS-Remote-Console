@@ -169,13 +169,14 @@ class FfBannerGuiTest(unittest.TestCase):
                 if "探棒通道變動" in str(w.cget("text") if "text" in w.keys() else "")]
         self.assertEqual(len(hint), 1)
         self.assertTrue(self._shown(hint[0], 10))
-        self.assertIn("自動打開 C4", hint[0].cget("text"))
+        self.assertIn("自動確認 C4 開著", hint[0].cget("text"))
+        self.assertIn("探棒要夾回 VSTR", hint[0].cget("text"))                     # 0.171：C4 平常量 VSTR
         cfg = a._capture_cfg()
         self.assertIn((4, "PWRDIS"), cfg["chans"]["6104B"])
         self.assertIn("C4 PWRDIS", a._legend())
         a._pick_tpl("SV3")
         self._settle(0.2)
-        self.assertIn((4, "IBUS"), a._capture_cfg()["chans"]["6104B"])
+        self.assertIn((4, "VSTR"), a._capture_cfg()["chans"]["6104B"])             # 0.171：C4 = VSTR
 
 
 if __name__ == "__main__":

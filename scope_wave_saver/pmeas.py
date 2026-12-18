@@ -59,7 +59,8 @@ def default_rows(chs, n=NP):
 
 # 2026-12-05 使用者：「CH1–CH11 P measurement 示波器要 mean；CH9/10 要有 rise time、delta time」
 # 12 CH 編號（同 All in Test 12 CH 通道表）：8208HD C1–C8 = CH1–CH8，6104B C1–C4 = CH9–CH12
-#   → CH1–CH11 = 主 C1–C8（CORE…RSTn）＋輔 C1–C3（VIN、VBUS、BUSPG）量 Mean；CH12（輔 C4 IBUS）不量
+#   → CH1–CH11 = 主 C1–C8（CORE…RSTn）＋輔 C1–C3（VIN、VBUS、BUSPG）量 Mean；CH12（輔 C4：0.171 起 VSTR、Test ID 13 PWRDIS；
+#     之前是 IBUS）不佔 P 欄（6104B P 欄已滿），平均照樣由 PC 從波形算（報告「各訊號平均」有 VSTR）
 #   → CH9 VIN、CH10 VBUS 各量 Rise（10–90 %），再加 Δ Time VIN → VBUS（DeltaTimeAtLevel 90 %／90 %，
 #      斜率 Both；跟 Rail 時序整理表 Δt 用同一個 90 % 門檻）
 CH_BASE = {"8208HD": 0, "6104B": 8}
@@ -111,7 +112,7 @@ GATE_MARGIN_DIV = 0.3     # 觸發點往穩定段多讓 0.3 格（避開觸發�
 GATE_MIN_DIV = 0.5        # 穩態段至少 0.5 格才用 Gate
 GATE_MARGIN_MIN_DIV = 0.1 # 不夠 0.5 格 → 讓開距離縮到 0.1 格
 GATE_LAST_DIV = 0.3       # 還是不到 0.3 格 → 不設 Gate（整個畫面）
-GATE_SPAN_DIV = 2.0       # 穩態段只取 2 格（12-07 實機：輔 6104B 觸發後 +250 ms BUSPG／IBUS 又掉下來，取到右緣會被拉低）
+GATE_SPAN_DIV = 2.0       # 穩態段只取 2 格（12-07 實機：輔 6104B 觸發後 +250 ms BUSPG／IBUS（當時的 C4）又掉下來，取到右緣會被拉低）
 
 
 def trig_div(tdiv, delay):

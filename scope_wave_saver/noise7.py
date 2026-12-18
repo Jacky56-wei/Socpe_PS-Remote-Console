@@ -6,7 +6,8 @@
     1. N6705 供 VIN DC（DUT 一直有電；測試主機開著、在 OS 認到碟）
     2. 注入（vinsv.id7_source；M.2、U.2 同一套頻段）：M.2 兩段都 120 mVpp；
        U.2 ≤ 150 kHz N6705 ARB 正弦 960 mVpp（VIN 為偏移）、150 kHz–20 MHz T3AFG 150 mVpp；> 20 MHz 不注入（N/A）
-    3. 每頻點停留（預設 5 s）→ 兩台示波器 2 ms/div 強制擷取（Idle）→ 讀 11 路（12 路扣 IBUS）波形
+    3. 每頻點停留（預設 5 s）→ 兩台示波器 2 ms/div 強制擷取（Idle）→ 讀 12 路波形（0.171 起輔 C4 = VSTR 也讀、存波形；
+       FFT 照 All in Test Test ID 7 只分析 FFT_SIGS 那 11 路，VSTR 不分析）
        → 0.150（12-17 使用者：「Scopewave 同步 all in test」）：示波器數學通道 F1–F8 = FFT(各路)（畫面看得到）讀回注入頻率處振幅，
          本機 FFT 對照；參數「FFT」填 0 = 只用本機 FFT
        → 每路本機 FFT（Hann 窗、V-peak，同 id7fft.pc_spectrum／analyze）注入頻率處振幅、相對 VIN 衰減 dB、
@@ -137,7 +138,8 @@ def rb_vin(p):
 # 實測：ripple board（J5）→ 線 → DUT VIN 電容 形成 LC 低通（約 18 kHz 起掉），DUT 接著時 100 kHz 以上不可能在 VIN 量到 120 mVpp
 # → 先拔開 DUT，把 ripple out 每個頻點調到 120 mVpp、記下 T3AFG 振幅；接回 DUT 後打同一個振幅，VIN 實測只記錄
 CAL_FROM_DEF = ""        # 0.155：預設不用空載校正（改自動補償 Vpp）；要用才填，例 22K
-CAL_CH = 4               # 輔 6104B C4 夾在 ripple board J5（12-17 接線；通道名稱是 IBUS，不改）
+CAL_CH = 4               # 空載校正：輔 6104B C4（平常量 VSTR）探棒改夾 ripple board J5（12-17 接線）；通道名稱還是 VSTR、不改，
+#                          校正完探棒夾回 VSTR（0.171 以前 C4 叫 IBUS）
 CAL_TOL = 0.05           # 校正目標 ±5 %（工具預設）
 CAL_MAX_V = 0.8          # 校正時 T3AFG 上限：J2 是 50 Ω 對地（設高阻 → 實際一半 ±0.2 V），全疊上去 VIN 最高 3.26＋0.2 V < 3.465 V（＋5 %）
 CAL_SETTLE_S = 0.5
@@ -364,8 +366,9 @@ def freq_line(p):
         fg = f"由 T3AFG 正弦 {f_mv:g} mVpp 經 AC ripple board 疊到 VIN"
         tail = f"> {fmax:g} MHz 不注入（N/A）"
         if cal_mode(p):
-            return (f"空載校正（DUT 要拔開）：T3AFG → ripple board J2，輔 6104B C{CAL_CH} 量 ripple out（J5），每個頻點調到 {f_mv:g} mVpp ±"
-                    f"{CAL_TOL * 100:g} %，記下 T3AFG 振幅（上限 {CAL_MAX_V:g} Vpp）給正式測試用")
+            return (f"空載校正（DUT 要拔開）：T3AFG → ripple board J2，輔 6104B C{CAL_CH}（平常量 VSTR）探棒改夾 ripple out（J5），"
+                    f"每個頻點調到 {f_mv:g} mVpp ±{CAL_TOL * 100:g} %，記下 T3AFG 振幅（上限 {CAL_MAX_V:g} Vpp）給正式測試用；"
+                    f"校正完 C{CAL_CH} 夾回 VSTR")
         if rb_vin(p):
             f0 = cal_from(p)
             if comp_on(p):

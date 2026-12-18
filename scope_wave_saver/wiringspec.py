@@ -9,7 +9,7 @@
    報告版面不動（write_summary 原本就有「測試環境照片」段落）。
 
 所有 Test ID 共用同一套接線（12-10 使用者：「這樣量測環境統一了，差異在 6705 ARB 行為」），
-圖上差在：N6705 哪個通道打什麼（Test ID 13：CH1 DUT VIN DC、CH3 PWRDIS ARB）、輔 6104B C4（平常 IBUS 關閉；Test ID 13 = PWRDIS）。
+圖上差在：N6705 哪個通道打什麼（Test ID 13：CH1 DUT VIN DC、CH3 PWRDIS ARB）、輔 6104B C4（0.171 起平常 VSTR；Test ID 13 = PWRDIS）。
 """
 from __future__ import annotations
 
@@ -129,18 +129,18 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
                         "輔 6104B C1 VIN 量實際注入成分（目標 0.5–1.5 倍外 = 測試環境 ERROR；空載校正的頻點只記錄）"))
     # ---- 兩台示波器：主 8208HD（MASTER，rail＋RSTn）、輔 6104B（SLAVE，VIN／VBUS／BUSPG／C4）
     chans = cfg.get("chans") or {}
-    probe = {"IBUS": "電流探棒", PWRDIS_SIG: "電壓探棒"}
+    probe = {"VSTR": "電壓探棒", PWRDIS_SIG: "電壓探棒", "IBUS": "電流探棒"}
     for model, title in (("8208HD", "8208HD"), ("6104B", "HDO6104B")):
         rows = [(int(c), str(n), probe.get(str(n), "")) for c, n in (chans.get(model) or [(i + 1, x) for i, x in
                                                                                     enumerate(NAMES.get(model, []))])]
         g = W.scope_group(title, addr.get(model, ""), rows)
         if model == "6104B":
             names = {c: n for c, n, _p in rows}
-            if names.get(4) == "IBUS":
-                g["lines"] = [(port, sig, "平常關閉，留給其他 Test ID 量 IBUS" if sig == "IBUS" else note)
+            if names.get(4) == "VSTR":
+                g["lines"] = [(port, sig, "PLP 儲能電壓（約 28–31 V），通道常開" if sig == "VSTR" else note)
                               for port, sig, note in g["lines"]]
             elif names.get(4) == PWRDIS_SIG:
-                g["lines"] = [(port, sig, "Test ID 13：C4 探棒改勾 PWRDIS IO（N6705 CH3）" if sig == PWRDIS_SIG else note)
+                g["lines"] = [(port, sig, "Test ID 13：C4 探棒從 VSTR 改勾 PWRDIS IO（N6705 CH3）" if sig == PWRDIS_SIG else note)
                               for port, sig, note in g["lines"]]
         groups.append(g)
     # ---- USB 繼電器：測試主機 PWR_SW（0.115 起每個 case「OS 關機 → PWR_SW 開機」，PS_ON 不控制）
@@ -179,7 +179,8 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
         notes.insert(0, f"DUT 規格：{ffname}；N6705 直接供 DUT VIN（不經主機板），VIN 標稱 {vin:g} V"
                         + ("；M.2 > 6 V 一律拒絕" if ff == "M2" else ""))
     if tpl == T.PWRDIS:
-        notes.append("輔 6104B C4 平常是 IBUS（關閉）→ Test ID 13 探棒改勾 PWRDIS IO；程式自動打開 C4、名稱＋Label 改 PWRDIS，跑完改回 IBUS（關閉）")
+        notes.append("輔 6104B C4 平常量 VSTR → Test ID 13 探棒改勾 PWRDIS IO；程式自動確認 C4 開著、名稱＋Label 改 PWRDIS，"
+                     "跑完名稱改回 VSTR（通道照開）；探棒要夾回 VSTR")
     if tpl in REV_TIDS:                                  # 0.137：Test ID 12、0.141 Test ID 4 也用這條線
         notes.append(REV_NOTE)
     rows_all = [(int(c), str(n), "") for m in chans for c, n in chans[m]]
@@ -386,10 +387,11 @@ def guide_sections(cfg, relay=None):
     s_ = dict((int(c), n) for c, n in (chans.get("6104B") or [(i + 1, x) for i, x in enumerate(NAMES.get("6104B", []))]))
     sl = [f"C1 {s_.get(1, 'VIN')}（DUT 輸入）、C2 {s_.get(2, 'VBUS')}、C3 {s_.get(3, 'BUSPG')}"]
     if s_.get(4) == PWRDIS_SIG:
-        sl.append("C4 改勾 PWRDIS IO（電壓探棒，N6705 PWRDIS 通道的輸出）；程式自動打開 C4、通道名稱＋Label 改 PWRDIS，"
-                  "跑完自動改回 IBUS（關閉）")
+        sl.append("C4 探棒從 VSTR 改勾 PWRDIS IO（電壓探棒，N6705 PWRDIS 通道的輸出）；程式自動確認 C4 開著、通道名稱＋Label 改 PWRDIS，"
+                  "跑完名稱自動改回 VSTR（通道照開）；探棒要夾回 VSTR")
     else:
-        sl.append("C4 = IBUS（電流探棒）：平常關閉，留給其他 Test ID 量 IBUS；示波器上關著的通道程式不讀")
+        sl.append("C4 = VSTR（電壓探棒，PLP 儲能電壓 U.2 約 28.4 V、M.2 約 31.2 V）：通道常開；開始擷取時刻度看不到 26–33 V → "
+                  "程式自動設 5 V/div、Offset −17 V（畫面 −3～37 V）")
     out.append(("3. 輔示波器 HDO6104B（SLAVE，USB 接中控 PC）", sl))
     out.append(("4. 主 → 輔觸發同步（BNC）",
                 ["8208HD 背板 AUX OUT（Trigger Out）──BNC── 6104B EXT（外部觸發輸入）",

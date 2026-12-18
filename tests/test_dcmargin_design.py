@@ -32,6 +32,10 @@ class DcRef(unittest.TestCase):
             if ref["fallback"]:
                 self.skipTest("沒有 Autotest_tool")
             for rail, v in ref["volt"].items():
+                if rail == "VSTR":                                   # 0.171：JSON 沒有 VSTR，併的是 PLP 儲能設計值
+                    lo, ty, hi = DR.vstr_design(k)
+                    self.assertEqual(tuple(v), (ty, lo, hi), k)
+                    continue
                 self.assertEqual(tuple(v), tuple(DR.DC_FALLBACK[k][rail]), (k, rail))
 
     def test_judge(self):

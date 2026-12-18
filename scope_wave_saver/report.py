@@ -341,7 +341,8 @@ RST_ZOOM_CAP = ("Reset 觸發放大（用示波器存下的波形 CSV 畫，PC �
 
 MARGIN_RE = re.compile(r"([\d.]+)\s*%\s*=\s*([\d.]+)\s*V")
 PF_STYLE = {True: "background:#DAFBE1;color:#1A7F37", False: "background:#FFEBE9;color:#CF222E"}   # UI 狀態色（PASS／FAIL）
-PLP_PG_V = 1.0       # PLP（BUSPG）判定：BUSPG 平均 > 1.0 V = 拉高 = PLP OK（12-04 使用者：「BUSPG OK」；沒量 VSTR）
+PLP_PG_V = 1.0       # PLP（BUSPG）判定：BUSPG 平均 > 1.0 V = 拉高 = PLP OK（12-04 使用者：「BUSPG OK」）；
+#                      0.171 起輔 C4 量 VSTR：數值列在「各訊號平均」與 PLP 實測／spec 對比表，PLP OK 還是看 BUSPG
 
 
 def _is_down(g):
@@ -436,7 +437,8 @@ def _result_html(groups, e, img_src, tname, vin, ch_tbl, unit_head="Test case", 
                       f"<tbody>{''.join(rows)}</tbody></table></div>")
     result = ("<h2>Test Result" + (f" · {e(tname)}" if tname else "") + (f"（VIN 標稱 {e(vin)} V）" if vin else "") + "</h2>"
               + "".join(tables) +
-              "<p class='note'>電壓 = 每次擷取畫面最後 25 % 的平均（穩定值），多次取平均；PLP 用 BUSPG 是否拉高判定（沒量 VSTR）。</p>")
+              "<p class='note'>電壓 = 每次擷取畫面最後 25 % 的平均（穩定值），多次取平均；PLP 用 BUSPG 是否拉高判定"
+              "（VSTR = 輔 C4 PLP 儲能電壓，0.171 起才有，只列數值）。</p>")
     return result + ch_tbl + (wave if wave is not None else _wave_grid(groups, e, img_src))
 
 
@@ -748,7 +750,7 @@ def seq_order_tables(r_head, r_rows, design=None):
     → rail_時序整理.csv（railstat）→ 兩張表，依實測先後排：
       · Power On 順序：Δt 上電（參考 rail＝VIN → 該 rail 到 90 %／邏輯門檻）由小到大＋ Rise time（10→90 %）＋穩態電壓
       · Power Off 順序：Δt 下電（參考 rail 開始掉 → 該 rail 掉到門檻）由小到大＋ Fall time（90→10 %）
-    每格「平均（最小～最大）」ms；參考 rail 排第一（0）；沒量到的排最後寫「—（沒量到）」；電流 rail（IBUS）不排。
+    每格「平均（最小～最大）」ms；參考 rail 排第一（0）；沒量到的排最後寫「—（沒量到）」；電流 rail（舊資料的 IBUS）不排。
     0.139（12-16 使用者：「Sequence rail 量測時 要有 each rail：delta time／rise／fall 表格數據，並增加一欄 design spec 範圍」）：
     design = designref.rail_design(dut)（PJ2／EQ1）→ 兩張表最後多一欄「Design spec 範圍」（上電：電壓、開始（以 CORE 開始為 0）、
     Rise 10–90 % 換算；下電：電壓、設計沒給下電順序／Fall）；設計值只對照、不判"""
@@ -919,13 +921,17 @@ def mp5519_tables(caps, sp=None):
     if hd:
         des = [(h, w) for _l, _v, h, w in hd if h]
         rg = lambda xs, nd: f"{min(xs):.{nd}f}" + (f"–{max(xs):.{nd}f}" if f"{min(xs):.{nd}f}" != f"{max(xs):.{nd}f}" else "")  # noqa: E731
+        why = next((str((p.get("pre") or {}).get("p_why")) for _lab, p in P
+                    if (p.get("pg_fall") or {}).get("plp_end") == "down" and (p.get("pre") or {}).get("p_why")), "")
         spec = (f"設計 typ {rg([h[0] for h, _w in des], 0)}／worst {rg([h[1] for h, _w in des], 0)} ms"
                 f"（負載 {rg([w for _h, w in des], 2)} W）") if des else \
-            f"—（沒有 IBUS 負載電流或 < {DR.PLP_MIN_LOAD_W:g} W，不算設計值）"
+            f"—（{why or f'沒有負載功率或 < {DR.PLP_MIN_LOAD_W:g} W'}，不算設計值）"
         add("PLP 撐住（BUSPG ↓ → PLP 放完）", spec, [(lab, v) for lab, v, _h, _w in hd],
             _cmp_txt(["in" if h and v >= h[1] else ("low" if h else None) for _l, v, h, _w in hd],
                      {"in": "✓ 不短於設計 worst", "low": "⚠ 比設計 worst 短"}),
-            "BUSPG ↓ → VBUS 掉出穩壓（−0.15 V）；設計值用 VIN 掉之前 10 ms 的 VIN × IBUS；" + src["hold"], nd=0, unit="ms")
+            "BUSPG ↓ → VBUS 掉出穩壓（−0.15 V）；設計值的負載 = N6705 VIN 通道讀回電流（VIN 在準位那幾點的中位數）× 輔 VIN"
+            "（0.171 起；之前的資料是 IBUS × VIN）；" + src["hold"], nd=0, unit="ms")
+    _vstr_rows(P, sp, add, rows)                                    # 0.171 VSTR（輔 C4）
     rel_it, settled = [], []
     for lab, p in P:
         for k in ("pg_rise", "pg_back"):
@@ -960,7 +966,126 @@ def mp5519_tables(caps, sp=None):
         tables.append(bo[0])
         if bo[1]:
             kp.append(("", (sp.get("recover") or DR.RECOVER["PJ2"])["kp"], bo[1]))
+    bv = brownout_vstr_table(caps, sp)                                   # 0.171 VSTR 放電最低值、回復時間
+    if bv:
+        tables.append(bv)
     return tables, kp
+
+
+def _vstr_rows(P, sp, add, rows):
+    """0.171（12-18 輔 C4 改量 VSTR；使用者：「然後評估VSTR 在各項目能比對哪些參考資訊」）→ PLP 實測／spec 對比表的 VSTR 列：
+    斷電前 VSTR vs 設計範圍（±1 % R 最差組合）、PLP 放完時 VSTR（只記錄）、儲能電容估算（N6705 負載 × PLP 撐住時間 ÷ VSTR 實測
+    頭尾能量差）vs C_STR 設計（−20 % 容差）、冷開機 VIN → VSTR 到 STRPG ↑ 的時間 vs 設計估算 t_chg"""
+    from . import designref as DR
+    if not sp.get("vstr"):
+        return
+    src = sp.get("src") or {}
+    it = [(lab, float((p.get("pre") or {})["vstr"])) for lab, p in P if (p.get("pre") or {}).get("vstr") is not None]
+    c = _cmp_txt([DR.in_spec(v, sp["vstr"]) for _l, v in it])
+    pg_r = (sp.get("strpg") or (None, None))[1]
+    low = [v for _l, v in it if pg_r and v < pg_r]
+    if low:                                                     # 同 Autotest_tool plpflows：斷電前 STR < STRPG ↑ = 儲能沒充滿
+        c += f"；⚠ {len(low)} 次低於 STRPG ↑ {pg_r:.2f} V（儲能沒充滿就斷電）"
+    add("VSTR（斷電前，PLP 儲能電壓）", _tri_txt(sp["vstr"], 2), it, c,
+        "VIN 開始掉之前 10 ms 的 VSTR 中位數（輔 C4）；" + src.get("vstr", "")
+        + (f"；要高於 STRPG ↑ {pg_r:.2f} V 才算充滿" if pg_r else ""), nd=2)
+    dn = [(lab, p) for lab, p in P if (p.get("pg_fall") or {}).get("plp_end") == "down"
+          and (p.get("pg_fall") or {}).get("vstr_end") is not None]
+    add("VSTR（PLP 放完那一刻）", "—（只記錄：Buck 撐不住 VBUS 時剩下的 VSTR）",
+        [(lab, float(p["pg_fall"]["vstr_end"])) for lab, p in dn], "—",
+        "BUSPG ↓ 之後 VBUS 掉出穩壓那一刻的 VSTR", nd=2)
+    c_uf, kc = float(sp.get("c_uf") or 0.0), float(sp.get("kc") or 0.8)
+    ce = []
+    for lab, p in dn:
+        pr, f = p.get("pre") or {}, p["pg_fall"]
+        x = DR.c_est_uf(pr.get("p_w"), f.get("plp_ms"), pr.get("vstr"), f.get("vstr_end"), sp.get("eff", 88.0))
+        if x:
+            ce.append((lab, x))
+    if c_uf:
+        spec = f"≥ {c_uf * kc:.0f} µF（C_STR {c_uf:g} µF、−{(1 - kc) * 100:.0f} %）"
+        how = ("C = 2·P·t ／（η·(VSTR 斷電前² − VSTR 放完²)）：P = N6705 VIN 讀回負載、t = PLP 撐住時間、η 88 %"
+               "（同 Autotest_tool plpflows C_est 算法，VSTR 用實測頭尾）")
+        if ce:
+            add("儲能電容估算 C_est", spec, ce,
+                _cmp_txt(["in" if v >= c_uf * kc else "low" for _l, v in ce],
+                         {"in": "✓ 不小於設計 −20 %", "low": "⚠ 小於設計 −20 %（電容不足或負載估太大）"}), how, nd=0, unit="µF")
+        elif dn:                                                    # 有 PLP 放完的波形、沒有負載 → 寫原因，不亂算
+            why = next(((p.get("pre") or {}).get("p_why") for _l, p in dn if (p.get("pre") or {}).get("p_why")), "沒有負載功率")
+            rows.append([f"儲能電容估算 C_est（{why}）", spec, "—", "—（沒有負載功率，不算）", how])
+    it = [(lab, float(p["on"]["chg_ms"])) for lab, p in P if (p.get("on") or {}).get("chg_ms") is not None]
+    if sp.get("t_chg_ms") and sp.get("strpg"):
+        add(f"VSTR 充到 STRPG ↑（{sp['strpg'][1]:.2f} V）", f"估算 {sp['t_chg_ms']:.0f} ms", it,
+            _dev_txt([v for _l, v in it], float(sp["t_chg_ms"])).replace("DS 只給 typ", "設計只有估算"),
+            f"冷開機 VIN 過 {sp['uvlo_r'][1]:g} V → VSTR 到 STRPG ↑；" + src.get("t_chg", ""), nd=0, unit="ms")
+
+
+BO_VSTR_HEAD = ["Case", "VSTR 斷電前", "放電最低值（實測）", "設計預期最低（typ／worst）", "回復時間（實測）", "回復（設計估算）",
+                "對比（參考，不判）"]
+
+
+def brownout_vstr_table(caps, sp):
+    """0.171（12-18 使用者：「Test ID 12 Brown-out 加 VSTR 放電最低值、VSTR 回復時間（design spec 有這兩項，之前沒接 VSTR 量不到）」）
+    → 每個 case 一列：VSTR 斷電前、放電最低值（實測）vs 設計預期（N6705 負載 × PLP 供電時間 → ½·C·(V1² − V2²)·η = P·t，
+    C = C_STR typ／× 0.8 worst）、回復時間（VIN 回到 90 % → VSTR 回到斷電前 − max(0.2 V, 2 %)）vs 設計估算（Boost I_chg 0.5 A
+    把 C_STR 從最低充回斷電前）。Test ID 11／12 有 VSTR 的才有；→ table 或 None"""
+    from . import designref as DR
+    jss = [js for js in caps if ((js.get("brownout") or {}).get("vstr") or {}).get("base") is not None
+           and str(_cap_ch(js).get("test_id") or "") in ("11", "12")]
+    if not jss or not sp:
+        return None
+    c_uf, kc, eff, i_chg = (float(sp.get("c_uf") or 0.0), float(sp.get("kc") or 0.8), float(sp.get("eff") or 88.0),
+                            float(sp.get("i_chg") or 0.5))
+    by = {}
+    for js in jss:
+        ch = _cap_ch(js)
+        by.setdefault(f"Case {ch.get('case', '')} {ch.get('case_label') or ''}".strip(), []).append(js)
+    rows = []
+    fmt = lambda xs, nd, u: "—" if not xs else (_vals_txt([("", x) for x in xs], nd, u))   # noqa: E731
+    for lab, its in by.items():
+        base, mn, exp_t, exp_w, rec, rec_d, cmp_, ichg = [], [], [], [], [], [], [], []
+        for js in its:
+            vs = js["brownout"]["vstr"]
+            base.append(float(vs["base"]))
+            mn.append(float(vs["min"]))
+            pre = (js.get("plp") or {}).get("pre") or {}
+            f = (js.get("plp") or {}).get("pg_fall") or {}
+            fell = bool(((js.get("brownout") or {}).get("buspg") or {}).get("fell"))
+            t_sup = f.get("plp_ms") if f.get("plp_end") == "up" else None
+            ty = wo = None
+            if fell and t_sup is not None and c_uf:
+                ty = DR.vstr_after(vs["base"], pre.get("p_w"), t_sup, c_uf, eff)
+                wo = DR.vstr_after(vs["base"], pre.get("p_w"), t_sup, c_uf * kc, eff)
+            if ty is not None and wo is not None:
+                exp_t.append(ty)
+                exp_w.append(wo)
+                cmp_.append("✓ 不低於設計 worst" if vs["min"] >= wo - 0.05 else "⚠ 比設計 worst 低（電容不足或負載變大）")
+            elif not fell:
+                cmp_.append("✓ PLP 沒接手、VSTR 沒放電" if not vs.get("moved") else "⚠ PLP 沒接手 VSTR 卻掉了")
+            elif f.get("plp_end") == "down":
+                cmp_.append("PLP 放完（VSTR 放到底，不比最低值）")
+            elif f.get("plp_end") == "end":
+                cmp_.append("—（畫面結束還在 PLP，量不到供電時間，不算設計預期）")
+            else:
+                cmp_.append("—（" + (pre.get("p_why") or "沒有負載功率或 PLP 供電時間") + "，不算設計預期）")
+            if vs.get("rec_ms") is not None:
+                rec.append(float(vs["rec_ms"]))
+                d = DR.recharge_ms(c_uf, vs["min"], vs["base"], i_chg) if c_uf else None
+                if d is not None:
+                    rec_d.append(d)
+                if vs.get("chg_vpms") and c_uf:                  # 回充平均電流 = C_STR × dV/dt（可回填 Autotest_tool I_chg 估算）
+                    ichg.append(c_uf * 1e-6 * float(vs["chg_vpms"]) * 1e3)
+            elif vs.get("moved"):
+                cmp_.append(vs.get("rec_note") or "畫面內沒回復")
+        cnt = lambda xs: "；".join(f"{x}" + (f" ×{xs.count(x)}" if xs.count(x) > 1 else "") for x in dict.fromkeys(xs))  # noqa: E731
+        rows.append([lab, fmt(base, 2, "V"), fmt(mn, 2, "V"),
+                     ("—" if not exp_t else f"{fmt(exp_t, 2, '')}／{fmt(exp_w, 2, 'V')}".replace(" ／", "／")),
+                     fmt(rec, 1, "ms") + (f"（回充平均 ≈ {fmt(ichg, 2, 'A')} = C_STR × dV/dt）" if ichg else ""),
+                     ("—" if not rec_d else fmt(rec_d, 1, "ms") + f"（I_chg {i_chg:g} A 估算）"), cnt(cmp_) or "—"])
+    if not rows:
+        return None
+    nm = (sp.get("names") or DR.SPEC_NAMES["PJ2"])
+    return (f"Brownout VSTR：放電最低值／回復時間 實測 vs 設計（{nm['ic']}，C_STR {c_uf:g} µF；設計值只當參考）", BO_VSTR_HEAD, rows,
+            {"wrap": {3, 5, 6}})
 
 
 def _bo_case_def(case, vin, cyc=1):
@@ -1907,8 +2032,11 @@ def _key_of_base(tid, label, jss):
         pgt = (f"BUSPG L {lo}" if lo else
                "BUSPG 一直 H" if pg and all(x.get("was_high") and not x.get("fell") for x in pg) else "")
         vd = sorted({x.get("verdict") for x in bo if x.get("verdict")})
+        vs = [x.get("vstr") or {} for x in bo if x.get("dip")]           # 0.171 VSTR 放電最低值、回復時間
+        vmn = _rng([x.get("min") for x in vs], "{:.2f}", "V")
+        vrc = _rng([x.get("rec_ms") for x in vs], "{:.1f}", "ms")
         parts = [(f"VBUS 最低 {mn}" + (f"→反彈 {rb}" if rb else "")) if mn else "", f"{_WC().rise_label(next((x for x in vb if x.get('rise_vpms') is not None), {}))} {sp}" if sp else "", pgt,
-                 "／".join(vd)]
+                 (f"VSTR 最低 {vmn}" + (f"、回復 {vrc}" if vrc else "")) if vmn else "", "／".join(vd)]
         return "｜".join(x for x in parts if x)
     if tid == 13:
         # 0.135（12-15「PWRDIS IOL IOH 是多少」→「要」）：N6705 PWRDIS 通道讀回電流，H／L 各自平均（多輪寫範圍）
@@ -1957,6 +2085,7 @@ _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝
              "VBUS 最低 = dip 後掉到最低、反彈 = 最低點後（VIN 還沒回來）回升到的值、"
              "VBUS 回 3.3 V 斜率（U.2 回 12 V）= VIN 回來後 VBUS 從低點回到標稱的 10–90 % 斜率（V/ms）；"
              "BUSPG L = 拉低到拉回 H 多久；主 RSTn 有掉 = DUT reset（PLP 重開），沒掉 = 直接回復（rebuck）。只記錄不判；"
+             "VSTR 最低 = dip 後 PLP 儲能電壓（輔 C4）放到最低、回復 = VIN 回到 90 % → VSTR 回到 dip 前 − max(0.2 V, 2 %)（0.171 起）；"
              "0.137 起輔 VIN ↓ 觸發 → 6104B AUX OUT ──BNC── 8208HD EXT 一起觸發，兩台時間對齊（主時基跟輔一樣）；"
              "線沒接時改回輔 VIN ↓、主 RSTn ↓ 各自觸發（主有觸發 = DUT reset），兩台時間不對齊。",
          5: "Reset 階梯：BUSPG（PLP IC PG：M.2 MP5519、U.2 SGM41664）轉態那一刻的 VIN = 觸發電壓（↓ 拉 low、↑ 拉 high；"

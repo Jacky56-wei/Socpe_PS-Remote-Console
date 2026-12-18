@@ -211,7 +211,7 @@ class ForcedCaptureTest(unittest.TestCase):
         base = tempfile.mkdtemp()
         n = T.n_sweep(tpl, p)
         chans = {"8208HD": [(i + 1, nm) for i, nm in enumerate(["CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn"])],
-                 "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "IBUS")]}
+                 "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "VSTR")]}
         cfg = dict(count=n, trig_timeout_s=0, base=base, prefix="t", chans=chans, fmt={"png": False, "trc": False, "csv": True,
                    "npz": False, "pm": False}, pm={}, rails=None, seq_on=True, legend="", trig={"src": "C8", "level": 0.9,
                    "slope": slope or T.TID_SLOPE[tpl]}, trig_text="", nvme={}, force_on_miss=force, autoscale_on_miss=force,

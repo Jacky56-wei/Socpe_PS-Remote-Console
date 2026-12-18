@@ -597,10 +597,11 @@ class Capture:
                 pass
             self._restore_master_trig()
             self._pw_i_stop()                                     # 0.135：PWRDIS 電流量測沒收的收掉（量測檔改回）
+            self._vl_stop()                                       # 0.171：N6705 VIN 負載量測沒收的收掉
             try:
-                self._slave_names_restore()                       # 0.117：Test ID 13 的 C4 PWRDIS → 改回 IBUS（關閉）
+                self._slave_names_restore()                       # 0.117：Test ID 13 的 C4 PWRDIS → 0.171 起改回 VSTR（通道照開）
             except Exception as e:  # noqa: BLE001
-                self.log(f"⚠ 輔通道改回 IBUS 失敗：{type(e).__name__}: {e}（下一個 Test ID 開始時會再改一次）")
+                self.log(f"⚠ 輔通道名稱改回 VSTR 失敗：{type(e).__name__}: {e}（下一個 Test ID 開始時會再改一次）")
             if self._host_on_release() is not None:
                 self.log("⏻ 停止時主機還關著 → 開機（背景等主機回來）")
             try:
@@ -634,7 +635,8 @@ class Capture:
 
     def _drop_off_traces(self):
         """12-07 使用者：「slave 我把 IBUS disable」→ 示波器上關掉的通道（Cn:TRACE? = OFF）這次不讀、不存、不畫
-        （以前照樣讀 → 關掉的通道讀不到波形）。讀不到 TRACE? → 照舊讀"""
+        （以前照樣讀 → 關掉的通道讀不到波形）。讀不到 TRACE? → 照舊讀。
+        0.171：輔 C4 改成 VSTR（常開）→ _slave_names_apply 開始時就打開，這裡不會略過 C4"""
         roles = {ln.model: ln for ln in self.links.values()}
         for m, chans in list((self.cfg.get("chans") or {}).items()):
             ln = roles.get(m)
@@ -918,9 +920,11 @@ class Capture:
             except Exception:  # noqa: BLE001
                 top = 0.0
         if top <= 0:
+            from .figs import SEP_V
             units = self.cfg.get("units") or {}
-            vals = [float(np.max(w[1])) for (m, ch), w in waves.items()
-                    if (units.get(m) or {}).get(ch, "V") != "A" and len(w[1])]
+            names = {(m, int(ch)): nm for m, lst in (self.cfg.get("chans") or {}).items() for ch, nm in lst}
+            vals = [float(np.max(w[1])) for (m, ch), w in waves.items()           # 0.171：VSTR 在下面小圖，不撐上面的軸
+                    if (units.get(m) or {}).get(ch, "V") != "A" and names.get((m, ch)) not in SEP_V and len(w[1])]
             top = max(vals) if vals else 1.0
         yl = (-0.2, max(1.0, float(np.ceil(top * 1.1 / 0.5) * 0.5)))
         self.log(f"合併圖固定刻度：時間 {xl[0] * 1e3:.2f}～{xl[1] * 1e3:.2f} ms、電壓 {yl[0]:g}～{yl[1]:g} V" if xl
@@ -1475,6 +1479,35 @@ class Capture:
             except Exception as e:  # noqa: BLE001
                 out.append(f"CH{ch} PWRDIS 設 {level} 失敗：{e}")
         return "；".join(out)
+
+    def _vl_start(self, seq, t_end):
+        """0.171（12-18 使用者：「IBUS 拿掉後沒有負載電流，設計 hold-up 要改寫法（例如讀 N6705 電流），不可以留空或算錯」）：
+        ARB pattern 一開始（*TRG）就背景量 N6705 DUT VIN 通道（= ARB 通道）的 V／I（vinload.Sampler，每 0.2 s，到 pattern 結束）；
+        _plp_events 用 VIN 開始掉之前那個準位的讀回算負載功率。cfg["vin_load"]=False 不量"""
+        from . import vinload as VL
+        self._vl_stop()
+        chs = self._pw_chans()
+        if not chs or getattr(self, "psu", None) is None or not self.cfg.get("vin_load", True):
+            return
+        self._vl = {"seq": seq, "ch": chs[0], "smp": VL.Sampler(self.psu.call, chs[0], t_end + 0.3, self.stop_evt).start()}
+
+    def _vl_stop(self):
+        x = getattr(self, "_vl", None)
+        self._vl = None
+        if x:
+            try:
+                x["smp"].stop()
+            except Exception:  # noqa: BLE001
+                pass
+
+    def _vl_take(self, seq):
+        """這次（seq）的 N6705 VIN 讀回 → (通道, [(t, V, A)], errors)；沒量 → None（收掉背景量測）"""
+        x = getattr(self, "_vl", None)
+        if not x or x.get("seq") != seq:
+            return None
+        self._vl = None
+        x["smp"].stop()
+        return x["ch"], list(x["smp"].samples), list(x["smp"].errors)
 
     def _pw_i_start(self, seq, t_end):
         """0.135（12-15 使用者問「PWRDIS IOL IOH 是多少」→ 規格沒有，「要」實際量）：PWRDIS pattern 一開始（*TRG）
@@ -2566,20 +2599,19 @@ class Capture:
             pass
 
     def _slave_names_apply(self):
-        """0.117（12-10 使用者：「PWRDIS 時候 IBUS 改為勾 PWRDIS IO（CH3）」；21:04「目前 IBUS 是關閉通道的，我想預設給測 PWRDIS
-        再打開用通道名＋Label：PWRDIS，其他時候留給其他 Test ID IBUS 預料用」）：
-        · 這輪輔通道名稱跟預設（rails.NAMES）不一樣（Test ID 13：C4 = PWRDIS）→ 寫進輔示波器（Alias＋Label）
-        · 那個通道在示波器上關著（平常 IBUS 關閉：C4:TRACE OFF）→ 打開（不打開 _drop_off_traces 會略過，PWRDIS 沒波形）
-        改過的名稱記在連線物件 names_set、為了這輪打開的通道記在 trace_forced（連線跨 run 保留）；整輪跑完
-        _slave_names_restore 改回（IBUS＋關閉）。上一輪沒改回（斷線）、這輪是預設 → 這裡也會改回。都是預設、也沒改過 → 不送"""
+        """0.117（12-10 使用者：「PWRDIS 時候 IBUS 改為勾 PWRDIS IO（CH3）」）→ 0.171（12-18 使用者：「6104B 的 CH4 改成
+        VSTR（平常）／PWRDIS（Test ID 13），不再量 IBUS」「VSTR 要常開，C4 關著就打開，跑完只改回名稱 VSTR」）：
+        · 這輪輔通道名稱跟預設（rails.NAMES）不一樣（Test ID 13：C4 = PWRDIS）→ 寫進輔示波器（Alias＋Label）；
+          上一輪沒改回（斷線）、這輪是預設 → 這裡也會改回（names_set 記在連線物件，跨 run 保留）。都是預設、也沒改過 → 不送
+        · C4（VSTR／PWRDIS）在示波器上關著 → 打開（不打開 _drop_off_traces 會略過、沒波形）；跑完不關（VSTR 常開）
+        · C4 的 V/div、Offset 看不到這個訊號 → 設好（autorange.c4_view：VSTR 要看得到約 28–31 V；PWRDIS 0–High）"""
         from . import busname as BN
-        from .rails import NAMES
+        from .rails import NAMES, PWRDIS_SIG, VSTR_SIG
         ss = self.links.get("slave") if isinstance(self.links, dict) else None
         if ss is None or not hasattr(ss, "w"):
             return
         default = {i + 1: n for i, n in enumerate(NAMES.get(ss.model, []))}
         want = {int(c): n for c, n in (self.cfg.get("chans") or {}).get(ss.model, [])}
-        swap = sorted(c for c, n in want.items() if n != default.get(c))      # 這輪換名稱的通道（Test ID 13 的 C4）
         prev = dict(getattr(ss, "names_set", None) or {})
         pairs = [(c, want.get(c, default.get(c))) for c in sorted(set(want) | set(prev))
                  if want.get(c, default.get(c)) != prev.get(c, default.get(c))]
@@ -2589,69 +2621,109 @@ class Capture:
                 BN.set_names(ss.w, None if sim else ss.q, pairs, mode="label" if sim else "both", log=None)
                 ss.names_set = {c: n for c, n in {**prev, **dict(pairs)}.items() if n != default.get(c)}
                 self.log(f"輔 {ss.model} 通道名稱＋Label：" + "、".join(f"C{c} → {n}" for c, n in pairs)
-                         + ("（Test ID 13：C4 探棒改勾 PWRDIS IO（N6705 CH3），不是 IBUS）" if any(n == "PWRDIS" for _c, n in pairs)
+                         + ("（Test ID 13：C4 探棒改勾 PWRDIS IO（N6705 CH3），不是 VSTR）" if any(n == PWRDIS_SIG for _c, n in pairs)
                             else "（改回預設）"))
             except Disconnected:
                 raise
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 輔通道名稱寫入失敗：{type(e).__name__}: {e}（存檔名稱照這輪設定，只有示波器畫面上的名稱沒改）")
-        # 0.141（12-16 使用者：「IBUS：這是接線，6104B C4 接電流探棒。程式只要把通道名稱和單位加上去」）：
-        # 實機 Test ID 4／5 C4 IBUS 在示波器上關著 → 這輪打開（名稱 IBUS、單位 A 本來就有），跑完關回去（平常留給其他 Test ID）
-        if self._strict():
-            swap = swap + [c for c, n in sorted(want.items()) if n == "IBUS" and c not in swap]
-        forced = dict(getattr(ss, "trace_forced", None) or {})
-        for c in sorted(c for c in forced if c not in swap):                  # 上一輪為了 PWRDIS 打開、沒關回去 → 關
-            try:
-                ss.w(f"C{c}:TRACE OFF")
-                forced.pop(c, None)
-                self.log(f"輔 {ss.model} C{c} 關回去（平常 {default.get(c, '')} 關閉，留給其他 Test ID）")
-            except Disconnected:
-                raise
-            except Exception as e:  # noqa: BLE001
-                self.log(f"⚠ 輔 C{c} 關閉失敗：{type(e).__name__}: {e}")
-        for c in swap:
+        ss.trace_forced = {}                                  # 0.171：不再「跑完關回去」（0.117–0.170 的記錄清掉，不送 TRACE OFF）
+        for c in sorted(c for c, n in want.items() if n in (VSTR_SIG, PWRDIS_SIG)):
             try:
                 if not _trace_off(ss.q(f"C{c}:TRACE?")):
                     continue
                 ss.w(f"C{c}:TRACE ON")
                 ok = not _trace_off(ss.q(f"C{c}:TRACE?"))
-                if ok:
-                    forced[c] = True
-                self.log(f"輔 {ss.model} C{c}（平常 {default.get(c, '')} 關閉）→ 打開給 {want[c]}"
-                         + ("（C4 接電流探棒，單位 A）" if want[c] == "IBUS" else "")
-                         + ("，跑完關回去" if ok else "：⚠ 讀回還是 OFF，請到示波器上手動打開"))
+                self.log(f"輔 {ss.model} C{c} 關著 → 打開給 {want[c]}（{'VSTR 常開，跑完不關' if want[c] == VSTR_SIG else '跑完不關'}）"
+                         + ("" if ok else "：⚠ 讀回還是 OFF，請到示波器上手動打開"))
             except Disconnected:
                 raise
             except Exception as e:  # noqa: BLE001
                 self.log(f"⚠ 輔 C{c} 打開失敗：{type(e).__name__}: {e}（示波器上關著的話這輪讀不到 {want[c]}）")
-        ss.trace_forced = forced
+        self._c4_view(ss, want)
+
+    def _c4_view(self, ss, want):
+        """0.171（12-18 使用者：「設定 V/div 與 Offset，要看得到約 28–31 V」）：輔 VSTR／PWRDIS 通道開始時讀 V/div、Offset，
+        看不到這個訊號 → 設 autorange.c4_view 的刻度（VSTR 5 V/div、畫面 −3～37 V；PWRDIS 1 V/div），寫完讀回；看得到 → 不動
+        （使用者自己調的照他的）。Test ID 7 空載校正（C4 探棒改夾 ripple board J5）→ 不動"""
+        from . import autorange as AR
+        from . import settings as ST
+        from .rails import PWRDIS_SIG, VSTR_SIG
+        chs = {c: n for c, n in want.items() if n in (VSTR_SIG, PWRDIS_SIG)}
+        if not chs or not self.cfg.get("c4_view", True):
+            return
+        if self._noise7():
+            try:
+                from . import noise7 as NZ
+                if NZ.cal_mode((((self.cfg.get("arb") or {}).get("chans") or [{}])[0]).get("p") or {}):
+                    self.log(f"Test ID 7 空載校正：輔 C{NZ.CAL_CH} 探棒夾 ripple board J5 → V/div 不動（校正完探棒夾回 VSTR）")
+                    return
+            except Exception:  # noqa: BLE001
+                pass
+        units = (self.cfg.get("units") or {}).get(ss.model) or {}
+        try:
+            cur = {int(r["ch"]): r for r in ST.read_vdiv(ss.q, ss.model, units)}
+        except Disconnected:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 輔 {ss.model} V/div 讀不到（C4 刻度不檢查）：{type(e).__name__}: {e}")
+            return
+        hv = None
+        if PWRDIS_SIG in chs.values():
+            try:
+                hv = float(str((((self.cfg.get("arb") or {}).get("chans") or [{}])[0].get("p") or {}).get("hv") or 3.3)
+                           .lower().replace("v", "").strip())
+            except (TypeError, ValueError):
+                hv = 3.3
+        rows, msg = [], []
+        for c, nm in sorted(chs.items()):
+            r = cur.get(c) or {}
+            plan = AR.c4_view(nm, r.get("vdiv"), r.get("offset"), hv=hv)
+            if not plan:
+                continue
+            rows.append({"ch": c, "vdiv": plan["vdiv"], "offset": plan["offset"]})
+            msg.append(f"C{c} {nm}：{AR.fmt_v(r.get('vdiv'))}V/div、Offset {r.get('offset') if r.get('offset') is not None else '?'} V"
+                       f" → {AR.fmt_v(plan['vdiv'])}V/div、Offset {plan['offset']:g} V（{plan['why']}）")
+        if not rows:
+            return
+        try:
+            bad = ST.write_vdiv(ss.w, ss.q, ss.model, rows, units)
+            rb = ST.read_vdiv(ss.q, ss.model, units)
+        except Disconnected:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.log(f"⚠ 輔 {ss.model} C4 刻度設定失敗：{type(e).__name__}: {e}")
+            return
+        self.log(f"輔 {ss.model} " + "；".join(msg) + (f"；⚠ 讀回不符：{'；'.join(bad[:3])}" if bad else ""))
+        # GUI 記的「最後 V/div」（vhold：Auto scale 基準、強制擷取後還原用）也要換成新的，不然強制擷取後會被改回舊刻度
+        new = {int(r["ch"]): r for r in rb if r.get("vdiv")}
+        hold = (self.cfg.get("vhold") or {}).get(ss.model)
+        if hold:
+            self.cfg["vhold"][ss.model] = [dict(new.get(int(r["ch"]), r)) if int(r["ch"]) in {x["ch"] for x in rows} else r
+                                           for r in hold]
+        emit = getattr(self, "emit", None)
+        if callable(emit):
+            emit("vdiv", {"model": ss.model, "rows": rb, "auto": [x["ch"] for x in rows]})
 
     def _slave_names_restore(self):
-        """0.117（12-10 使用者：PWRDIS 測完「其他時候留給其他 Test ID IBUS 預料用」）：整輪跑完（finally）把這輪為了 Test ID 13
-        改的輔通道改回預設（C4 → IBUS 名稱＋Label），為了 PWRDIS 打開的通道關回去（TRACE OFF）；沒改過 → 不送"""
+        """0.117：整輪跑完（finally）把這輪為了 Test ID 13 改的輔通道名稱改回預設；沒改過 → 不送。
+        0.171（12-18 使用者：「跑完只改回名稱 VSTR」）：C4 名稱＋Label 改回 VSTR、通道照開（不送 TRACE OFF）；探棒要夾回 VSTR"""
         from . import busname as BN
         from .rails import NAMES
         ss = self.links.get("slave") if isinstance(self.links, dict) else None
         if ss is None or not hasattr(ss, "w"):
             return
         prev = dict(getattr(ss, "names_set", None) or {})
-        forced = dict(getattr(ss, "trace_forced", None) or {})
-        if not prev and not forced:
+        ss.trace_forced = {}
+        if not prev:
             return
         default = {i + 1: n for i, n in enumerate(NAMES.get(ss.model, []))}
         sim = bool(getattr(getattr(ss, "dev", None), "sim", False))
-        msg = []
-        if prev:
-            pairs = [(c, default.get(c, "")) for c in sorted(prev)]
-            BN.set_names(ss.w, None if sim else ss.q, pairs, mode="label" if sim else "both", log=None)
-            ss.names_set = {}
-            msg.append("名稱＋Label " + "、".join(f"C{c} → {n}" for c, n in pairs))
-        if forced:
-            for c in sorted(forced):
-                ss.w(f"C{c}:TRACE OFF")
-            ss.trace_forced = {}
-            msg.append("關閉 " + "、".join(f"C{c}" for c in sorted(forced)))
-        self.log(f"輔 {ss.model} 通道改回預設：{'；'.join(msg)}（IBUS 留給其他 Test ID）")
+        pairs = [(c, default.get(c, "")) for c in sorted(prev)]
+        BN.set_names(ss.w, None if sim else ss.q, pairs, mode="label" if sim else "both", log=None)
+        ss.names_set = {}
+        self.log(f"輔 {ss.model} 通道名稱＋Label 改回預設：" + "、".join(f"C{c} → {n}" for c, n in pairs)
+                 + "（通道照開；C4 探棒要夾回 VSTR）")
 
     def _std_slave_timebase(self):
         """12-08 使用者：「我有調到 6104 水平，跑 margin 要調回來正確」→ Test ID 10 開始前輔 6104B 時基一律設成標準值
@@ -3623,13 +3695,13 @@ class Capture:
         if tpl not in ("SV11", "SV12") or not s_ok:          # 0.128 Test ID 11 = VIN OFF t 後回到 VIN（掉到 0 V 的 dip）
             return None
         nm_ = "brownout" if tpl == "SV12" else "Test ID 11 ON-OFF-ON"
-        w = self._slave_named(waves, ("VIN", "VBUS", "BUSPG"))
+        w = self._slave_named(waves, ("VIN", "VBUS", "BUSPG", "VSTR"))
         if "VIN" not in w:
             return None
         t, vin = w["VIN"]
+        same = lambda k: w[k][1] if k in w and len(w[k][1]) == len(vin) else None   # noqa: E731
         try:
-            r = WC.brownout(t, vin, w["VBUS"][1] if "VBUS" in w and len(w["VBUS"][1]) == len(vin) else None,
-                            w["BUSPG"][1] if "BUSPG" in w and len(w["BUSPG"][1]) == len(vin) else None)
+            r = WC.brownout(t, vin, same("VBUS"), same("BUSPG"), vstr=same("VSTR"))   # 0.171：加 VSTR 放電最低值、回復時間
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 第 {seq} 次 {nm_} 分析失敗：{type(e).__name__}: {e}")
             return None
@@ -3672,6 +3744,12 @@ class Capture:
                                               f"dip 後 {f(pg.get('fall_ms'), 2)} ms 拉低"
                                               + (f"、VIN 回升後 {f(pg.get('rise_ms'), 1)} ms 拉高（L {f(pg.get('low_ms'), 1)} ms）"
                                                  if pg.get("back") else "、畫面內沒拉回 H")))
+        vs = r.get("vstr") or {}
+        if vs:                                                   # 0.171 VSTR 放電最低值、回復時間
+            self.log(f"第 {seq} 次 VSTR：dip 前 {f(vs.get('base'), 2)} V → 最低 {f(vs.get('min'), 2)} V"
+                     f"（dip 後 {f(vs.get('t_min_ms'), 1)} ms，掉 {f(vs.get('drop'), 2)} V）"
+                     + (f"；VIN 回來後 {f(vs.get('rec_ms'), 1)} ms 回到 {f(vs.get('thr'), 2)} V（回復時間）"
+                        if vs.get("rec_ms") is not None else f"；{vs.get('rec_note') or '沒有回復時間'}"))
         return r
 
     def _half_case(self, seq):
@@ -3838,11 +3916,15 @@ class Capture:
             return None
 
     def _plp_events(self, seq, waves, s_ok):
-        """0.116（12-10 使用者：「這個可以跟 MP5519 design spec 弄一個表格實測／spec 對比」）→ 輔 VIN／VBUS／BUSPG／IBUS 的
+        """0.116（12-10 使用者：「這個可以跟 MP5519 design spec 弄一個表格實測／spec 對比」）→ 輔 VIN／VBUS／BUSPG 的
         PLP IC 實測點（wavecheck.plp_events；同一台示波器，不受主／輔對不對齊影響）＋ log 對 spec（designref.plp_spec）。
-        0.117：M.2 → PJ2 MP5519、U.2 → EQ1 SGM41664。沒有 ARB Test ID 參數或輔沒觸發 → None"""
+        0.117：M.2 → PJ2 MP5519、U.2 → EQ1 SGM41664。沒有 ARB Test ID 參數或輔沒觸發 → None
+        0.171（12-18 輔 C4 改量 VSTR、不量 IBUS）：加 VSTR（斷電前、PLP 結束時、冷開機充到 STRPG ↑ 的時間）；
+        設計 hold-up 的負載功率改用 N6705 VIN 通道讀回（_vl_start／vinload.load_w × 示波器 VIN），讀不到寫原因（pre["p_why"]）"""
         from . import designref as DR
+        from . import vinload as VL
         from . import wavecheck as WC
+        vl = self._vl_take(seq)                                   # 0.171：這次 pattern 的 N6705 VIN 讀回（收掉背景量測）
         if not s_ok or not self._arb_on():
             return None
         try:
@@ -3852,7 +3934,7 @@ class Capture:
         sp = DR.plp_spec(vn) if vn else None
         if sp is None:
             return None
-        w = self._slave_named(waves, ("VIN", "VBUS", "BUSPG", "IBUS"))
+        w = self._slave_named(waves, ("VIN", "VBUS", "BUSPG", "VSTR"))
         if "VIN" not in w or "VBUS" not in w:
             return None
         t, vin = w["VIN"]
@@ -3861,13 +3943,29 @@ class Capture:
         def same(k):
             return w[k][1] if k in w and len(w[k][1]) == n else None
         try:
-            r = WC.plp_events(t, vin, same("VBUS"), same("BUSPG"), same("IBUS"), uvlo_v=sp["uvlo_r"][1],
-                              uvlo_span=DR.uvlo_span(sp))
+            r = WC.plp_events(t, vin, same("VBUS"), same("BUSPG"), same("VSTR"), uvlo_v=sp["uvlo_r"][1],
+                              uvlo_span=DR.uvlo_span(sp), vstr_full=(sp.get("strpg") or (None, None))[1])
         except Exception as e:  # noqa: BLE001
             self.log(f"⚠ 第 {seq} 次 {sp['names']['ic']} 分析失敗：{type(e).__name__}: {e}")
             return None
         if not r:
             return None
+        pre = r.get("pre")
+        if pre is not None:                                       # 0.171：負載功率 = N6705 VIN 讀回 × 示波器 VIN
+            if vl is None:
+                pre["p_why"] = "這次沒有 N6705 VIN 讀回（沒有 ARB 通道／N6705 沒連線）"
+            else:
+                ch, smp, errs = vl
+                ld = VL.load_w(smp, pre.get("vin"), DR.PLP_MIN_LOAD_W)
+                pre.update({"p_src": f"N6705 CH{ch}", "i_n6705": ld.get("i_a"), "n_n6705": ld.get("n"),
+                            "n_all_n6705": ld.get("n_all")})
+                if ld.get("p_w") is not None:
+                    pre["p_w"] = ld["p_w"]
+                else:
+                    pre["p_why"] = ld.get("why") or "N6705 沒讀到負載電流"
+                if errs:
+                    pre["p_err"] = "；".join(errs)
+                self.log(f"第 {seq} 次 PLP 負載功率：{VL.text(ld)}" + (f"（⚠ {'；'.join(errs)}）" if errs else ""))
         mk = {"in": "✓", "high": "⚠ 偏高", "low": "⚠ 偏低"}
         rg = lambda x: f"{x[0]:.3f}–{x[2]:.3f} V"                  # noqa: E731
         parts = []
@@ -3897,6 +3995,18 @@ class Capture:
                 hd = sp["hold"]((r.get("pre") or {}).get("p_w")) if f.get("plp_end") == "down" else None
                 parts.append(f"{f['plp_ms']:.0f} ms 後{end}" + (f"（負載 {r['pre']['p_w']:.2f} W 設計撐住 typ {hd[0]:g}／worst {hd[1]:g} ms）"
                                                                if hd else ""))
+        pr = r.get("pre") or {}
+        if pr.get("vstr") is not None and sp.get("vstr"):                # 0.171 VSTR
+            parts.append(f"斷電前 VSTR {pr['vstr']:.2f} V（設計 {rg(sp['vstr'])} {mk[DR.in_spec(pr['vstr'], sp['vstr'])]}）")
+        if f.get("vstr_end") is not None:
+            parts.append(f"PLP 結束時 VSTR {f['vstr_end']:.2f} V")
+            ce = DR.c_est_uf(pr.get("p_w"), f.get("plp_ms"), pr.get("vstr"), f.get("vstr_end"), sp.get("eff", 88.0)) \
+                if f.get("plp_end") == "down" else None
+            if ce:
+                parts.append(f"儲能電容估算 {ce:.0f} µF（設計 {sp.get('c_uf', 0):g} µF）")
+        if (on.get("chg_ms") is not None) and sp.get("strpg"):
+            parts.append(f"VIN 過 {sp['uvlo_r'][1]:g} V → VSTR 到 STRPG ↑ {sp['strpg'][1]:.2f} V 花 {on['chg_ms']:.0f} ms"
+                         f"（設計估算 {sp.get('t_chg_ms', 0):.0f} ms）")
         if parts:
             self.log(f"第 {seq} 次 {nm_['ic']}：" + "、".join(parts))
         return r
@@ -4225,6 +4335,8 @@ class Capture:
                     self._pw["t_end"] = t_go + dur
                     self._pw_i_start(seq, t_go + dur)               # 0.135：pattern 跑的時候背景量 PWRDIS 通道電流
                     tmo = min(tmo, max(5.0, float(c.get("pw_trig_s") or 0) or (dur + 1.0)))
+                else:
+                    self._vl_start(seq, t_go + dur)                 # 0.171：pattern 跑的時候背景量 N6705 VIN 電流（PLP 負載功率）
                 hit = wait_trig(ms, tmo, self.stop_evt)
                 if hit:
                     break

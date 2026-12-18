@@ -37,17 +37,18 @@ def _power_on():
     vin = np.interp(t, [-1, 0, 0.001, 1], [0, 0, 3.3, 3.3])
     ts = 0.001 * 2.5 / 3.3 + 0.00325
     vbus = np.interp(t, [-1, ts, ts + 0.0015, 1], [0, 0, 3.29, 3.29])
-    return t, vin, vbus, np.where(vbus >= 3.05, 1.8, 0.0), np.where(t > ts, 0.4, 0.0)
+    return t, vin, vbus, np.where(vbus >= 3.05, 1.8, 0.0), np.clip((t - ts - 0.0015) * 1e3 * 0.15, 0.0, 31.2)   # 0.171：C4 VSTR
 
 
 def _power_off():
     """Rail Sequence Power Off：VIN 1 ms 3.3 → 0；VBUS 跟著 VIN 掉到 2.82 V（BUSPG ↓）、下衝 2.75 V、1 ms 後穩在 2.91 V、
-    撐到 180 ms 放完、5 ms 垮到 0；掉之前負載 0.45 A"""
+    撐到 180 ms 放完、5 ms 垮到 0；0.171 起 C4 = VSTR：31.2 V，BUSPG ↓ 後放電（180 ms 到 2.9 V）"""
     t = np.linspace(-0.05, 0.4, 450001)
     vin = np.interp(t, [-1, 0, 0.001, 1], [3.3, 3.3, 0, 0])
     td = (3.29 - 2.82) / 3.3 * 0.001
     vbus = np.interp(t, [-1, 0, td, td + 0.0003, td + 0.001, 0.18, 0.185, 1], [3.29, 3.29, 2.82, 2.75, 2.91, 2.91, 0, 0])
-    return t, vin, vbus, np.where(t > td, 0.0, 1.8), np.where(t < 0, 0.45, 0.0)
+    vs = np.where(t < td, 31.2, np.sqrt(np.clip(31.2 ** 2 - (31.2 ** 2 - 2.9 ** 2) / 0.18 * (t - td), 2.9 ** 2, None)))
+    return t, vin, vbus, np.where(t > td, 0.0, 1.8), vs
 
 
 # Brownout 3 ms dip 到 2.5 V，rebuck（QPOR = 00）：VIN 一回來 VBUS 就接回
@@ -82,9 +83,12 @@ class PlpEventsTest(unittest.TestCase):
         self.assertFalse(DR.tpor_ok(r["on"], {"tpor_ms": 3.4}))                # 200 ms 斜坡爬過 2.4–2.6 V 要 12 ms → 不比
 
     def test_power_off_plp_hold(self):
-        t, vin, vbus, pg, ib = _power_off()
-        r = WC.plp_events(t, vin, vbus, pg, ib)
-        self.assertAlmostEqual(r["pre"]["p_w"], 3.3 * 0.45, delta=0.01)
+        t, vin, vbus, pg, vs = _power_off()
+        r = WC.plp_events(t, vin, vbus, pg, vs)
+        self.assertNotIn("p_w", r["pre"])                                     # 0.171：負載改由 capture 用 N6705 讀回
+        self.assertAlmostEqual(r["pre"]["vin"], 3.3, delta=0.01)
+        self.assertAlmostEqual(r["pre"]["vstr"], 31.2, delta=0.01)
+        self.assertAlmostEqual(r["pg_fall"]["vstr_end"], 2.9, delta=0.3)
         f = r["pg_fall"]
         self.assertAlmostEqual(f["vbus"], 2.82, delta=0.02)
         self.assertAlmostEqual(f["vbus_min"], 2.75, delta=0.01)
@@ -140,7 +144,7 @@ class PlpSpecTest(unittest.TestCase):
         self.assertAlmostEqual(ty, fb["hold_ref"][1], delta=0.2)
         self.assertAlmostEqual(wo, fb["hold_ref"][2], delta=0.2)
         self.assertIsNone(sp["hold"](0))
-        self.assertIsNone(sp["hold"](0.1))                                     # IBUS 沒接（探棒零點）→ 不算
+        self.assertIsNone(sp["hold"](0.1))                                     # 負載 < 0.3 W（N6705 讀到零點）→ 不算
         self.assertEqual(sp["qpor"], "01")
         # 0.119（12-11「Reset 量測 eq1 是跟著 vbus」）：RT5147 AVIN 接 VBUS → PJ2 也看 VBUS；SYSMON 範圍寬 → 不比延遲
         self.assertEqual((sp["dut"], sp["names"]["ic"], sp["rst_node"], sp["rst_delay_ms"]), ("PJ2", "MP5519", "VBUS", None))
@@ -416,7 +420,7 @@ class BrownoutCaseTableTest(unittest.TestCase):
         self.assertEqual(r[4], "✓ 接手；符合 SYS[5]=0（續 Buck 到放完）")
         self.assertEqual(rows["Case 8 Dip 7.5V 10ms"][1], "7.50 V × 10 ms")
         self.assertEqual(rows["Case 8 Dip 7.5V 10ms"][4], "✓ 接手；符合 SYS[5]=1（VIN 回來就接回）")
-        self.assertIn("≥ 設計撐住 typ 26 ms", rows["Case 9 Dip 7.5V 300ms"][2])
+        self.assertIn("≥ 設計撐住 typ 20 ms", rows["Case 9 Dip 7.5V 300ms"][2])   # 0.171：VSTR 28.43 V（FBS 30.1k）→ 3 A 約 14–20 ms
         self.assertIn(("", "Brownout SYS[5] 判讀", "VIN 在撐住時間內回來的 dip：reset 1 次、沒 reset 1 次（SYS[5] 行為不一致，看各 case）"), kp)
 
     def test_qpor_00_rebuck(self):
@@ -451,8 +455,8 @@ def _cap(tpl, p=None, slave=None):
     cap = C.Capture.__new__(C.Capture)
     cap.links = {"master": _Ln("8208HD"), "slave": slave or _Ln("6104B")}
     cap.cfg = {"arb": {"chans": [{"tpl": tpl, "p": p or {"vin": "3.3"}, "ch": 1}]},
-               "chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "IBUS")], "8208HD": [(8, "RSTn")]},
-               "units": {"6104B": {4: "A"}}}
+               "chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "VSTR")], "8208HD": [(8, "RSTn")]},
+               "units": {}}
     cap._arb_on = lambda: True
     cap.logs = []
     cap.log = cap.logs.append
@@ -462,9 +466,12 @@ def _cap(tpl, p=None, slave=None):
 @unittest.skipUnless(HAVE_TOOL, "需要 Autotest_tool（U2_TOOL_DIR）")
 class CaptureHookTest(unittest.TestCase):
     def test_power_off_log(self):
-        t, vin, vbus, pg, ib = _power_off()
-        w = {("6104B", 1): (t, vin), ("6104B", 2): (t, vbus), ("6104B", 3): (t, pg), ("6104B", 4): (t, ib)}
+        t, vin, vbus, pg, vs = _power_off()
+        w = {("6104B", 1): (t, vin), ("6104B", 2): (t, vbus), ("6104B", 3): (t, pg), ("6104B", 4): (t, vs)}
         cap = _cap("SV4")
+        smp = type("S", (), {"samples": [(0.1, 3.3, 0.45), (0.3, 3.31, 0.45), (0.5, 3.3, 0.45)], "errors": [],
+                              "stop": lambda self: None})()
+        cap._vl = {"seq": 2, "ch": 1, "smp": smp}                                # 0.171：負載 = N6705 VIN 讀回 × VIN
         r = cap._plp_events(2, w, True)
         self.assertEqual(r["pg_fall"]["plp_end"], "down")
         txt = "\n".join(cap.logs)

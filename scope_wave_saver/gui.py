@@ -1577,9 +1577,9 @@ class WaveSaverUI(tk.Tk):
                 "每個 case：主機在 Start 準位開好機 → arm → 跑 pattern（擷取第一個觸發）→ 跑完重開主機（OS 關機 → PWR_SW 開機，PWRDIS L）"
                 "認碟 = 結果；重開時主機關著那段 DUT VIN 先放電到 0 V，按下開機那一刻才上電。\n"
                 "觸發：pattern 期間 VIN 不會動 → ③ 主觸發改 RSTn 或 VBUS（PWRDIS H 時掉下來）；I/O Run／Verify 本工具不跑（略過）。\n"
-                "⚠ 探棒通道變動：輔 6104B C4 平常是 IBUS（目前關閉，留給其他 Test ID 量 IBUS）→ 跑 Test ID 13 時 C4 探棒改勾 "
-                "PWRDIS IO（N6705 CH3 輸出，用電壓探棒）；程式自動打開 C4、通道名稱＋Label 改 PWRDIS、單位 V。"
-                "跑完自動改回 IBUS（關閉）；之後要量 IBUS 再把電流探棒接回 C4。"))
+                "⚠ 探棒通道變動：輔 6104B C4 平常量 VSTR（PLP 儲能電壓，電壓探棒）→ 跑 Test ID 13 時 C4 探棒改勾 "
+                "PWRDIS IO（N6705 CH3 輸出）；程式自動確認 C4 開著、通道名稱＋Label 改 PWRDIS、刻度看得到 0–High。"
+                "跑完名稱自動改回 VSTR（通道照開）；探棒要夾回 VSTR。"))
             lb.grid(row=(len(T.FIELDS.get(tpl, [])) + 3) // 4 * 2, column=0, columnspan=4, sticky="w", pady=(2, 4))
         lb = getattr(self, "lb_n7", None)              # 0.144 Test ID 7：注入來源（依 VIN 自動分 M.2／U.2）＋ ripple board ＋ 接線提醒
         if lb is not None:                             # 只建一次（參數格每次切 Test ID 會重建，說明列不跟著建，免得 autowrap 綁到舊的）

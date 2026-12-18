@@ -176,8 +176,8 @@ def _cap(tpl, p=None):
     cap = C.Capture.__new__(C.Capture)
     cap.links = {"master": _Ln("8208HD"), "slave": _Ln("6104B")}
     cap.cfg = {"arb": {"chans": [{"tpl": tpl, "p": p or {"vin": "3.3"}, "ch": 1}]},
-               "chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "IBUS")], "8208HD": [(8, "RSTn")]},
-               "units": {"6104B": {4: "A"}}}
+               "chans": {"6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "VSTR")], "8208HD": [(8, "RSTn")]},
+               "units": {}}
     cap._arb_on = lambda: True
     cap.logs = []
     cap.log = cap.logs.append
@@ -433,8 +433,8 @@ class Tid12FlowTest(unittest.TestCase):
             assert ln.wait_up(timeout=10)
         cfg = dict(count=1, trig_timeout_s=0, base=tempfile.mkdtemp(), prefix="bo",
                    chans={"8208HD": [(i + 1, n) for i, n in enumerate(["CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn"])],
-                          "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "IBUS")]},
-                   units={"6104B": {4: "A"}}, fmt={"png": True, "trc": False, "csv": False, "npz": False}, legend="",
+                          "6104B": [(1, "VIN"), (2, "VBUS"), (3, "BUSPG"), (4, "VSTR")]},
+                   units={}, fmt={"png": True, "trc": False, "csv": False, "npz": False}, legend="",
                    trig={"src": "C8", "level": 0.9, "slope": "NEG"}, trig_text="", force_on_miss=True,
                    autoscale_on_miss=False, autoscale={}, html=False,
                    arb={"chans": [{"ch": 3, "label": "CH3", "tpl": "SV12", "p": {"vin": "3.3", "pat": "7", "cyc": "10"}}],

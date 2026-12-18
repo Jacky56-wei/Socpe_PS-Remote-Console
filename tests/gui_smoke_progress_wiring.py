@@ -104,7 +104,8 @@ class ProgressWiringGuiTest(unittest.TestCase):
         self.assertGreater(win.txt.winfo_height(), 100)
         txt = win.txt.get("1.0", "end")
         for t in ("1. N6705C 供電", "2. 主示波器 8208HD", "3. 輔示波器 HDO6104B", "4. 主 → 輔觸發同步（BNC）",
-                  "5. USB 繼電器", "6. 測試主機", "7. 實拍照片與報告", "C4 改勾 PWRDIS IO", "加入實測環境圖"):
+                  "5. USB 繼電器", "6. 測試主機", "7. 實拍照片與報告", "C4 探棒從 VSTR 改勾 PWRDIS IO", "探棒要夾回 VSTR",
+                  "加入實測環境圖"):
             self.assertIn(t, txt, t)
         self.assertIn("Test ID 13", win.title())
         win.destroy()

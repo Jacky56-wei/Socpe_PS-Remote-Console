@@ -39,13 +39,14 @@ class SpecTest(unittest.TestCase):
         g = {x["name"]: x for x in sp["groups"]}
         self.assertEqual([l[0] for l in g["N6705C"]["lines"]], ["CH1 +", "CH1 −", "CH3 +", "CH3 −"])
         self.assertIn("PWRDIS ARB", g["N6705C"]["lines"][2][2])
-        self.assertIn(("CH4（電壓探棒）", "PWRDIS", "Test ID 13：C4 探棒改勾 PWRDIS IO（N6705 CH3）"), g["示波器 HDO6104B"]["lines"])
+        self.assertIn(("CH4（電壓探棒）", "PWRDIS", "Test ID 13：C4 探棒從 VSTR 改勾 PWRDIS IO（N6705 CH3）"),
+                      g["示波器 HDO6104B"]["lines"])
         self.assertIn("USB 繼電器", g)
-        self.assertTrue(any("跑完改回 IBUS（關閉）" in n for n in sp["notes"]))
+        self.assertTrue(any("跑完名稱改回 VSTR（通道照開）" in n for n in sp["notes"]))
         sp12 = WS.build_spec(_cfg("SV12", 10))
         g12 = {x["name"]: x for x in sp12["groups"]}
         self.assertEqual([l[0] for l in g12["N6705C"]["lines"]], ["CH1 +", "CH1 −"])
-        self.assertIn(("CH4（電流探棒）", "IBUS", "平常關閉，留給其他 Test ID 量 IBUS"), g12["示波器 HDO6104B"]["lines"])
+        self.assertIn(("CH4（電壓探棒）", "VSTR", "PLP 儲能電壓（約 28–31 V），通道常開"), g12["示波器 HDO6104B"]["lines"])   # 0.171
         self.assertNotIn("USB 繼電器", g12)                                         # 沒給 PWR_SW 通道 → 不畫
         self.assertEqual(sp12["summary"], "Test ID 12 · Brownout：10 個 case；M.2（PJ2，VIN 3.3 V）")
 

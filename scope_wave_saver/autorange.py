@@ -82,7 +82,7 @@ def judge(y, vdiv, offset, vplan=None):
     vp = float(vplan) if vplan else 0.0
     sat = ymax == ymin or _flat_frac(y) >= 0.95                 # 整段（≥ 95 %）都是同一個 ADC 頂值：讀值無效
     # 上限看「預期電壓」和「這次量到的穩定值」較大者（通道名稱跟實際探棒對不上時，例 NFCORE 量到 2.5 V，不會被卡死）
-    # 沒有預期電壓（電流通道 IBUS 等）→ 不設上限、不做「刻度過大」（12-07 實機：IBUS 20 mA/div 被拉成 1 mA/div）
+    # 沒有預期電壓（電流通道，例：0.171 以前的 IBUS）→ 不設上限、不做「刻度過大」（12-07 實機：IBUS 20 mA/div 被拉成 1 mA/div）
     cap = ceiling(max(vp, 0.0 if (sat or hi or lo) else max(abs(ymax), abs(ymin)))) if vp > 0 else None
     if cap and (hi or lo) and not sat:
         cap = max(cap, ceiling(max(abs(ymax), abs(ymin))) or cap)
@@ -129,6 +129,43 @@ def plan_changes(waves, state, plan, model, names=None):
             out.append({"ch": ch, "name": (names or {}).get(ch, f"C{ch}"), "why": r["why"],
                         "from": cur.get("vdiv"), "vdiv": r["vdiv"], "offset": r["offset"]})
     return out
+
+
+# 0.171（12-18 使用者：「6104B CH4 改成 VSTR（平常）／PWRDIS（Test ID 13）」「設定 V/div 與 Offset，要看得到約 28–31 V」）
+#   輔 C4 開始擷取時檢查一次（capture._c4_view）：看得到就不動（使用者自己調的照他的），看不到才設
+VSTR_SEE = (26.0, 33.0)      # 要看得到的範圍：約 28–31 V 再各放 2 V（U.2 EQ1 27.50–29.39 V、M.2 PJ2 30.10–32.34 V 都在裡面）
+VSTR_VIEW = (5.0, -17.0)     # 看不到 → 5 V/div、Offset −17 V：畫面 −3～37 V（充電從 0 V 起、放電到底、STR OVP 36 V 都看得到）
+PWRDIS_MIN_DIV = 2.0         # PWRDIS 0 → High 至少要 2 格高（VSTR 的 5 V/div 下 3.3 V 只有 0.7 格，看不清楚）
+
+
+def c4_view(name, vdiv, offset, hv=None):
+    """輔 C4 的刻度 → None（看得到，不動）或 {"vdiv", "offset", "why"}。
+    VSTR：VSTR_SEE 要在畫面內（上下各留 0.4 格）；PWRDIS（Test ID 13）：−0.2 V～High＋0.3 V 在畫面內、而且至少 2 格高。
+    讀不到目前刻度 → 照預設設"""
+    if name == "VSTR":
+        lo, hi = VSTR_SEE
+        nvd, noff = VSTR_VIEW
+        need = f"看不到 {lo:g}–{hi:g} V"
+    elif name == "PWRDIS":
+        h = float(hv or 3.3)
+        lo, hi = -0.2, h + 0.3
+        nvd = _snap_up((hi - lo) / 6.0)
+        noff = -round((lo + hi) / 2.0, 3)
+        need = f"看不到 0–{h:g} V 或不到 {PWRDIS_MIN_DIV:g} 格高"
+    else:
+        return None
+    try:
+        vd, of = float(vdiv), float(offset)
+    except (TypeError, ValueError):
+        return {"vdiv": nvd, "offset": noff, "why": "讀不到目前刻度"}
+    if vd <= 0:
+        return {"vdiv": nvd, "offset": noff, "why": "讀不到目前刻度"}
+    see = -of - TOP * vd <= lo and hi <= -of + TOP * vd
+    if see and name == "PWRDIS" and (hi - lo) < PWRDIS_MIN_DIV * vd:
+        see = False
+    if see:
+        return None
+    return {"vdiv": nvd, "offset": noff, "why": need}
 
 
 def fmt_v(v):

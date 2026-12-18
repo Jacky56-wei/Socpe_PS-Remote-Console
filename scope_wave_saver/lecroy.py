@@ -348,7 +348,7 @@ class SimBus:
 
 # 模擬 DUT 的上電順序（跟示波器接線無關；接線看 rails.NAMES）
 SIM_SEQ = ("CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn")
-SIM_SLV = ("VIN", "VBUS", "BUSPG", "IBUS")
+SIM_SLV = ("VIN", "VBUS", "BUSPG", "VSTR")
 
 
 def _sim_names(model):
@@ -367,7 +367,11 @@ RIPPLE_HZ, RING_HZ, RING_TAU, LOAD_STEP_T = 40e3, 2.5e3, 0.25e-3, 2.0e-3
 # 0.144 Test ID 7 示範：注入到 VIN 的正弦在各 rail 剩多少（VBUS 經 PLP 開關幾乎全過；穩壓後的 rail 只剩一點；> 1 MHz 再減半）
 STEADY_RIPPLE = {"VIN": 0.0004, "VBUS": 0.0008}          # 0.144：DC 穩態 VIN／VBUS 的 ripple 佔標稱比例（示範值）
 NOISE_GAIN = {"VIN": 1.0, "VBUS": 0.85, "BUSPG": 0.01, "CORE": 0.02, "DDRVPP": 0.03, "GPIO": 0.015, "DDRIO": 0.02,
-              "PHYIO": 0.02, "NFIO": 0.03, "NFCORE": 0.025, "RSTn": 0.005, "IBUS": 0.0}
+              "PHYIO": 0.02, "NFIO": 0.03, "NFCORE": 0.025, "RSTn": 0.005, "VSTR": 0.002}   # VSTR：Boost 穩壓，VIN 注入幾乎不過去（示範值）
+# 0.171 示範：VSTR（PLP 儲能）—— VBUS 上來後 Boost 定電流充電、放電時 Buck 供 VBUS（示範值，不是規格）
+SIM_VSTR_CHG_VPMS = 0.15     # 充電斜率 V/ms（約 I_chg 0.27 A ÷ 1800 µF；示範值）
+SIM_VSTR_DLY_S = 2e-3        # VBUS 到 90 % 之後多久開始充（示範值）
+SIM_VSTR_DIS_VPMS = 0.9      # PLP 接手（VBUS 往下掉）時放電斜率 V/ms（示範值）
 
 
 def sim_steady_waves(model, steady=None, noise=None, rng=None, n=200000):
@@ -383,16 +387,20 @@ def sim_steady_waves(model, steady=None, noise=None, rng=None, n=200000):
     win = max(200.0 / f, 50e-6) if f and f > 100e3 else 20e-3
     t = np.linspace(-win / 2, win / 2, n)
     out = {}
+    if "VSTR" in VNOM:                                               # 0.171：VSTR 標稱照 DUT（U.2 28.43、M.2 31.2）
+        from .rails import vnom_for
+        VNOM["VSTR"] = vnom_for(vin).get("VSTR", VNOM["VSTR"])
     for i, nm in enumerate(NAMES[model]):
         v = VNOM.get(nm, 1.0) or 1.5
-        y = np.full(n, 0.35 if nm == "IBUS" else float(v))
-        if nm == "IBUS" and (steady or {}).get("ripple_out"):        # 0.154 空載校正：C4 夾在 ripple board J5（DC＝VIN，J2 50 Ω → 一半）
+        y = np.full(n, float(v))
+        if model == "6104B" and i + 1 == 4 and (steady or {}).get("ripple_out"):
+            # 0.154 空載校正：C4（平常 VSTR）探棒夾在 ripple board J5（DC＝VIN，J2 50 Ω → 一半）
             y = vin + 0.001 * rng.standard_normal(n)
             if f and vpp:
                 y = y + 0.25 * float(vpp) * np.sin(2 * np.pi * float(f) * t)
             out[i + 1] = (t, y)
             continue
-        if nm in ("RSTn", "BUSPG", "IBUS") or nm.endswith("n"):
+        if nm in ("RSTn", "BUSPG") or nm.endswith("n"):
             y = y + 0.0008 * rng.standard_normal(n)
         else:
             rp = STEADY_RIPPLE.get(nm, RIPPLE_PP.get(nm, 0.004))
@@ -411,8 +419,8 @@ def sim_ripple(t, y, nm, v, rng):
     y = np.asarray(y, float)
     if nm in ("RSTn", "BUSPG") or nm.endswith("n"):
         return y + 0.002 * v * rng.standard_normal(len(y))
-    if nm == "IBUS":
-        return y + 0.004 * 1.0 * rng.standard_normal(len(y))
+    if nm == "VSTR":                                                    # 0.171：Boost 穩壓，小 ripple（示範值）
+        return y + 0.0015 * v * rng.standard_normal(len(y))
     amp = 0.5 * RIPPLE_PP.get(nm, 0.004) * v
     ph = (sum(map(ord, nm)) % 7) * 0.9
     on = np.clip(y / max(v, 1e-9), 0.0, 1.0)
@@ -466,8 +474,8 @@ def sim_waves(model, jit=None, t0=-2e-3, t1=8e-3, n=10000, rng=None, direction="
         d = d0 + jit.get(nm, 0.0) - rst_t
         tau = 0.25e-3
         y = v * np.clip((t - d) / tau, 0, 1) if not nm.endswith("n") and nm != "BUSPG" else v * (t > d + 1.2e-3)
-        if nm == "IBUS":
-            y = 0.8 * np.exp(-np.clip(t - d, 0, None) / 1e-3) * (t > d) + 0.15 * (t > d)
+        if nm == "VSTR":                                            # 0.171：VBUS 上來後 Boost 充電（示範值；畫面只有 10 ms，斜率放大看得到）
+            y = np.clip((t - d - SIM_VSTR_DLY_S) * 1e3 * SIM_VSTR_CHG_VPMS * 40, 0.0, v)
         out[i + 1] = (t, sim_ripple(t, y + sim_loadstep(t, nm, v) * (y > 0.5 * v), nm, v, rng))
     return out
 
@@ -487,13 +495,13 @@ def _sim_down(model, jit, t0, t1, n, rng, vnom=None):
         if nm in SIM_SEQ:
             d = -0.2e-3 - SIM_SEQ.index(nm) * 0.22e-3 - rst_t
         else:
-            d = {"VIN": 2.6e-3, "VBUS": 2.2e-3, "BUSPG": -1.85e-3, "IBUS": 1.8e-3}.get(nm, 0.0) - rst_t  # BUSPG 最早掉、VIN 最後
+            d = {"VIN": 2.6e-3, "VBUS": 2.2e-3, "BUSPG": -1.85e-3, "VSTR": -1.85e-3}.get(nm, 0.0) - rst_t  # BUSPG 最早掉、VIN 最後
         d += jit.get(nm, 0.0)
         tau = 0.4e-3 if nm in SIM_SEQ else 0.9e-3
         if nm.endswith("n") or nm == "BUSPG":
             y = v * (t < d)
-        elif nm == "IBUS":
-            y = 0.15 * (1 - np.clip((t - d) / 0.3e-3, 0, 1))
+        elif nm == "VSTR":                                         # 0.171：BUSPG 掉之後 Buck 供 VBUS → VSTR 往下放（示範值，斜率放大）
+            y = np.clip(v - np.clip(t - d, 0, None) * 1e3 * SIM_VSTR_DIS_VPMS * 4, 0.0, v)
         else:
             y = v * (1 - np.clip((t - d) / tau, 0, 1))
         out[i + 1] = (t, sim_ripple(t, y, nm, v, rng))
@@ -621,10 +629,31 @@ def sim_arb_waves(tp, vp, rng=None, t0=-2e-3, t1=8e-3, n=10000, trig=None):
     sig["VIN"] = np.interp(ta, tp, vp)
     sig["VBUS"] = 0.99 * np.interp(ta - 0.25e-3, tp, vp)
     sig["BUSPG"] = VNOM["BUSPG"] * state("BUSPG")
-    dv = np.gradient(sig["VBUS"], dt)
-    sig["IBUS"] = np.clip(5e-5 * dv, 0, 3.0) + 0.15 * _movavg(state("CORE"), tau / dt)
+    try:                                                 # 0.171：輔 C4 VSTR（標稱照 DUT：U.2 28.43、M.2 31.2）
+        from .rails import vnom_for
+        v_str = float(vnom_for(top).get("VSTR") or VNOM.get("VSTR", 28.43))
+    except Exception:  # noqa: BLE001
+        v_str = float(VNOM.get("VSTR", 28.43))
+    sig["VSTR"] = _sim_vstr(t, state("BUSPG"), v_str, v_str if st else 0.0)
     out = {m: {i + 1: (t, sig.get(nm, np.zeros(n))) for i, nm in enumerate(NAMES[m])} for m in ("8208HD", "6104B")}
     return out, t_trig
+
+
+def _sim_vstr(t, on, vnom, v0=0.0):
+    """0.171 示範 VSTR：on（BUSPG 狀態 0／1）= 1 → Boost 往 vnom 定斜率充（SIM_VSTR_CHG_VPMS）；= 0 → Buck 供 VBUS、往 0 放
+    （SIM_VSTR_DIS_VPMS）；v0 = 畫面開始時的 VSTR。示範值，不是規格"""
+    t, on = np.asarray(t, float), np.asarray(on, float) > 0.5
+    y = np.empty(len(t))
+    if not len(t):
+        return y
+    cut = np.flatnonzero(np.diff(on.astype(int)) != 0) + 1
+    v = float(v0)
+    for a_, b_ in zip(np.r_[0, cut], np.r_[cut, len(t)]):
+        tt = (t[a_:b_] - t[a_]) * 1e3
+        seg = np.minimum(vnom, v + SIM_VSTR_CHG_VPMS * tt) if on[a_] else np.maximum(0.0, v - SIM_VSTR_DIS_VPMS * tt)
+        y[a_:b_] = seg
+        v = float(seg[-1])
+    return y
 
 
 class SimScope(LeCroyScope):
