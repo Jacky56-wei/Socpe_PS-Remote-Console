@@ -11,6 +11,14 @@
 
 ## 更新紀錄
 
+## 0.175 Test ID 排程列排版同 PLP-MISC-IO-Lite，加 LOOP（2026-12-18）
+
+12-18 使用者貼 PLP-MISC-IO-Lite 的排程列（接續「要統一」）。
+
+- 排程列改成跟 Lite 一樣：淺藍底細框，「Test ID 排程｜輸入｜＋ 加入目前 Test ID｜清除｜LOOP｜▶ 排程開始」，右邊一句說明。0.117 的大字粗框拿掉，按鈕字「▶ 排程開始（ARB＋擷取）」改成 Lite 的「▶ 排程開始」；位置不變（② case 表下面），下面的預估完成時間照舊。
+- **LOOP（新）**：整個排程跑幾輪（1～99，預設 1）。例 排程 `10×1, 11×1`、LOOP 2 → 10、11、10、11，每一輪每個 Test ID 各存一份報告；預估完成時間含 LOOP。填錯不開始。原本的「10×3」寫法照用（單一 Test ID 的循環）。
+- 測試：`gui_smoke_progress_wiring`（1920×1080 各元件顯示、不重疊、字沒切；LOOP 展開、填錯不開始）。
+
 ## 0.174 ⑤ 溫度環境改成跟 PLP-MISC-IO-Lite 一樣的卡片排版；GL840「通道…」（2026-12-18）
 
 12-18 使用者：「可跟 plp+misc io ui 一樣」「多一個channel name」「跟plp-misc IO 同步」「su-221/gl840 可參考PLP+MISC IO UI Lite ui 排版，要統一」。照 PLP-MISC-IO-Lite 0.7.2（`plp_misc_lite/envbar.py`）。
