@@ -11,6 +11,15 @@
 
 ## 更新紀錄
 
+## 0.178 ⑤ 勾選改回 All in Test 的「🌡 啟動溫箱環溫測試」，字放大（2026-12-18）
+
+12-18 使用者：「改成 All in Test 的「🌡 啟動溫箱環溫測試」，放大一點」。
+
+- ⑤「溫度條件」卡的勾選：0.174 照 PLP-MISC-IO-Lite 叫「溫箱自動控溫」→ 改回「🌡 啟動溫箱環溫測試」（字直接用 All in Test `chamberpanel.CK_TEXT`，兩邊不會不一樣）。
+- 字放大：橘色粗體 13 pt（All in Test 是 12 pt；0.174 是一般 10 pt 黑字）。位置、功能、設定都不變；三張卡片排版照舊。
+- log／提示／操作手冊裡的「溫箱自動控溫」一起改名。
+- 測試：`gui_env_card`（1920×1080 字同 All in Test、13 pt 粗體、沒被切、沒超出卡片）。
+
 ## 0.177 PJ2 實際量測對齊 designspec：超出 spec 的 case 判 WARN；Test ID 12／Test ID 5 的 PJ2 條件改由 designspec 算（2026-12-13）
 
 使用者：「PJ2 designspec」「實際量測需與 designspec 對齊」→ 選「修正不一致的地方」「超出 spec 判 WARN」「測試條件從 designspec 算」。
