@@ -1304,6 +1304,102 @@ class ReportTest(unittest.TestCase):
         k = RP._key_of_base(7, "100K", [{"noise7": r}])
         self.assertTrue(k.startswith("VIN 41 mVpp（打到最大）"), k)
 
+    # ---- 0.167（12-18 使用者「報告會記錄每頻點 效能」「Workload 條件/設定，也要加入報告說明」）
+    def _rd(self, seq, case, f, lab, mb, temp=60, crit=0, wt=(5, 5), **kw):
+        js = self._res(case, f, lab)
+        js["seq"] = seq
+        js["noise7"].update({"wl_name": NZ.WL_READ_NAME, "wl_s": 300.4, "wl_note": "fio JSON bw_bytes（Workload 擷取期間平均）",
+                             "wl_perf": {"write": None, "read": mb, "read_iops": mb * 7.63, "read_lat_us": 8.36e6 / mb},
+                             "wl_perf0": {"write": None, "read": 10217.0, "read_iops": 77947.0, "read_lat_us": 818.0}}, **kw)
+        js["nvme"] = {"health": {"smart": {"temp": temp, "crit_warn": crit, "warn_temp": wt[1]}},
+                      "health_prev": {"smart": {"warn_temp": wt[0]}}, "drives": [{"dev": "/dev/nvme0n1"}]}
+        js["arb"] = {"channels": [{"wl": "1", "wl_rw": "R", "wl_s": "300"}]}
+        return js
+
+    def _caps_rd(self):
+        return [self._rd(1, 0, None, "Initial", 8813.0, 76, 2, (0, 4)), self._rd(2, 1, 1e3, "1K", 9764.0, 61, 0, (4, 5)),
+                self._rd(3, 0, None, "Initial", 10210.0), self._rd(4, 1, 1e3, "1K", 10215.0)]
+
+    def _tab(self, caps, key):
+        t = [x for x in NZ.report_tables(caps) if key in x[0]]
+        self.assertEqual(len(t), 1, key)
+        return t[0]
+
+    def test_perf_per_freq(self):
+        """一個頻點一列、各輪並排；基準 = 開跑前沒打 noise，不是過熱的 Initial；過熱的那一輪標出來"""
+        _t, h, rows, _o = self._tab(self._caps_rd(), "每頻點 Workload 效能")
+        self.assertEqual(h[2:4], ["第 1 輪", "第 2 輪"])
+        self.assertEqual([r[2:4] for r in rows], [["8813", "10210"], ["9764", "10215"]])
+        self.assertEqual(rows[1][h.index("最低比沒打 noise")], "-4.4 %")
+        self.assertEqual([r[-1] for r in rows], ["第 1 輪", "第 1 輪"])
+
+    def test_perf_many_rounds(self):
+        caps = [self._rd(i + 1, 1, 1e3, "1K", 10000.0 + i) for i in range(NZ.PERF_ROUNDS + 1)]
+        _t, h, rows, _o = self._tab(caps, "每頻點 Workload 效能")
+        self.assertNotIn("第 1 輪", h)
+        self.assertEqual(rows[0][h.index("次數")], NZ.PERF_ROUNDS + 1)
+
+    def test_read_tables_not_na(self):
+        """讀的時候 All in Test「Sequential」表以前整張 N/A；摘要的降幅以前跟過熱的 Initial 比，衰減變成 +10.8 %"""
+        caps = self._caps_rd()
+        _t, h, rows, _o = self._tab(caps, "Test ID 7 · " + NZ.WL_READ_NAME)
+        self.assertEqual(h[2], "Read Performance MB/s")
+        self.assertEqual([r[2] for r in rows], [8813, 10210, 9764, 10215])
+        self.assertEqual(rows[2][3], "-4.43 %")
+        _t, h, rows, _o = self._tab(caps, "Workload performance")
+        self.assertEqual(rows[2][h.index("與沒打 noise 差 %")], "-4.4 %")
+        _t, h, rows, _o = self._tab(caps, "效能報告摘要")
+        self.assertEqual((rows[0][1], rows[0][4]), (10217.0, "-4.4 %"))
+        from scope_wave_saver import report as RP
+        self.assertEqual(dict(RP._n7_kvs(caps[1]["noise7"]))["Workload"], "Seq Read 128K QD64　Read 9764 MB/s")
+
+    def test_write_tables_unchanged(self):
+        """寫、沒有開跑前基準（舊資料）→ All in Test 正式表原樣"""
+        js = self._rd(1, 1, 1e3, "1K", 1.0)
+        js["noise7"].update(wl_name=NZ.WL_NAME, wl_perf={"write": 1605.0, "read": None}, wl_perf0=None)
+        _t, h, rows, _o = self._tab([js], "Sequential Write script")
+        self.assertEqual((h[2], rows[0][2]), ("Write Performance MB/s", 1605))
+        c = {r[0]: r[1:] for r in self._tab([js], "Workload 條件／設定")[2]}
+        self.assertEqual(c["Queue depth"][0], "32")
+        self.assertNotIn("開跑前準備", c)                              # 寫不用先填
+        self.assertIn("整顆", c["範圍"][0])
+
+    def test_wl_conditions(self):
+        caps = self._caps_rd()
+        c = {r[0]: r[1:] for r in self._tab(caps, "Workload 條件／設定")[2]}
+        self.assertIn("--rw=read --bs=128k", c["fio 指令"][0])
+        self.assertNotIn("--output", c["fio 指令"][0])
+        self.assertIn("還原", c["fio 指令"][1])                         # 舊資料沒存指令 → 註明
+        self.assertEqual((c["Block size"][0], c["Queue depth"][0]), ("128k", "64"))
+        self.assertIn("40 GiB", c["範圍"][0])
+        self.assertEqual(c["每頻點時間"][0], "設定 300 s；實際 300 s")
+        self.assertIn("10217", c["比較基準"][0])
+        for js in caps:                                               # 新資料：照存下來的指令寫
+            js["noise7"].update(wl_cmd=NZ.wl_cmd("/dev/nvme1n1", True).replace("--iodepth=64", "--iodepth=8 --numjobs=2"),
+                                wl_fill_ok=False, wl_s0=26.0)
+        c = {r[0]: r[1:] for r in self._tab(caps, "Workload 條件／設定")[2]}
+        self.assertEqual((c["Queue depth"][0], c["Queue depth"][1]), ("8", "numjobs 2"))
+        self.assertIn("nvme1n1", c["範圍"][0])
+        self.assertIn("沒有成功", c["開跑前準備"][0])
+        self.assertIn("實際下的指令", c["fio 指令"][1])
+        self.assertIn("跑 26 s", c["比較基準"][0])
+
+    def test_front_page(self):
+        """首頁：測試說明有 Workload 流程；關鍵實測有每頻點 MB/s"""
+        from scope_wave_saver import report as RP
+        caps = self._caps_rd()
+        g = dict(dict(RP._header({"test_id": 7, "arb": {"params": "sup=2"}}, caps, ""))["測試說明"])
+        self.assertIn("先循序寫 40 GiB", g["流程 1"])
+        self.assertIn("block size 128k、QD 64", g["流程 3"])
+        self.assertIn("設定 300 s", g["流程 3"])
+        self.assertIn("10217 MB/s", g["注意 1"])
+        self.assertIn("Read 9764–10215 MB/s（最低 -4.4 %）", RP._key_of_base(7, "1K", [caps[1], caps[3]]))
+        self.assertEqual(list(dict(dict(RP._header({"test_id": 7}, [], ""))["測試說明"])), ["目的"])
+
+    def test_no_workload_no_table(self):
+        t = [x[0] for x in NZ.report_tables([self._res(7, 10e3, "10K")])]
+        self.assertFalse([x for x in t if "條件／設定" in x or "每頻點" in x])
+
     def test_no_results_no_tables(self):
         self.assertEqual(NZ.report_tables([{"seq": 1}]), [])
 

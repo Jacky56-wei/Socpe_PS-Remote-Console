@@ -164,6 +164,7 @@ def _header(info, caps, end):
     if tid == 7:                                       # 0.157：Test ID 7 不是上／下電測試
         guide = [("目的", "DUT 一直有電、主機開著，把正弦 ripple 疊到 DUT VIN（" + ("AC ripple board 供 3.3 V，T3AFG 打 ripple" if rb else
                   "N6705 供 VIN；≤ 150 kHz N6705 ARB 正弦、以上 T3AFG") + "），看每個頻率下 PCIe link 有沒有掉或降速、關掉後認不認得到碟，並記錄各 rail 的 ripple 和 FFT")]
+        guide += _NZ().wl_guide(caps)                  # 0.167：Workload 條件／設定
     return [("受測裝置（DUT）", dut), (RH.ENV_INST, env), (RH.ENV_LINUX, linux), ("中控電腦（主機板／CPU／記憶體／OS）", board),
             ("測試資訊（Test ID / 時間 / 版本）", rows), ("測試說明", guide)]
 
@@ -317,14 +318,13 @@ def _n7_kvs(n7):
     idle = ((n7.get("phases") or {}).get("Idle") or {}).get("ffts") or []
     fs = [f for f in idle if f.get("atten_db") is not None]
     w = min(fs, key=lambda f: f["atten_db"]) if fs else None
-    p = n7.get("wl_perf") or {}
     return [("VIN 供電", n7.get("vin_src") or ""),
             ("注入", _NZ().inj_desc(n7)),
             ("VIN 實測", _NZ().vin_desc(n7) + "　" + str(n7.get("inj_ok") or "")),
             ("噪訊中 PCIe link", n7.get("link_disp") or ""),
             ("注入關掉後認碟", n7.get("cycle_note") or ""),          # 0.149：rescan → link reset → PWR_SW 重開
             ("相對 VIN 衰減最小（Idle）", f"{w['src']} {w['atten_db']:.1f} dB" if w else "—"),
-            ("Workload", f"{n7.get('wl_name', '')}　Write {p['write']:.0f} MB/s" if p.get("write") else (n7.get("wl_note") or "—")),
+            ("Workload", f"{n7.get('wl_name') or ''}　{_NZ().wl_text(n7)}" if _NZ().wl_side(n7) else (n7.get("wl_note") or "—")),
             ("AC ripple board", _n7_board(n7.get("board"))),
             ("主輔同步", "／".join(dict.fromkeys(f"{ph} {d.get('sync')}" for ph, d in (n7.get("phases") or {}).items()
                                                if isinstance(d, dict) and d.get("sync")))),
@@ -1862,7 +1862,7 @@ def _key_of_base(tid, label, jss):
                 att.append((w["src"], w["atten_db"]))
         a = (f"最小衰減 {att[0][0]} " + _rng([d for _s, d in att], "{:.1f}", "dB")) if att else ""
         vt = (f"VIN {v}" + ("（打到最大）" if mx else f"（目標 {tg[0]:g}）" if len(tg) == 1 else "")) if v else ""
-        return "｜".join(x for x in (vt, a) if x)
+        return "｜".join(x for x in (vt, _NZ().perf_key(n7), a) if x)
     down = "down" in str(label).lower() or any(js.get("direction") == "下電" for js in jss)
     sl = [js.get("slew") or {} for js in jss]
     if tid == 3:
@@ -1947,7 +1947,7 @@ _CRIT = {3: "Ramp up 每輪主機重開後認到碟、link 不低於開始前＝
             "認到碟、link 不低於開始前＝PASS；掉碟／降速／要 link reset 才認到＝FAIL；"
             "VIN 在注入頻率的成分（FFT，不含底噪）在目標 0.5–1.5 倍外＝注入不到位，測試環境 ERROR（不計入 DUT）；「打到最大」的頻點沒有目標，只記錄；"
             "有填 FFT 衰減下限才判 FFT（各 rail 相對 VIN 衰減 < 下限＝FAIL），沒填只記錄；> 20 MHz 不注入＝N/A。"
-            "關鍵實測 = VIN 注入成分、Idle 相對 VIN 衰減最小的 rail。",
+            "關鍵實測 = VIN 注入成分、Workload 效能（括號 = 跟開跑前沒打 noise 比，只記錄）、Idle 相對 VIN 衰減最小的 rail。",
          11: "主機在 OS、認到碟 → ARB（VIN → OFF t → 回到 VIN）→ 主機不重開直接重掃：認到碟、link 不低於開始前＝PASS；"
              "認不到 → 先 link reset（Secondary Bus Reset）再認碟：認到、link 不低於開始前＝PASS（註明 link reset 後認到、不用重開主機）；"
              "仍認不到＝FAIL（重開主機恢復，再跑下一個 case）；"

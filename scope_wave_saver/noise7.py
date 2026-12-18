@@ -1053,9 +1053,12 @@ def wl_begin(cap, fill=False):
             devs = wl_devs({"drives": NH.list_drives(host)})
         except Exception as e:  # noqa: BLE001
             cap.log(f"⚠ Workload 找碟失敗：{e}")
-    if fill and not wl_fill(cap, host, devs):
-        pass                                               # 寫不成 → 已提醒，讀照跑
-    ok, why = wl_start(host, devs, log=cap.log, p=(getattr(cap, "_n7", None) or {}).get("p"))
+    if fill:
+        cap._n7_fill = wl_fill(cap, host, devs)            # 寫不成 → 已提醒，讀照跑；報告「Workload 條件」照實寫
+    p = (getattr(cap, "_n7", None) or {}).get("p")
+    ok, why = wl_start(host, devs, log=cap.log, p=p)
+    dev = re.search(r"/dev/nvme\d+n\d+", str(why)) if ok else None
+    cap._n7_cmd = wl_cmd(dev.group(), p is not None and wl_read(p)) if dev else None      # 0.167：報告寫實際下的指令
     return host, ok, why
 
 
@@ -1141,6 +1144,7 @@ def baseline(cap, st, seq, prog):
     if not ok:
         cap.log(f"⚠ 原始 FFT（Workload，沒打 noise）抓不到：{why} → Workload 段比對 N/A")
         return
+    t0 = time.monotonic()
     try:
         if cap.stop_evt.wait(WARMUP_S):
             raise Stopped()
@@ -1148,6 +1152,7 @@ def baseline(cap, st, seq, prog):
         os.makedirs(fw, exist_ok=True)
         st["base_wl"], st["ref"]["Workload"] = _base_shots(cap, st, seq, prog, B, fw, "原始 FFT（Workload，沒打 noise）", "ID07_BaselineWL_")
     finally:
+        st["wl_s0"] = round(time.monotonic() - t0, 1)
         st["wl_perf0"], note = wl_stop(host)
         cap.log(f"Workload（沒打 noise）結束 → {st['wl_perf0'] if st['wl_perf0'] else note}")
 
@@ -1529,8 +1534,184 @@ def results_from_caps(caps):
     for js in caps or []:
         n7 = js.get("noise7")
         if n7:
-            out.append((n7.get("case") if n7.get("case") is not None else 999, js.get("seq") or 0, result_for_report(n7)))
+            r = result_for_report(n7)
+            r["ssd_temp"], r["ssd_hot"] = ssd_heat(js.get("nvme"))          # 0.167：效能要跟碟溫一起看
+            out.append((n7.get("case") if n7.get("case") is not None else 999, js.get("seq") or 0, r))
     return [r for _c, _s, r in sorted(out, key=lambda x: (int(x[0]) if str(x[0]).isdigit() else 999, x[1]))]
+
+
+def ssd_heat(nv):
+    """認碟時的 SMART → (碟溫 °C, 過熱？)；過熱 = critical_warning 溫度 bit，或這次「警告溫度時間」比上次多（Workload 中超過 WCTEMP）"""
+    h = (nv or {}).get("health") or {}
+    a, b = h.get("smart") or {}, ((nv or {}).get("health_prev") or {}).get("smart") or {}
+    up = a.get("warn_temp") is not None and b.get("warn_temp") is not None and a["warn_temp"] > b["warn_temp"]
+    return a.get("temp"), bool(up or (int(a.get("crit_warn") or 0) & 0x02))
+
+
+def wl_side(r):
+    """這次 Workload 看哪一邊 → "write"／"read"；沒有效能 → None"""
+    p = (r or {}).get("wl_perf") or {}
+    return "write" if p.get("write") else "read" if p.get("read") else None
+
+
+def wl_text(r):
+    """報告「Workload」：「Read 10217 MB/s」；沒有數字 → 原因"""
+    k = wl_side(r)
+    return f"{k.capitalize()} {r['wl_perf'][k]:.0f} MB/s" if k else ((r or {}).get("wl_note") or NA)
+
+
+def perf_base(results):
+    """沒打 noise 的效能基準 = 開跑前那一次（wl_perf0）。不用 Initial：第 1 個跑滿 300 s 的 case，可能過熱降速
+    （12-18 實測 8813 MB/s，開跑前 10217 MB/s）→ 拿它當基準會把衰減看成變快。沒有 → {}"""
+    return next((r["wl_perf0"] for r in results or [] if r.get("wl_perf0")), None) or {}
+
+
+WL_COND_HEAD = ["項目", "設定", "說明"]
+
+
+def fio_opts(cmd):
+    """fio 指令 → {"rw": "read", "bs": "128k", …}（只看最後一個 fio；重複的參數後面蓋前面，同 fio）"""
+    c = str(cmd or "")
+    return {m.group(1): m.group(2) if m.group(2) is not None else "1"
+            for m in re.finditer(r"--([\w-]+)(?:=(\S+))?", c[c.rfind("fio --"):] if "fio --" in c else "")}
+
+
+def wl_cond_table(caps, results):
+    """0.167（12-18 使用者「Workload 條件/設定，也要加入報告說明」）：這輪 Workload 怎麼跑 → (標題, 表頭, 列, 選項)；沒跑 → None。
+    設定值從實際下的 fio 指令拆出來（改指令時報告自動跟著變）；0.166 以前沒存指令 → 用當輪參數還原，說明欄註明"""
+    ran = [(js, js["noise7"]) for js in caps or [] if wl_side(js.get("noise7"))]
+    if not ran:
+        return None
+    js, n7 = ran[0]
+    k, rd = wl_side(n7), wl_side(n7) == "read"
+    ch = (((js.get("arb") or {}).get("channels") or [{}]) or [{}])[0]
+    cmd, saved = next((n["wl_cmd"] for _j, n in ran if n.get("wl_cmd")), None), True
+    if not cmd:
+        dev = next(iter(wl_devs(js.get("nvme"))), "/dev/nvme0n1")
+        cmd, saved = wl_cmd(dev, rd), False
+    o = fio_opts(cmd)
+    show = " ".join(x for x in cmd[cmd.rfind("fio --"):].split() if not x.startswith("--output"))
+    size = str(o.get("size") or "").rstrip("Gg")
+    secs = [n["wl_s"] for _j, n in ran if n.get("wl_s")]
+    want = wl_secs(ch) if "wl_s" in ch else None
+    base, s0 = perf_base(results).get(k), next((n["wl_s0"] for _j, n in ran if n.get("wl_s0")), None)
+    fill = next((n["wl_fill_ok"] for _j, n in ran if n.get("wl_fill_ok") is not None), None)
+    rows = [["Workload", n7.get("wl_name") or NA, "循序讀，100 % 讀" if rd else "循序寫，100 % 寫"],
+            ["fio 指令", show, ("測試時實際下的指令" if saved else "這輪沒有另存指令，用當輪設定還原") + "；省略輸出檔參數"
+             + (f"；runtime {o['runtime']} s 只是上限，時間到由工具停止" if o.get("runtime") and want else "")],
+            ["Block size", o.get("bs") or NA, "每筆 I/O 大小"],
+            ["Queue depth", o.get("iodepth") or NA, f"numjobs {o.get('numjobs') or '1（沒指定 = fio 預設）'}"],
+            ["I/O 引擎", f"{o.get('ioengine') or NA}，direct={o.get('direct') or '0'}",
+             "direct=1：不經過主機的檔案快取，量到的是碟" if o.get("direct") == "1" else ""],
+            ["範圍", f"{o.get('filename') or NA} 開頭 {size} GiB，重複跑" if size else f"{o.get('filename') or NA} 整顆（沒指定 size）",
+             "直接對碟讀寫，不經過檔案系統"]]
+    if rd:
+        rows.append(["開跑前準備", f"先循序寫 {WL_FILL_GB} GiB（128K、QD32）一次" + ("" if fill is not False else " → 沒有成功"),
+                     "沒寫過的區域碟會直接回 0、不讀 NAND，速度和耗電都不是真的" if fill is not False else "讀取速度可能不是真的"])
+    if secs:
+        rows.append(["每頻點時間", (f"設定 {want:g} s；" if want else "") + "實際 " + "–".join(dict.fromkeys(f"{x:.0f}" for x in (min(secs), max(secs)))) + " s",
+                     "noise 在 Workload 開始前就打開、停止後才關，全程都有 noise（Initial 不打）"])
+    rows += [["跟 Idle 的順序", "先 Idle（不跑 fio）擷取，再跑 Workload", f"fio 啟動後等 {WARMUP_S:g} s 才擷取波形和 FFT"],
+             ["效能怎麼算", "fio JSON 讀回：MB/s、IOPS、平均完成延遲", "整段 Workload 的平均；1 MB = 10^6 bytes"],
+             ["比較基準", (f"開跑前沒打 noise：{base:.0f} MB/s" + (f"（跑 {s0:.0f} s）" if s0 else "")) if base else "Initial（不打 noise）",
+              "不用 Initial 當基準：它跑滿整段時間，可能過熱降速" if base else "這輪沒有開跑前的基準"]]
+    return ("Test ID 7 · Workload 條件／設定（工具設定，非規範值）", list(WL_COND_HEAD), rows, {"wrap": {1, 2}})
+
+
+def wl_guide(caps):
+    """0.167：首頁「測試說明」的流程／注意（共用版面本來就有這兩格）→ [(鍵, 句子)]；Workload 沒跑 → []"""
+    t = wl_cond_table(caps, results_from_caps(caps))
+    if not t:
+        return []
+    c = {r[0]: r[1] for r in t[2]}
+    pre = [f"開跑前：{c['開跑前準備']}，再抓一組沒打 noise 的基準"] if "開跑前準備" in c else []
+    flow = pre + ["每個頻點：打 noise → Idle（不跑 fio）擷取波形和 FFT",
+                  f"noise 不關，跑 Workload「{c['Workload']}」（block size {c['Block size']}、QD {c['Queue depth']}、{c['I/O 引擎']}；{c['範圍']}）"
+                  + (f"，{c['每頻點時間']}" if "每頻點時間" in c else "") + f"；fio 啟動 {WARMUP_S:g} s 後再擷取一次",
+                  "Workload 還在跑時查 PCIe link 和 SMART → 停 fio、讀效能 → 關 noise → 再認碟"]
+    return [(f"流程 {i}", x) for i, x in enumerate(flow, 1)] + [
+        ("注意 1", f"Workload 效能只記錄、不判定。比較基準：{c['比較基準']}"),
+        ("注意 2", "碟溫超過 WCTEMP 會降速，變慢不一定是 noise 造成；看「每頻點 Workload 效能」表的過熱欄")]
+
+
+def perf_key(n7s):
+    """首頁「關鍵實測」：「Read 9764–10217 MB/s（最低 -4.4 %）」；同一頻點各輪的範圍，跟開跑前沒打 noise 比"""
+    k = next((wl_side(r) for r in n7s or [] if wl_side(r)), None)
+    v = [r["wl_perf"][k] for r in n7s or [] if wl_side(r) == k] if k else []
+    if not v:
+        return ""
+    b = perf_base(n7s).get(k)
+    return (f"{k.capitalize()} " + "–".join(dict.fromkeys(f"{x:.0f}" for x in (min(v), max(v)))) + " MB/s"
+            + (f"（{'最低 ' if len(v) > 1 else ''}{(min(v) / b - 1) * 100:+.1f} %）" if b else ""))
+
+
+PERF_ROUNDS = 10          # 每頻點效能表：10 輪以內每輪一欄，再多只列平均／最低（表才不會太寬）
+
+
+def perf_freq_table(results):
+    """0.167（12-18 使用者「報告會記錄每頻點 效能」）：一個頻點一列，各輪 MB/s、平均、最低、跟沒打 noise 比、延遲、碟溫
+    → (標題, 表頭, 列, 選項)；沒有效能 → None"""
+    SV, by = _SV(), {}
+    for r in results or []:
+        if wl_side(r):
+            by.setdefault((r.get("case"), r.get("freq_label")), []).append(r)
+    if not by:
+        return None
+    k = wl_side(next(iter(by.values()))[0])
+    base, n = perf_base(results).get(k), max(len(v) for v in by.values())
+    rounds = n if n <= PERF_ROUNDS else 0
+    head = (["Case", "Frequency"] + [f"第 {i + 1} 輪" for i in range(rounds)] + (["次數"] if not rounds else [])
+            + ["平均", "最低", "最低比沒打 noise", "平均延遲 µs", "結束時碟溫 °C（最高）", "過熱"])
+    rows = []
+    for (case, lab), rs in by.items():
+        v = [(r.get("wl_perf") or {}).get(k) for r in rs]
+        ok = [x for x in v if x]
+        if not ok:
+            continue
+        lat = [x for x in ((r.get("wl_perf") or {}).get(f"{k}_lat_us") for r in rs) if x]
+        tmp = [r["ssd_temp"] for r in rs if r.get("ssd_temp") is not None]
+        hot = [str(i + 1) for i, r in enumerate(rs) if r.get("ssd_hot")]
+        rows.append([f"{case:02d}" if case is not None else NA, SV.id7_freq_text(rs[0].get("freq_hz"), lab)]
+                    + ([f"{x:.0f}" if x else "—" for x in v] + ["—"] * (rounds - len(v)) if rounds else [len(ok)])
+                    + [f"{sum(ok) / len(ok):.0f}", f"{min(ok):.0f}", f"{(min(ok) / base - 1) * 100:+.1f} %" if base else NA,
+                       f"{sum(lat) / len(lat):.0f}" if lat else NA, f"{max(tmp):g}" if tmp else NA,
+                       ("第 " + "、".join(hot) + " 輪") if hot else "無"])
+    name = next((r.get("wl_name") for r in results if wl_side(r) and r.get("wl_name")), "")
+    return (f"Test ID 7 · 每頻點 Workload 效能（{name}；{k.capitalize()} MB/s；"
+            + (f"沒打 noise = 開跑前 {base:.0f} MB/s；" if base else "")
+            + "過熱 = 那一輪碟溫超過 WCTEMP，變慢可能是降速、不一定是 noise；只記錄不判定）", head, rows, {})
+
+
+def fix_perf_tables(tables, results):
+    """0.167：All in Test 正式表是照「寫」做的、基準用 Initial → 讀的時候「Sequential」表整張 N/A、降幅跟過熱的 Initial 比。
+    這裡只換這三張的內容（All in Test 的報告格式不動）：讀就填讀的數字；有開跑前基準就跟它比"""
+    base, k = perf_base(results), next((wl_side(r) for r in results or [] if wl_side(r)), None)
+    if not k:
+        return tables
+    SV, b, out = _SV(), base.get(k), []
+    for t, h, rows, o in tables:
+        if h == SV.ID7_XL_SW_HEAD and k == "read":
+            h, new = [x.replace("Write", "Read") for x in h], []
+            b_ = b or next(((r.get("wl_perf") or {}).get(k) for r in results if r.get("case") == 0), None)
+            for r, old in zip(results, rows):
+                v = (r.get("wl_perf") or {}).get(k)
+                bad = r.get("link_rec") == "FAIL" or r.get("cycle_rec") == "FAIL" or "失敗" in str(r.get("wl_note") or "")
+                new.append(list(old[:2]) + [round(v) if v else NA, f"{(v / b_ - 1) * 100:+.2f} %" if v and b_ else NA,
+                                            NA if not v else "Error" if bad else "No Error"])
+            rows = new
+            if b:
+                t = t.replace("fio JSON 讀回", "fio JSON 讀回；Degradation 跟開跑前沒打 noise 比")
+        elif h == SV.ID7_PERF_HEAD and b:
+            i = h.index("與 Initial 差 %")
+            h = [x if j != i else "與沒打 noise 差 %" for j, x in enumerate(h)]
+            rows = [[x if j != i else (f"{((r.get('wl_perf') or {})[k] / b - 1) * 100:+.1f} %" if (r.get("wl_perf") or {}).get(k) else NA)
+                     for j, x in enumerate(row)] for r, row in zip(results, rows)]
+        elif h == SV.ID7_PERF_SUM_HEAD and b:
+            h = [x.replace("Initial（不加干擾）", "沒打 noise（開跑前）") for x in h]
+            t = t.replace("Initial 對注入雜訊各 case", "開跑前沒打 noise 對注入雜訊各 case")
+            rows = SV.id7_perf_summary_rows([{"case": 0, "wl_perf": base}] + [r for r in results if r.get("case") != 0])
+        out.append((t, h, rows, o))
+    return out
 
 
 SUM_HEAD = ["Case", "Frequency", "注入", "VIN 實測 Vpp", "注入到位", "噪訊中 PCIe link", "Idle 相對 VIN 衰減最小",
@@ -1584,9 +1765,8 @@ def summary_rows(results):
     for r in results:
         idle = (r.get("phases") or {}).get("Idle") or {}
         w = worst_atten(idle.get("ffts"))
-        p = r.get("wl_perf") or {}
-        wl = (f"Write {p['write']:.0f} MB/s" if p.get("write") else f"Read {p['read']:.0f} MB/s" if p.get("read") else "") or (r.get("wl_note") or NA)
-        if r.get("wl_s") and (p.get("write") or p.get("read")):
+        wl = wl_text(r)
+        if r.get("wl_s") and wl_side(r):
             wl += f"（{r['wl_s']:.0f} s）"
         rows.append([f"{int(r['case']):02d}" if r.get("case") is not None else NA,
                      SV.id7_freq_text(r.get("freq_hz"), r.get("freq_label")),
@@ -1603,6 +1783,7 @@ def report_tables(caps, log=None):
         return []
     out = [("Test ID 7 · Noise on VIN 總表（每個頻點：注入、VIN 實測、噪訊中 PCIe link、各 rail 相對 VIN 衰減、Workload）",
             list(SUM_HEAD), summary_rows(res), {"verdict_col": 8, "wrap": {2, 9}})]
+    out += [t for t in (wl_cond_table(caps, res), perf_freq_table(res)) if t]
     rr_ = ref_rows(res)
     if rr_:
         out.append(("Test ID 7 · 有／無 noise 比對（無 noise → 有 noise；Idle 比 Idle、Workload 比 Workload；無 noise = 開跑前 3 次平均，最低取 3 次最低；Vp-p 單位 mV；只記錄不判定）",
@@ -1614,6 +1795,7 @@ def report_tables(caps, log=None):
         out += [tuple(x) if len(x) == 4 else tuple(x) + ({},) for x in SV._id7_fft_table(res)]
         if any("Read" in str(r.get("wl_name")) for r in res):  # 0.164：Workload 是讀 → 「Sequential Write script」標題照實寫
             out = [(t.replace("Sequential Write script", WL_READ_NAME), h, rr, o) for t, h, rr, o in out]
+        out = fix_perf_tables(out, res)
         if any(r.get("base_wl") for r in res):                # 0.161：Workload 段的基準不再是「沒跑 Workload」那一份 → 標題照實寫
             fix = (("打 noise 前、沒跑 Workload；", "打 noise 前、Idle；"),
                    ("Workload 段含 Workload 本身的漣波", "Workload 段跟「有跑 Workload、沒打 noise」的原始 FFT 比"))
@@ -2398,7 +2580,8 @@ def run_case(cap, seq, n_tot):
             h_ = host or _host(cap)[0]
             perf, note = wl_stop(h_) if h_ is not None else (None, "測試主機斷線，讀不到 fio 結果")
             res["wl_perf"], res["wl_note"] = perf, note
-            res["wl_perf0"] = st.get("wl_perf0")
+            res["wl_perf0"], res["wl_s0"] = st.get("wl_perf0"), st.get("wl_s0")
+            res["wl_cmd"], res["wl_fill_ok"] = getattr(cap, "_n7_cmd", None), getattr(cap, "_n7_fill", None)
             res.pop("wl_started", None)
             sec = time.monotonic() - res.pop("_t_wl", time.monotonic())
             cap.log(f"〰 第 {seq} 次 {tag} · Workload 結束（跑了 {sec:.0f} s{'，noise 全程開著' if st.get('fg_on') else ''}）→ {perf if perf else note}")
