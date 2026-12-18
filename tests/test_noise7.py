@@ -1439,7 +1439,7 @@ class ZoomTest(unittest.TestCase):
         for sig in ("VIN", "VBUS"):
             vd, off = NZ.v_plan(sig, 3.3, 0.1)
             self.assertEqual(vd, 0.1)
-            self.assertTrue(NZ.v_fits(vd, off, 3.053, 3.415), (sig, off))
+            self.assertTrue(NZ.v_fits(vd, off, 2.964, 3.415), (sig, off))                # 12-18 實機 VBUS 最低 2.964 V
             self.assertTrue(NZ.v_fits(*NZ.v_plan(sig, 12.0, 0.1), 11.1, 12.4))        # U.2：自動換大檔位
         a, b = NZ.v_plan("VIN", 3.3, 0.1)[1], NZ.v_plan("VBUS", 3.3, 0.1)[1]
         self.assertAlmostEqual((a - b) / 0.1, 2.5)                                     # 兩路錯開
@@ -1454,7 +1454,7 @@ class ZoomTest(unittest.TestCase):
 
     def test_user_setting_kept(self):
         """使用者在示波器上已經調好 100 mV/div → 不動、結束也不改"""
-        st, sent, _cur, logs = self._run([{"ch": 1, "vdiv": 0.1, "offset": -3.1}, {"ch": 2, "vdiv": 0.1, "offset": -3.35}], fn=NZ.v_restore)
+        st, sent, _cur, logs = self._run([{"ch": 1, "vdiv": 0.1, "offset": -3.1}, {"ch": 2, "vdiv": 0.1, "offset": -3.3}], fn=NZ.v_restore)
         self.assertEqual(sent, [])
         self.assertTrue(all("不動" in x for x in logs), logs)
         self.assertEqual(self._run([{"ch": 1, "vdiv": 1.0, "offset": 0.0}], p={"vdiv": ""})[1], [])    # 欄位空白 = 不管
@@ -1466,30 +1466,37 @@ class ZoomTest(unittest.TestCase):
         self.assertEqual(cur[1]["vdiv"], 0.2)
         self.assertTrue(any("碰到畫面邊緣" in x for x in logs), logs)
 
-    def _moved(self, off, y):
-        """跑到一半有人把 VBUS 的 Offset 轉成 off，接著抓到 y → (VBUS 現在的設定, 送出的指令, log)"""
-        rows = [{"ch": 1, "vdiv": 0.1, "offset": -3.322}, {"ch": 2, "vdiv": 0.1, "offset": -3.402}]
+    def _moved(self, vd, y):
+        """工具記的是 200 mV/div、Offset −3.534 V，跑到一半 V/div 被轉成 vd，接著抓到 y → (VBUS 現在的設定, 送出的指令, log)"""
+        rows = [{"ch": 1, "vdiv": 0.1, "offset": -3.1}, {"ch": 2, "vdiv": 0.1, "offset": -3.3}]
         t = np.arange(len(y)) / 1e6
 
         def fn(c, s):
-            c.links["slave"].call(lambda d: d.w(f"C2:OFFSET {off}V"))
+            s["vz"]["VBUS"].update(vdiv=0.2, offset=-3.534)
+            c.links["slave"].call(lambda d: (d.w(f"C2:VOLT_DIV {vd}V"), d.w("C2:OFFSET -3.534V")))
             NZ.v_fix(c, s, {"VIN": (t, np.linspace(3.2, 3.4, len(t))), "VBUS": (t, np.asarray(y, float))})
         _st, sent, cur, logs = self._run(rows, fn=fn)
-        return cur[2], sent[1:], logs
+        return cur[2], sent[2:], logs
 
     def test_knob_moved_restored(self):
-        """0.168（12-18 實機數字）：Offset 被轉到 −3.534 V，Workload 的 VBUS 整條在畫面下面 → 調回 −3.402，不放寬"""
-        c, sent, logs = self._moved(-3.534, np.full(100, 3.134))
-        self.assertEqual((c["vdiv"], c["offset"]), (0.1, -3.402))
+        """0.168（12-18 實機數字）：200 → 100 mV/div、Offset −3.534 V，Workload 的 VBUS 整條在畫面下面 → 調回 200，不再放寬"""
+        c, sent, logs = self._moved(0.1, np.full(100, 3.134))
+        self.assertEqual((c["vdiv"], c["offset"]), (0.2, -3.534))
         self.assertTrue(all(x.startswith("C2") for x in sent), sent)                # VIN 正常 → 不碰
         self.assertTrue(any("整條在畫面外" in x and "被改成" in x for x in logs), logs)
-        c, _s, _l = self._moved(-3.534, np.clip(np.linspace(3.06, 3.2, 100), 3.134, None))   # 只切到一半
-        self.assertEqual(c["offset"], -3.402)
+        c, _s, _l = self._moved(0.1, np.clip(np.linspace(3.06, 3.2, 100), 3.134, None))      # 只切到一半
+        self.assertEqual(c["vdiv"], 0.2)
 
     def test_knob_moved_still_visible(self):
         """使用者自己移、還在畫面內 → 照他的；整段同一個值但在畫面中間 = 壞讀值，也不動"""
-        self.assertEqual(self._moved(-3.534, np.linspace(3.25, 3.45, 100))[1], [])
-        self.assertEqual(self._moved(-3.402, np.full(100, 3.4))[1], [])
+        self.assertEqual(self._moved(0.1, np.linspace(3.25, 3.45, 100))[1], [])
+        self.assertEqual(self._moved(0.2, np.full(100, 3.4))[1], [])
+
+    def test_start_too_high_is_replanned(self):
+        """12-18：開始時 VBUS 在 −3.402 V，畫面下緣 3.00 V，1K Workload 就碰到邊緣 → 開跑前就擺好"""
+        _st, _sent, cur, _l = self._run([{"ch": 1, "vdiv": 0.1, "offset": -3.1}, {"ch": 2, "vdiv": 0.1, "offset": -3.402}])
+        self.assertEqual(cur[2]["vdiv"], 0.1)
+        self.assertTrue(NZ.v_fits(0.1, cur[2]["offset"], 2.964, 3.415), cur[2])
 
     def test_freq(self):
         from scope_wave_saver import pmeas as PM

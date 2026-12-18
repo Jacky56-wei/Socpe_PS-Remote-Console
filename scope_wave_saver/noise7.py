@@ -171,7 +171,7 @@ def zoom_vdiv(p):
 
 
 V_SLOT = {"VIN": 1.0, "VBUS": -1.5}          # 兩路錯開 2.5 格，Idle 時 120 mVpp（1.2 格）不會疊在一起
-V_LO, V_HI = 0.925, 1.035                   # 要裝得進畫面的範圍（× 標稱）：12-17 實機 Workload 最低 3.108 V、Idle 最高 3.40 V
+V_LO, V_HI = 0.89, 1.035                    # 要裝得進畫面的範圍（× 標稱）：12-18 實機全速讀＋noise，VBUS 最低 2.964 V；Idle 最高 3.40 V
 V_STEPS = [m * 10 ** e for e in range(-3, 2) for m in (1, 2, 5)]
 
 
@@ -792,7 +792,7 @@ def v_setup(cap, st):
 def v_fix(cap, st, raw):
     """這一張 VIN／VBUS 碰到畫面上下緣（讀值會被切平）或整條在畫面外 → 下一張前修好：
     測試中有人轉過旋鈕 → 調回工具記的位置；沒人動過 → 刻度放寬一檔、重新擺位置。還在畫面內就不管（使用者自己移的照他的）。
-    0.168（12-18 實機：VBUS Offset −3.402 → −3.534 V，Workload 整條掉到畫面外，33K 起連續沒量到）：
+    0.168（12-18 實機：VBUS 工具放寬成 200 mV/div、Offset −3.534 V 之後，V/div 被轉回 100，Workload 整條掉到畫面外，33K 起連續沒量到）：
     每次讀示波器現在的 V/div、Offset 來判斷；raw 要給還沒刪掉無效波形的那份，整條在畫面外才看得出來"""
     from . import settings as ST
     from .lecroy import saturated
