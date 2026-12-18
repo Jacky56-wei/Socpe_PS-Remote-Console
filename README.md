@@ -11,6 +11,16 @@
 
 ## 更新紀錄
 
+## 0.172 示波器上的接線訊號名跟著改 VSTR（2026-12-18）
+
+12-18 使用者「要更新UI 接線訊號名」。
+
+- **示波器畫面上的 C4 名稱**：以前只有連線那一刻寫通道名稱（Alias＋Label）。0.170 以前寫的 IBUS 如果還留在 6104B 上（連線時寫失敗、前面板被改過），0.171 開始擷取時不會再改。
+  - 現在每次開始擷取都讀回 C4 的名稱。跟這輪接線不一樣 → 改成 VSTR（Test ID 13 是 PWRDIS），log 寫「C4 是「IBUS」→ 改成 VSTR」。
+  - 只讀 C4，C1–C3 連線時已經寫好。示範模式不讀。
+- **示範用 6104B 實圖**（`assets/placeholder_6104B.png`，示範模式的上下實圖、報告實圖）：C4 從「IBUS 200 mA/div」改成「VSTR 5.00 V/div、−17.0 V」，波形改成 Boost 充電斜坡。
+- 檢查：示範模式開 GUI，Test ID 3／4／5／7／10／11／12／13／自訂、三個 Test ID 的接線說明視窗、擷取完的畫面，逐個掃元件文字（含接線圖 Canvas），都沒有 IBUS。
+
 ## 0.171 輔 6104B C4 改量 VSTR（Test ID 13 換 PWRDIS），不再量 IBUS；Brownout 加 VSTR 最低值、回復時間（2026-12-18）
 
 12-18 使用者「ScopeWave 的 6104B CH4 改成 VSTR（平常）／PWRDIS（Test ID 13），不再量 IBUS」「12根訊號 IBUS 改為VSTR or pwrdis」「然後評估VSTR 在各項目能比對哪些參考資訊」。
