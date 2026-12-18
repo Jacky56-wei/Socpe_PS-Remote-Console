@@ -1550,12 +1550,15 @@ def result_for_report(n7):
 
 def results_from_caps(caps):
     """各次 info.json 的 noise7 → results（照 case 編號、序號排；同一個 case 跑多輪 → 每輪一列）"""
-    out = []
+    out, after = [], {js.get("seq"): js.get("nvme_after") for js in caps or []}
     for js in caps or []:
         n7 = js.get("noise7")
         if n7:
             r = result_for_report(n7)
             r["ssd_temp"], r["ssd_hot"] = ssd_heat(js.get("nvme"))          # 0.167：效能要跟碟溫一起看
+            a = after.get((js.get("seq") or 0) - 1)
+            if r.get("pre") is None and a and a.get("result"):              # 0.168 以前沒有這一步 → 上一個頻點關 noise 後那次（隔約 1 s）
+                r["pre"] = f"{a['result']} {a.get('link') or ''}".strip() + "（上一個頻點結束時）"
             out.append((n7.get("case") if n7.get("case") is not None else 999, js.get("seq") or 0, r))
     return [r for _c, _s, r in sorted(out, key=lambda x: (int(x[0]) if str(x[0]).isdigit() else 999, x[1]))]
 
@@ -1645,7 +1648,7 @@ def wl_guide(caps):
         return []
     c = {r[0]: r[1] for r in t[2]}
     pre = [f"開跑前：{c['開跑前準備']}，再抓一組沒打 noise 的基準"] if "開跑前準備" in c else []
-    flow = pre + ["每個頻點：打 noise → Idle（不跑 fio）擷取波形和 FFT",
+    flow = pre + ["每個頻點：先認碟，碟正常（link 沒降、SMART 沒警告）→ 打 noise → Idle（不跑 fio）擷取波形和 FFT",
                   f"noise 不關，跑 Workload「{c['Workload']}」（block size {c['Block size']}、QD {c['Queue depth']}、{c['I/O 引擎']}；{c['範圍']}）"
                   + (f"，{c['每頻點時間']}" if "每頻點時間" in c else "") + f"；fio 啟動 {WARMUP_S:g} s 後再擷取一次",
                   "Workload 還在跑時查 PCIe link 和 SMART → 停 fio、讀效能 → 關 noise → 再認碟"]
@@ -1734,7 +1737,7 @@ def fix_perf_tables(tables, results):
     return out
 
 
-SUM_HEAD = ["Case", "Frequency", "注入", "VIN 實測 Vpp", "注入到位", "噪訊中 PCIe link", "Idle 相對 VIN 衰減最小",
+SUM_HEAD = ["Case", "Frequency", "打 noise 前認碟", "注入", "VIN 實測 Vpp", "注入到位", "噪訊中 PCIe link", "Idle 相對 VIN 衰減最小",
             "Workload", "判定", "說明"]
 
 
@@ -1768,6 +1771,9 @@ def conclusion_notes(results):
     if low:
         t = next(iter(low))[1]
         out.append(f"VIN 注入不到 {t:g} mVpp 的有 {len(low)} 個頻點（" + "、".join(f"{f} {min(v):.0f}" for (f, _t), v in low.items()) + " mVpp）")
+    fix = [r for r in res if r.get("pre_fix")]
+    if fix:
+        out.append(f"打 noise 前碟不正常、救回後才打的有 {len(fix)} 次（" + "、".join(dict.fromkeys(str(r.get("freq_label")) for r in fix)) + "）")
     lows = [r for r in res if r.get("vin_low")]
     if lows:
         v = min((r.get("vin_dc") or {}).get("Workload", {}).get("mean") or 99 for r in lows)
@@ -1790,7 +1796,7 @@ def summary_rows(results):
             wl += f"（{r['wl_s']:.0f} s）"
         rows.append([f"{int(r['case']):02d}" if r.get("case") is not None else NA,
                      SV.id7_freq_text(r.get("freq_hz"), r.get("freq_label")),
-                     inj_desc(r), vin_desc(r),
+                     (r.get("pre") or NA) + ("（救回）" if r.get("pre_fix") else ""), inj_desc(r), vin_desc(r),
                      r.get("inj_ok") or NA, r.get("link_disp") or NA,
                      NA if w is None else f"{w[1]} {w[0]:.1f} dB", wl, r.get("rec") or NA, r.get("notes") or ""])
     return rows
@@ -1802,7 +1808,7 @@ def report_tables(caps, log=None):
     if not res:
         return []
     out = [("Test ID 7 · Noise on VIN 總表（每個頻點：注入、VIN 實測、噪訊中 PCIe link、各 rail 相對 VIN 衰減、Workload）",
-            list(SUM_HEAD), summary_rows(res), {"verdict_col": 8, "wrap": {2, 9}})]
+            list(SUM_HEAD), summary_rows(res), {"verdict_col": 9, "wrap": {3, 10}})]
     out += [t for t in (wl_cond_table(caps, res), perf_freq_table(res)) if t]
     rr_ = ref_rows(res)
     if rr_:
@@ -2467,6 +2473,123 @@ def _vin_back(cap, st, seq):
     return True
 
 
+PRE_COOL_S, PRE_POLL_S = 300.0, 10.0       # 0.169：打 noise 前碟過熱 → 最多等這麼久降溫、每幾秒看一次（工具預設，非規範值）
+PRE_REBOOTS = 2                            # 打 noise 前救碟：PWR_SW 重開主機最多幾次
+
+
+def _cw(nv):
+    """認碟結果的 SMART critical_warning（讀不到 → 0）"""
+    from . import nvmecheck as NV
+    return max([NV._smart_cw(d) or 0 for d in (nv or {}).get("drives") or []] or [0])
+
+
+def pre_bad(nv, cw0=0):
+    """打 noise 前這次認碟 → 哪裡不正常；正常 → ''。正常 = 認到碟、link 沒降速／降寬、SMART 沒有警告（開跑前就有的非溫度警告不算）"""
+    from . import nvmecheck as NV
+    r = (nv or {}).get("result")
+    if r is None:
+        return "認碟沒有結果"
+    if r == NV.OK or (r == NV.SMART_WARN and not _cw(nv) & ~(int(cw0) & ~0x02)):
+        return ""
+    return f"{r}（{nv.get('detail') or nv.get('link') or '—'}）"
+
+
+def pre_check(cap, st, seq, prog, tag):
+    """0.169（12-18 使用者：「進行每個test case 前正常認碟後，才開始noise on 這樣才有意義」）→ (開頭那次認碟的結果文字, 救回的說明)
+    每個 case 打 noise 前主機開著 rescan 一次，碟正常才往下。以前只看「認到就好」：降速、SMART 警告、重開後還認不到都照打。
+      過熱（SMART 溫度 bit）→ 等降溫；其他不正常 → link reset → 還是不正常 →「認不到時」選繼續的話 PWR_SW 重開主機（最多 PRE_REBOOTS 次）
+      救不回來 → 這個 case 不打、整輪停（DUT 繼續有電、留現場）：後面的頻點打了也沒有意義"""
+    from . import nvmecheck as NV
+    from .capture import Stopped
+    if cap._nv is None or not cap._nv.enabled:
+        if not st.get("pre_warned"):
+            st["pre_warned"] = True
+            cap.log("⚠ 沒啟用自動認碟（④）→ 打 noise 前沒辦法確認碟正常")
+        return NA, ""
+    cfg = cap.cfg.get("nvme") or {}
+    cw0 = _cw(getattr(cap, "_pre_nvme", None))
+
+    def look(ph="打 noise 前（主機開著）"):
+        prog("nvme", msg=f"{tag}：打 noise 前先認碟")
+        cap._nvme_kick(seq, ph, 0.0)
+        r = cap._nvme_collect(seq, prog, gate=False)
+        if cap.stop_evt.is_set():
+            raise Stopped()
+        return r
+
+    nv = look()
+    bad = first = pre_bad(nv, cw0)
+    how = ""
+    if bad:
+        cap.log(f"⚠ 第 {seq} 次 {tag}：打 noise 前碟不正常：{bad} → 先不打")
+    if bad and nv and nv.get("result") == NV.SMART_WARN and _cw(nv) & 0x02:
+        t0 = time.monotonic()
+        while bad and nv and nv.get("result") == NV.SMART_WARN and _cw(nv) & 0x02 and time.monotonic() - t0 < PRE_COOL_S:
+            prog("waiting", msg=f"{tag}：碟過熱，等降溫 {time.monotonic() - t0:.0f}／{PRE_COOL_S:g} s")
+            if cap.stop_evt.wait(PRE_POLL_S):
+                raise Stopped()
+            nv = look("等降溫（主機開著）")
+            bad = pre_bad(nv, cw0)
+        how = f"等降溫 {time.monotonic() - t0:.0f} s"
+    if bad and (nv or {}).get("result") in (None, NV.ERR):                  # 主機剛好斷線 → 等它自己連回來
+        try:
+            lim = max(float(cfg.get("gate_s") or 120.0), 0.0)
+        except (TypeError, ValueError):
+            lim = 120.0
+        t0 = time.monotonic()
+        while bad and (nv or {}).get("result") in (None, NV.ERR) and time.monotonic() - t0 < lim:
+            prog("waiting", msg=f"{tag}：測試主機沒連線，等連回 {time.monotonic() - t0:.0f}／{lim:g} s")
+            if cap.stop_evt.wait(min(PRE_POLL_S, lim)):
+                raise Stopped()
+            nv = look("等測試主機連回（主機開著）")
+            bad = pre_bad(nv, cw0)
+        how = f"等測試主機連回 {time.monotonic() - t0:.0f} s"
+    if bad and (nv or {}).get("result") not in (None, NV.SMART_WARN, NV.ERR):     # SMART 警告、主機沒連線：link reset 沒用
+        lr = cap._link_reset(seq, prog)
+        if lr.get("ok"):
+            nv, how = lr.get("res"), "link reset"
+            bad = pre_bad(nv, cw0)
+    if callable(cfg.get("reboot")) and str(cfg.get("gate_fail") or "stop") == "next":
+        for k in range(PRE_REBOOTS):
+            if not bad or (nv or {}).get("result") == NV.SMART_WARN or cap.stop_evt.is_set():
+                break
+            rb = cap._reboot_rescan(seq, prog)
+            if rb.get("ok"):
+                nv, how = rb.get("res"), "PWR_SW 重開主機" + (f" {k + 1} 次" if k else "")
+                bad = pre_bad(nv, cw0)
+    if cap.stop_evt.is_set():
+        raise Stopped()
+    if bad:
+        txt = f"第 {seq} 次 {tag}：打 noise 前碟不正常、救不回來（{bad}）→ 這個頻點沒打，整輪停止"
+        cap.log(f"■ {txt}（DUT 繼續有電，留現場）")
+        _stop_note(cap, txt)
+        cap._hold_output = True
+        cap.emit("nvme_drop", {"seq": seq, "nvme": nv or {}, "pre": False})
+        cap.stop_evt.set()
+        raise Stopped()
+    cap._n7_nv = nv
+    if first:
+        _vin_back(cap, st, seq)                             # 重開主機時 N6705 的 VIN 可能斷過電（U.2）
+        cap.log(f"✓ 第 {seq} 次 {tag}：{how} 後碟正常（link {nv.get('link') or '—'}）→ 開始")
+        return f"OK {nv.get('link') or ''}".strip(), f"打 noise 前碟不正常：{first}，{how} 後正常才打"
+    return f"OK {nv.get('link') or ''}".strip(), ""
+
+
+def _stop_note(cap, txt):
+    """整輪因為碟不正常停下來 → 記進 run_info.json（這個頻點沒有擷取資料，報告結論要寫得出來）"""
+    import json
+    import os
+    p = os.path.join(cap.run_dir, "run_info.json")
+    try:
+        with open(p, encoding="utf-8") as f:
+            info = json.load(f)
+        info["n7_stop"] = txt
+        with open(p, "w", encoding="utf-8") as f:
+            json.dump(info, f, ensure_ascii=False, indent=1)
+    except (OSError, ValueError) as e:
+        cap.log(f"⚠ run_info.json 寫入失敗：{type(e).__name__}: {e}")
+
+
 def run_case(cap, seq, n_tot):
     """一個頻點（= capture.once 的 Test ID 7 版本）→ captured 事件的 dict"""
     import json
@@ -2511,6 +2634,7 @@ def run_case(cap, seq, n_tot):
         _vin_back(cap, st, seq)
         baseline(cap, st, seq, prog)                        # 0.150：第一個頻點前抓原始 FFT（之後直接回）
         res["ref"], res["base_wl"] = st.get("ref") or {}, bool(st.get("base_wl"))
+        res["pre"], res["pre_fix"] = pre_check(cap, st, seq, prog, tag)        # 0.169：碟正常才打 noise
         res["busy"] = idle_wait(cap, st, prog, seq, tag) if case["freq_hz"] and not res.get("cal") else ""      # 0.166
         injected = _inject_on(cap, st, case, res)
         if res.get("na"):
@@ -2664,6 +2788,8 @@ def run_case(cap, seq, n_tot):
         fails.append(f"FFT 衰減 < {st['lim']:g} dB（" + "；".join(bad) + "）")
     if res.get("wl_note") and not res.get("wl_perf"):
         notes.append(f"Workload：{res['wl_note']}")
+    if res.get("pre_fix"):
+        notes.append(res["pre_fix"])
     if res.get("busy"):
         notes.append(res["busy"])
     if res.get("vin_low"):

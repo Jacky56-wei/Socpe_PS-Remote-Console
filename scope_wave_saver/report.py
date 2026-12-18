@@ -319,6 +319,7 @@ def _n7_kvs(n7):
     fs = [f for f in idle if f.get("atten_db") is not None]
     w = min(fs, key=lambda f: f["atten_db"]) if fs else None
     return [("VIN 供電", n7.get("vin_src") or ""),
+            ("打 noise 前認碟", (n7.get("pre") or "") + (f"　{n7['pre_fix']}" if n7.get("pre_fix") else "")),
             ("注入", _NZ().inj_desc(n7)),
             ("VIN 實測", _NZ().vin_desc(n7) + "　" + str(n7.get("inj_ok") or "")),
             ("噪訊中 PCIe link", n7.get("link_disp") or ""),
@@ -2085,6 +2086,8 @@ def case_summary(t_head, t_rows, s_rows, col, caps=None, info=None, pre=None):
         parts.append((False, f"；N/A {n['REC']} 個（不注入／超出範圍）" if tid == 7 else f"；只記錄 {n['REC']} 次（下電／不認碟）"))
     parts.append((False, "。"))
     n7_notes = _NZ().conclusion_notes(_NZ().results_from_caps(caps)) if tid == 7 else []
+    if tid == 7 and info.get("n7_stop"):                   # 0.169：打 noise 前碟不正常、救不回來 → 整輪停
+        n7_notes.insert(0, str(info["n7_stop"]))
     if n7_notes:                                           # 0.157：PASS 只代表 link 沒掉，注入量不夠、Workload 沒跑要寫在結論
         parts.append((True, "注意："))
         parts.append((False, "；".join(n7_notes) + "。"))
