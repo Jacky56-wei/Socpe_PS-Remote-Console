@@ -84,6 +84,9 @@ def _report_shot(run_dir):
     """報告.html 摘要頁截圖（要有 google-chrome；沒有就略過）"""
     chrome = shutil.which("google-chrome") or shutil.which("chromium")
     rep = os.path.join(run_dir, "報告.html")
+    if not os.path.isfile(rep):                       # 0.171：報告檔名早就改成「整輪資料夾名.html」（舊名找不到 → 一直略過）
+        import glob
+        rep = next(iter(sorted(glob.glob(os.path.join(run_dir, "*.html")))), rep)
     if not chrome or not os.path.isfile(rep):
         print("（略過 HTML 報告截圖：沒有 chrome 或沒有報告）")
         return

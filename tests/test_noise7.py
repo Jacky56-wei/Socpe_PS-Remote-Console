@@ -904,7 +904,7 @@ class ScopeFftTest(unittest.TestCase):
         ln = {"master": _Ln("8208HD"), "slave": _Ln("6104B")}
         bus.dir = "steady"
         chans = {"8208HD": list(enumerate(("CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn"), 1)),
-                 "6104B": list(enumerate(("VIN", "VBUS", "BUSPG", "IBUS"), 1))}
+                 "6104B": list(enumerate(("VIN", "VBUS", "BUSPG", "VSTR"), 1))}
         cap = SimpleNamespace(links=ln, cfg={"chans": chans}, log=logs.append, stop_evt=threading.Event(), run_dir=tempfile.mkdtemp())
         st = {"p": _p(fft=fft), "skip": (), "dwell": 0.0, "base": None}
         return cap, st, logs, bus

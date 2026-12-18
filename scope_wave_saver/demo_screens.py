@@ -82,6 +82,6 @@ if __name__ == "__main__":
     here = os.path.join(os.path.dirname(os.path.abspath(__file__)), "assets")
     make(os.path.join(here, "placeholder_8208HD.png"), "WaveRunner 8208HD",
          ["CORE", "DDRVPP", "GPIO", "DDRIO", "PHYIO", "NFIO", "NFCORE", "RSTn"], size=(1920, 1080))
-    make(os.path.join(here, "placeholder_6104B.png"), "HDO6104B", ["VIN", "VBUS", "BUSPG", "IBUS"], {"IBUS": "A"},
+    make(os.path.join(here, "placeholder_6104B.png"), "HDO6104B", ["VIN", "VBUS", "BUSPG", "VSTR"], {},
          size=(1280, 800), ext=True)
     print("ok")

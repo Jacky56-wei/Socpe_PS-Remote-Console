@@ -4,10 +4,10 @@
 2026-12-02 使用者：「再多一個表格整理：各 rail rise/fall time/each rail delta time, mean」
 2026-12-02 使用者：「結果有每個 rail voltage mean 值嗎」「要穩定值才抓」→ 加「電壓」：每次擷取 ON 那一端
   「穩定段」的平均（sequencing.steady_mean：±3 % 內、至少 5 % 長、頭尾差 ≤ 1 %；沒穩定 → 空白、不算進平均），
-  本次＋跨次數平均／最小／最大（V；電流 rail IBUS 是 A）
+  本次＋跨次數平均／最小／最大（V；舊資料的電流 rail IBUS 是 A；0.171 起輔 C4 = VSTR，V）
 
 每次擷取用 sequencing.analyze 的結果（同一筆波形，PC 計算）：
-  · Rise time = 上電那次的 10 % → 90 % 時間；Fall time = 下電那次的 90 % → 10 % 時間（電流 IBUS 用峰值／起始電流的 10–90 %）
+  · Rise time = 上電那次的 10 % → 90 % 時間；Fall time = 下電那次的 90 % → 10 % 時間（舊資料電流 IBUS 用峰值／起始電流的 10–90 %）
   · Δt = 該 rail 上／下電時間（高門檻穿越；RSTn／BUSPG 用邏輯門檻）− 參考 rail（預設 VIN），上電、下電分開
   · 平均 = 這次連續擷取裡所有有值的次數平均；另記最小、最大、次數（CSV）
 一次擷取只會是上電或下電其中一種（看 sequencing 的方向判斷），所以 Rise／Fall 各自累計。
@@ -112,8 +112,8 @@ class RailStats:
         with open(path, "w", newline="", encoding="utf-8-sig") as f:
             w = csv.writer(f)
             w.writerow([f"# 上電 {self.n_up} 次、下電 {self.n_dn} 次；Rise／Fall = 10 % ↔ 90 %；Δt = 上／下電時間 − 參考 {self.ref}"
-                        "（高門檻穿越，RSTn／BUSPG 用邏輯門檻）；時間 = 觸發相對；電流 IBUS 用峰值／起始電流的 10–90 %；"
-                        "電壓 = ON 那一端穩定段平均（±3 % 內、至少 5 % 長；沒穩定不抓），IBUS 為 A"])
+                        "（高門檻穿越，RSTn／BUSPG 用邏輯門檻）；時間 = 觸發相對；電流 rail（舊資料 IBUS）用峰值／起始電流的 10–90 %；"
+                        "電壓 = ON 那一端穩定段平均（±3 % 內、至少 5 % 長；沒穩定不抓），電流 rail 為 A"])
             w.writerow(head)
             for r in self.names():
                 n = r["name"]

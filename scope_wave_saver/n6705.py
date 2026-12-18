@@ -198,10 +198,14 @@ class SimN6705(N6705):
             ch = (_chans(c) or [1])[0]
             return f"{self._v_now(ch):.4f}"
         if c.startswith("MEAS:CURR?"):
-            # 0.135 示範：PWRDIS 通道當成 DUT 端下拉 SIM_PWRDIS_R（模擬值，不是規格）；其他通道 0 A
+            # 0.135 示範：PWRDIS 通道當成 DUT 端下拉 SIM_PWRDIS_R（模擬值，不是規格）
+            # 0.171 示範：其他通道當成 DUT VIN（定功率 SIM_DUT_W，VIN < 1 V 不吃電；模擬值，不是規格）→ PLP 設計 hold-up 有負載可算
             ch = (_chans(c) or [1])[0]
             v = self._v_now(ch)
-            i = v / SIM_PWRDIS_R if "PWRDIS" in str(self.labels.get(ch, "")).upper() else 0.0
+            if "PWRDIS" in str(self.labels.get(ch, "")).upper():
+                i = v / SIM_PWRDIS_R
+            else:
+                i = (SIM_DUT_W[0] if v < 6.0 else SIM_DUT_W[1]) / v if v >= 1.0 else 0.0
             return f"{i:.6e}"
         if c.startswith("ARB:VOLT:SIN:") and "?" in c:
             ch = (_chans(c) or [1])[0]
@@ -370,6 +374,7 @@ def installed_channels(dev):
 
 SIM_MODS = {1: "N6762A", 2: "N6754A", 3: "N6762A", 4: "N6731B"}   # 示範模式的模組
 SIM_PWRDIS_R = 10e3      # 示範模式 PWRDIS 通道的負載（模擬值）
+SIM_DUT_W = (2.5, 8.0)   # 0.171 示範模式 DUT 吃的功率 W（M.2、U.2；模擬值，不是規格）
 SIM_RANGE_A = 3.06       # 示範模式 SENS:CURR:RANG? 初始讀回（模擬值）
 
 

@@ -11,6 +11,23 @@
 
 ## 更新紀錄
 
+## 0.171 輔 6104B C4 改量 VSTR（Test ID 13 換 PWRDIS），不再量 IBUS；Brownout 加 VSTR 最低值、回復時間（2026-12-18）
+
+12-18 使用者「ScopeWave 的 6104B CH4 改成 VSTR（平常）／PWRDIS（Test ID 13），不再量 IBUS」「12根訊號 IBUS 改為VSTR or pwrdis」「然後評估VSTR 在各項目能比對哪些參考資訊」。
+
+- **通道**：輔 6104B C1 VIN、C2 VBUS、C3 BUSPG、**C4 VSTR**（PLP 儲能電壓，電壓探棒、單位 V）。只有 Test ID 13 換成 PWRDIS，跑完名稱改回 VSTR。
+  - C4 常開：開始擷取時關著就打開，跑完不關（以前 IBUS 平常關閉、Test ID 4／5／13 才打開、跑完關回去）。
+  - C4 刻度：開始時看不到 26–33 V（約 28–31 V）→ 自動設 5 V/div、Offset −17 V（畫面 −3～37 V）；看得到就不動。Test ID 13 PWRDIS 看不清楚 0–High → 1 V/div。Test ID 7 空載校正（C4 探棒改夾 ripple board J5）不動。
+  - VSTR 標稱：U.2 EQ1 28.43 V（SGM41664 FBS 680k／30.1k，最差組合 27.50–29.39 V）、M.2 PJ2 31.2 V，依 VIN 自動選。
+- **IBUS 拿掉**：通道名稱、單位 A、Auto scale、示範模式、接線圖、說明都改成 VSTR。**舊資料有 IBUS 照樣打得開**（排序、單位 A、電流列照舊）。
+- **PLP 設計 hold-up 的負載改用 N6705 讀**：ARB 跑的時候每 0.2 s 讀 N6705 VIN 通道 V／I，取 VIN 開始掉之前那個準位的電流中位數 × 輔 VIN。讀不到（VIN 在準位太短、沒連線、讀到零點）→ 報告寫原因、不算設計值。
+- **U.2 hold-up 改正**：舊的是 27k（VSTR 31.6 V、約 18–26 ms）→ 28.43 V、3 A 約 **14–20 ms**（1800 µF）。All in Test 不動，本工具算 EQ1 時把 FBS 下電阻蓋成 30.1k。
+- **PLP 實測／spec 對比表加 VSTR**：斷電前 VSTR 對設計範圍（低於 STRPG ↑ 標 ⚠ 沒充滿）、PLP 放完那一刻的 VSTR、儲能電容估算 C_est 對 C_STR −20 %、冷開機 VSTR 充到 STRPG ↑ 的時間對設計估算。
+- **Test ID 12 Brownout（Test ID 11 也算）**：新表「Brownout VSTR：放電最低值／回復時間」——放電最低值對設計預期（N6705 負載 × PLP 供電時間）、回復時間（VIN 回到 90 % → VSTR 回到 dip 前 − 2 %）對 Boost 回充估算、回充平均電流 = C_STR × dV/dt。結果總表主要實測多「VSTR 最低／回復」。
+- 合併波形圖：VSTR 放下面小圖（自己的電壓軸），上面 rail 的刻度不變。波形完整檢查不判 VSTR（充放電本來就慢）。
+- 評估文件：[docs/VSTR比對評估.md](docs/VSTR比對評估.md)（每個 Test ID 能比什麼、設計參考值、3 個設計疑點）。
+- 驗證：Linux Xvfb 1920×1080 示範模式；`tests/test_vstr_c4.py` 等。**實機（6104B C4 換電壓探棒後的 V/div 讀寫、N6705 ARB 中 MEAS:CURR?）未驗證。**
+
 ## 0.170 Test ID 7：標準頻點加 50K、55K、58K、62K、65K（2026-12-18）
 
 12-18 使用者「再把47K之後加入50/55/58/62/65 Khz test case」。47K 的 VIN 注入是 66 mVpp（PASS），68K 是 50 mVpp（ERROR），60 mVpp 的分界在中間，加密來找。
@@ -2122,6 +2139,7 @@ py -3 -m pytest tests/gui_smoke_simple.py
 │   ├── busname.py / pmeas.py          bus name 寫入；觸發通道解析（P 量測 UI 已拿掉）
 │   ├── sequencing.py / rails.py       上／下電方向、各 rail 10–90 % 與上／下電時間；通道名與標稱
 │   ├── railstat.py                    Rail 時序整理表：Rise／Fall time、Δt、平均（rail_時序整理.csv）
+│   ├── vinload.py                     PLP 設計 hold-up 的負載：ARB 跑的時候背景讀 N6705 VIN 電流（0.171，取代 IBUS）
 │   ├── report.py                      HTML 報告內容（交給 u2core.htmlreport.write_summary 排版）、中控電腦資訊
 │   ├── nvmehost.py / nvmecheck.py     測試主機 agent（w2agent／u2agent）NVMe rescan；自動認碟判定
 │   ├── figs.py                        報告圖：每個 ARB case 的 ARB 波形、各通道波形
@@ -2132,6 +2150,7 @@ py -3 -m pytest tests/gui_smoke_simple.py
 ├── tests/                             離線測試（假儀器、假主機）＋ gui_smoke_simple.py
 ├── docs/
 │   ├── 操作手冊.md / 操作手冊.pdf      圖文版操作手冊
+│   ├── VSTR比對評估.md                 輔 C4 VSTR 在各 Test ID 能比的參考資訊（0.171）
 │   ├── img/                           手冊截圖（make_images.py 產生）
 │   ├── make_images.py                 開 GUI（示範模式）截圖、依 widget 座標裁切
 │   └── build_pdf.py                   Markdown → PDF（Chrome 無頭列印）
@@ -2154,6 +2173,8 @@ py -3 -m pytest tests/gui_smoke_simple.py
 | 6 | 中 | 時基涵蓋 ARB 事件 | Test ID 3（最長 5 s ramp）、Test ID 12（3 s hold）、長的自訂 ARB 要調 T/div、Delay | 使用者確認 |
 | 7 | 低 | Test ID 11 case 7–10 | 需 DUT UART 下 CAP test，本工具不跑，結果表 N/A | 不做（用 All in Test tool） |
 | 8 | 低 | Test ID 5 階梯 | 實機確認 RSTn 有越過、每階 20 ms 夠 reset IC 反應 | 未實機 |
+| 9 | 高 | 實機：輔 C4 VSTR（0.171） | C4 換電壓探棒夾 VSTR；開始時 V/div、Offset 讀回與 5 V/div、−17 V 寫入；N6705 ARB 跑的時候 MEAS:CURR? 讀得到 DUT 電流；Test ID 13 換 PWRDIS 後探棒夾回 VSTR | 未實機 |
+| 10 | 中 | VSTR 設計疑點（0.171） | EQ1 FBS 上電阻 680k 還是 690k（設計檔第 77 列寫 690k → 28.83 V）；PJ2 STRPG ↑ 30.42 V 高於 VSTR 最低 30.10 V；電容額定 35 V vs 1.2 × VSTR max（見 docs/VSTR比對評估.md 第 3 節） | 待實測／確認 BOM |
 
 ## 參考（Autotest_tool）
 
