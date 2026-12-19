@@ -1,9 +1,11 @@
-# Dual Scope with Power Supply Remote（ScopeWaveSaver）v2.0
+# Abnormal VIN Test v2.0（Dual Scope with Power Supply Remote；原 ScopeWaveSaver）
 
 雙示波器（主 WaveRunner 8208HD ＋ 輔 HDO6104B）＋ Keysight N6705 ARB ＋ 測試主機自動認碟（Windows w2agent／Linux u2agent）。
 **v2.0 簡化版只做三件事：控制 N6705 ARB、兩台示波器抓波形、自動認碟（NVMe rescan）**；每次擷取後整理一張各 rail Rise／Fall time、Δt、平均的表，全部結束自動匯出 HTML 報告（All in Test 同版面）。
 
-> **📘 操作手冊（圖文版）：[docs/操作手冊.md](docs/操作手冊.md)　｜　[PDF](docs/操作手冊.pdf)**
+> **📘 操作手冊（圖文版，2026-12-20 改版：目的、介紹、訊號定義與接法、測試說明、預期結果、PJ2 量測點圖）：[docs/操作手冊.md](docs/操作手冊.md)　｜　[PDF](docs/操作手冊.pdf)**
+
+> **名稱**（2026-12-19 使用者：「Scopewave 改為Abnormal VIN Test」）：工具名稱統一叫 Abnormal VIN Test；repo 名稱、程式資料夾 `scope_wave_saver/`、exe 名稱沒改。
 
 > **文件**：[待辦 TODO.md](TODO.md)　｜　[目錄清單 DIRECTORY.md](DIRECTORY.md)　｜　架構圖：[系統](architecture.svg)、[模組](docs/architecture.svg)　｜　[架構與儀器通道](#架構)
 
@@ -12,6 +14,15 @@
 ![主畫面（示範模式，Test ID 11 跑完）](screenshots/ui_main.png)
 
 ## 更新紀錄
+
+## 0.188 操作手冊改版、名稱改 Abnormal VIN Test（2026-12-20）
+
+12-19 使用者：「提供操作手冊 需附UI 操作說明 轉出PDF」「目的 介紹 測試說明 預期結果」「各測試訊號定義接法」「PJ2／EQ1 PCBA 位置圖」「量測以 power ic Cout 為主」「找好焊接的大pad」「雙 os 系統切換要說明」「人工／自動化測試優化比較說明」「Scopewave 改為Abnormal VIN Test」
+
+- `docs/操作手冊.md`＋PDF（37 頁）：標題改 Abnormal VIN Test；第 1 章改「目的與介紹」（各 Test ID 目的、人工／自動化比較）；第 4 章加 12 根訊號定義與 PJ2 量測點（Power IC 輸出電容為主）；§5.5c 雙系統切換；新增第 6 章測試說明（各 Test ID）、第 7 章預期結果（判定看認碟，波形數據給硬體工程師確認）；附錄 §10.4 PJ2 12 根訊號量測點圖（左右通道標籤排順、短引線指到量測點）。原本的輸出檔案、常見問題、附錄改成第 8～10 章。
+- 程式只改一處：① 儀器連線「不用」那一項的滑鼠說明，工具名稱從 ScopeWaveSaver 改成 Abnormal VIN Test（`gui.py` `_inst_tip`；`tests/gui_env_card.py` 跟著改）。
+- **待補**：EQ1 精確到焊盤的位置圖、PJ2 標到焊盤哪一端（Allegro 開板檔讀座標時停住）。
+- 測試：`tests/gui_env_card.py`、`tests/test_instrow.py` 17 項通過。**未實機**。
 
 ## 0.187 文件：待辦、目錄清單、架構圖（2026-12-19）
 

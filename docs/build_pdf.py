@@ -6,7 +6,7 @@
 需要：google-chrome（或設環境變數 CHROME）、mermaid-cli（mmdc；或設環境變數 MMDC）、
       Node 的 puppeteer（與 mermaid-cli 同套）、python 套件 markdown、
       字型 Noto Sans CJK TC、poppler-utils（pdftotext／pdfinfo，用來對目錄頁碼）。
-用法：python3 docs/build_pdf.py
+用法：python3 docs/build_pdf.py [手冊檔名，預設 操作手冊.md]
 """
 from __future__ import annotations
 
@@ -18,10 +18,10 @@ import subprocess
 import sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SRC = os.path.join(HERE, "操作手冊.md")
-OUT = os.path.join(HERE, "操作手冊.pdf")
+SRC = os.path.join(HERE, sys.argv[1] if len(sys.argv) > 1 else "操作手冊.md")   # 引數：docs 底下的手冊檔名
+OUT = os.path.splitext(SRC)[0] + ".pdf"
 BUILD = os.path.join(HERE, "_build")
-TITLE = "ScopeWaveSaver 功能介面操作手冊"
+TITLE = open(SRC, encoding="utf-8").readline().lstrip("# ").strip()   # 頁首：手冊第一行標題
 
 # 從 Markdown 目錄區段抽走，改由 PDF 產生帶頁碼的目錄。
 TOC_RE = re.compile(r"\n\*\*目錄\*\*\n.*?\n---\n", re.S)
@@ -42,15 +42,16 @@ def find_mmdc():
     p = os.environ.get("MMDC")
     if p:
         return p
-    w = shutil.which("mmdc")
-    if w:
-        return w
-    for c in (
+    for c in (                                         # 先找跟 puppeteer 裝在一起的那份（PATH 上的 mmdc 可能只是包裝 script）
+        "/opt/npm-tools/node_modules/.bin/mmdc",
         "/workspace/mmdc/node_modules/.bin/mmdc",
         os.path.expanduser("~/node_modules/.bin/mmdc"),
     ):
         if os.path.exists(c):
             return c
+    w = shutil.which("mmdc")
+    if w:
+        return w
     sys.exit("找不到 mmdc（npm i @mermaid-js/mermaid-cli，或設環境變數 MMDC）")
 
 
