@@ -36,17 +36,24 @@ DROP = {"result": "掉盤", "found": 0, "link": "", "detail": "rescan 認不到"
 
 @unittest.skipUnless(HAVE, "需要 All in Test u2core（U2_TOOL_DIR）")
 class LimitTest(unittest.TestCase):
-    def _run(self, freq="10K", gain=0.5, drop_at=None, err_at=None, perf=10200.0, nv0=OK, mean=3.33, wl_ok=True, live_at=None, raise_out=None, **kw):
+    def _run(self, freq="10K", gain=0.5, drop_at=None, err_at=None, perf=10200.0, nv0=OK, mean=3.33, wl_ok=True, live_at=None, raise_out=None,
+             sat=None, load=None, dies=False, **kw):
         """假的 DUT：VIN 注入成分 = gain × T3AFG；drop_at：VIN 到這個 mVpp 以上 link 就掉。
-        流程同 run_case：第一級補償 → run → 回 (res, 送過的 T3AFG V, log)"""
-        p = _p(freq=freq, lim_s="0", **kw)
+        sat：待機時板子拉不下來，注入最多這麼多 mVpp、多出來的把 VIN 平均往上推（12-18 實測）；load：讀寫中的 VIN 平均（V）；
+        dies：讀寫停留中 fio 自己停掉。流程同 run_case：第一級補償 → run → 回 (res, 送過的 T3AFG V, log)"""
+        p = _p(freq=freq, **dict(dict(lim_s="0"), **kw))
         case = NZ.tid_cases(p)[0]
-        f, sent, logs, wl = case["freq_hz"], [], [], {"on": False, "n": 0}
+        f, sent, logs, wl = case["freq_hz"], [], [], {"on": False, "n": 0, "off_v": [], "pk": 0.0}
         fg = SimpleNamespace(call=lambda fn: fn(SimpleNamespace(program=lambda _f, v: sent.append(v), output=lambda _on: None)))
-        st = {"p": p, "vin": 3.3, "rb": True, "wl": True, "live_bad": ""}
+        st = {"p": p, "vin": 3.3, "rb": True, "wl": p.get("wl") != "0", "live_bad": ""}
 
         def vin_mv():
-            return sent[-1] * gain * 1e3
+            v = sent[-1] * gain * 1e3
+            return v if wl["on"] or not sat else min(v, sat)
+
+        def vin_dc():
+            up = 0 if wl["on"] or not sat else max(0.0, sent[-1] * gain * 1e3 - sat) * 1.3e-3
+            return (load if load and wl["on"] else mean) + up
         cap = SimpleNamespace(fg=fg, log=logs.append, stop_evt=threading.Event(), _nv=SimpleNamespace(enabled=True), kicks=[])
         cap._nvme_kick = lambda seq, why, d: cap.kicks.append(why)
         cap._nvme_collect = lambda seq, prog, gate=True: dict(DROP if drop_at and vin_mv() >= drop_at else OK)
@@ -55,27 +62,36 @@ class LimitTest(unittest.TestCase):
             t = np.arange(20000) / (f * 400)
             if live_at and vin_mv() >= live_at:
                 st["live_bad"] = "容量變 0"
-            m = mean if not (raise_out and wl["on"] and vin_mv() >= raise_out) else 2.9
+            m = vin_dc() if not (raise_out and wl["on"] and vin_mv() >= raise_out) else 2.9
+            wl["pk"] = max(wl["pk"], vin_mv() if wl["on"] else 0.0)
+            wl["shots"] = wl.get("shots", 0) + 1
+            if dies and wl["on"] and vin_mv() > 110:
+                wl["on"] = False                                             # 這次還量得到，下一次就沒在讀寫了
+                return t, vin_dc() + sent[-1] * gain / 2 * np.sin(2 * np.pi * f * t)
             return t, m + vin_mv() / 2e3 * np.sin(2 * np.pi * f * t)
 
         def begin(_c):
-            wl["on"], wl["n"] = wl_ok, wl["n"] + 1
+            wl["on"], wl["n"], wl["pk"] = wl_ok, wl["n"] + 1, 0.0
             return object(), wl_ok, "" if wl_ok else "沒有可寫的碟"
 
         def stop(_h, err=None):
+            wl["off_v"].append(sent[-1])
             wl["on"] = False
-            if err_at and vin_mv() >= err_at:
+            if err_at and wl["pk"] >= err_at:
                 err.append("讀寫錯誤 EIO")
             return {"read": perf, "write": None}, "fio JSON"
         sent.append(case["vpp_v"] / NZ.gain(p))
         res = {"case": 7, "freq_hz": f, "freq_label": case["freq_label"], "fg_out_v": sent[-1]}
         with mock.patch.object(NZ, "COMP_SETTLE_S", 0), mock.patch.object(NZ, "WARMUP_S", 0), mock.patch.object(NZ, "_cal_shot", shot), \
-                mock.patch.object(NZ, "wl_begin", begin), mock.patch.object(NZ, "wl_stop", stop):
+                mock.patch.object(NZ, "wl_begin", begin), mock.patch.object(NZ, "wl_stop", stop), mock.patch.object(LM, "HOLD_CHK_S", 0.05):
             NZ.compensate(cap, st, case, res, lambda *a, **k: None, 1, "x")
             res["vin_inj_mv"] = vin_mv()
             self.first = sent[-1]
             LM.run(cap, st, case, res, nv0, lambda *a, **k: None, 1, "x")
         self.assertFalse(wl["on"])                                           # 每一級的 fio 都有停
+        self.assertTrue(all(abs(v - self.first) < 1e-3 for v in wl["off_v"]), wl["off_v"])      # 停 fio 之前 T3AFG 已降回第一級
+        if wl_ok and st["wl"]:
+            self.assertAlmostEqual(sent[-1], self.first, delta=1e-3)
         self.wl_n, self.st, self.cap = wl["n"], st, cap
         return res, sent, logs
 
@@ -136,13 +152,43 @@ class LimitTest(unittest.TestCase):
         self.assertAlmostEqual(res["limit"]["ok_mv"], 4, delta=0.5)
 
     def test_vin_window_kept(self):
-        """低頻打得上去 → 停在 VIN ±5 %，每一級都沒超出 3.465 V"""
-        res, sent, _l = self._run(freq="1K", gain=0.5)
+        """低頻打得上去 → 停在 VIN 保護範圍：讀寫中 −10 %～+5 %，每一級量到的都沒超出"""
+        res, sent, _l = self._run(freq="1K", gain=0.5, load=3.14, lim_mv="50/100/200/300/400")
         L = res["limit"]
         self.assertEqual(L["end"], LM.EQUIP)
         self.assertIn("3.3 V", L["why"])
-        self.assertTrue(all(3.33 + v * 0.25 <= 3.3 * 1.05 + 1e-3 for v in sent), sent)
-        self.assertGreater(L["ok_mv"], 240)
+        self.assertTrue(all(x["vin"][0] >= 2.97 - 1e-3 and x["vin"][1] <= 3.465 + 1e-3 for x in L["steps"]), L["steps"])
+        self.assertAlmostEqual(L["ok_mv"], 335, delta=12)
+
+    def test_real_board_idle_saturates(self):
+        """12-17／12-18 實測：47K 待機最多 67 mVpp，讀寫中同一個 T3AFG 打得到 115 → 加大要在讀寫中調，不能停在待機的上限"""
+        res, sent, _l = self._run(freq="47K", gain=0.117, sat=67, load=3.14)
+        L = res["limit"]
+        self.assertEqual([x["target_mv"] for x in L["steps"]], [75, 100, 120, 150, 200, 250])
+        self.assertTrue(all(x["wl"] for x in L["steps"]))
+        self.assertEqual((L["end"], LM.spec_text(L)), (LM.EQUIP, "有到 120"))
+        self.assertAlmostEqual(L["ok_mv"], 234, delta=5)                     # 2 Vpp × 0.117
+        self.assertIn("2 Vpp", L["why"])
+        x120 = next(x for x in L["steps"] if x["target_mv"] == 120)
+        self.assertAlmostEqual(x120["out_v"], 1.03, delta=0.04)
+        res, _s, _l = self._run(freq="47K", gain=0.117, sat=67, load=3.14, wl="0")     # 不跑 Workload → 只能待機調，停在待機上限
+        self.assertEqual(res["limit"]["end"], LM.EQUIP)
+        self.assertLess(res["limit"]["ok_mv"], 70)
+
+    def test_base_idle_stop_does_not_end(self):
+        """100K 待機補不到 50（停在 VIN +5 %）→ 讀寫中還是要繼續加大"""
+        res, _s, _l = self._run(freq="100K", gain=0.047, sat=40, load=3.14, mean=3.40)
+        self.assertTrue(res["comp"]["stop"])
+        L = res["limit"]
+        self.assertGreaterEqual(len(L["steps"]), 1)
+        self.assertAlmostEqual(L["ok_mv"], 94, delta=3)
+
+    def test_fio_dies_lowers_noise(self):
+        """停留中 fio 自己停了 → VIN 被推高 → T3AFG 馬上降回第一級，算設備，不算碟過關"""
+        res, sent, _l = self._run(freq="47K", gain=0.117, sat=67, load=3.14, dies=True, lim_s="0.3", lim_mv="50/100/200")
+        L = res["limit"]
+        self.assertEqual(L["end"], LM.EQUIP)
+        self.assertLess(L["ok_mv"], 130)
 
     def test_vin_mean_out_under_workload(self):
         """Workload 時板子帶不動（VIN 平均掉出 −10 %）→ 停在這個頻點，算設備，不算碟、不中斷整輪"""

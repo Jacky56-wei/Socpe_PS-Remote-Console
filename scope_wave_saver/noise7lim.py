@@ -7,7 +7,12 @@
   設備 — T3AFG 到上限、VIN 碰到保護範圍 → 碟至少承受到最後那個值，真正的極限還不知道
   填完 — 填的每一級都打完，碟都正常
   環境 — 沒認碟、fio 沒跑起來 → 這個頻點的極限沒測完
-VIN 保護（±5 %；Workload 低邊 −10 %）和 T3AFG 上限 2 Vpp 都不放寬。"""
+VIN 保護（±5 %；Workload 低邊 −10 %）和 T3AFG 上限 2 Vpp 都不放寬。
+
+0.185（12-19 使用者：「如果t3ag 加大到vin 是120mv 是可行嗎」→ 重算 12-17／12-18 log）：**加大要在碟讀寫中調**。
+ripple board 幾乎不能把 VIN 往下拉，往下那半週要靠碟吃電流：待機 47K 最多約 67 mVpp、再加只會把 VIN 往上推（1.37 Vpp 時最高 3.509 V）；
+讀寫中同一個 T3AFG 983 mVpp 就有 115 mVpp、失真 0.2 %。所以每一級：先跑 Workload → 在讀寫中調到位 → 停留 → 查 link →
+**T3AFG 先降回第一級 → 才停 fio**（順序反過來，碟一回待機 VIN 就會被推高）。"""
 from __future__ import annotations
 
 import re
@@ -17,6 +22,7 @@ from . import noise7 as NZ
 
 DRIVE, EQUIP, DONE, ENV = "碟", "設備", "填完", "環境"
 SECS_DEF = 30.0                 # 每級停多久：工具預設，非規範值
+HOLD_CHK_S = 5.0                # 停留中每隔幾秒量一次 VIN：工具預設
 SAME = 1.03                     # 跟上一級差不到 3 %（= 補償的到位誤差）→ 沒有真的加大
 
 
@@ -44,7 +50,7 @@ def line(p):
     lv = levels(p)
     if len(lv) < 2:
         return ""
-    return (f"；{lv[0]:g} mVpp 碟正常 → 一級一級加大（{'／'.join(f'{v:g}' for v in lv[1:])} mVpp，每級 {secs(p):g} s）找極限，"
+    return (f"；{lv[0]:g} mVpp 碟正常 → 讀寫中一級一級加大（{'／'.join(f'{v:g}' for v in lv[1:])} mVpp，每級 {secs(p):g} s）找極限，"
             "碟掉或設備到頂就停")
 
 
@@ -57,36 +63,77 @@ def _link(cap, seq, prog, why):
     return (*NZ.link_verdict(nv), nv)
 
 
-def _level(cap, st, x, prog, seq, tag):
-    """這一級的 mVpp 已經調好 → 跑 Workload、停留、查 link → (None=正常／碟／環境／設備, 原因)；量到的值寫進 x"""
+def wl_inj(res):
+    """第一級 Workload 段 VIN 的注入成分 mVpp（本機 FFT）；沒跑 → None"""
+    for f in (((res or {}).get("phases") or {}).get("Workload") or {}).get("ffts") or []:
+        a = (f.get("pc") or {}).get("amp_at_inj")
+        if f.get("src") == "VIN" and a:
+            return float(a) * 2e3
+    return None
+
+
+def _set(cap, f, out):
+    cap.fg.call(lambda d: d.program(f, out))
+
+
+def _hold(cap, st, x, t0, want, safe, prog, seq, tag):
+    """停留到 want 秒，每 HOLD_CHK_S 量一次 VIN（最低／最高記進 x）；VIN 最高超出 +5 % = 碟沒在吃電流了 → T3AFG 馬上降回第一級"""
     from .capture import Stopped
-    host, err, wl, bad = None, [], False, ""
-    t0, want = time.monotonic(), secs(st["p"])
+    hi_lim, nxt = st["vin"] * (1 + NZ.RB_TOL), time.monotonic() + HOLD_CHK_S
+    while time.monotonic() - t0 < want and not st.get("live_bad"):
+        prog("waiting", msg=f"{tag}：找極限 {x['meas_mv']:.0f} mVpp，{time.monotonic() - t0:.0f}／{want:g} s")
+        if cap.stop_evt.wait(min(1.0, max(0.05, want - (time.monotonic() - t0)))):
+            raise Stopped()
+        if time.monotonic() >= nxt and not st.get("live_bad"):
+            t, y = NZ._cal_shot(cap, seq, NZ.VIN_CH, "VIN")
+            nxt = time.monotonic() + HOLD_CHK_S
+            lo, hi = float(y.min()), float(y.max())
+            x["vin"] = [round(min(x["vin"][0], lo), 4), round(max(x["vin"][1], hi), 4)]
+            if hi > hi_lim:
+                _set(cap, x["freq_hz"], safe)
+                x["over"] = f"停留中 VIN 最高 {hi:.3f} V 超出 +{NZ.RB_TOL * 100:g} %，T3AFG 已降回第一級"
+                return
+            NZ.rb_vin_check(st, {"VIN": (t, y)}, wl=bool(st.get("wl")))
+
+
+def _level(cap, st, case, x, out, safe, last, prog, seq, tag):
+    """一級：（有 Workload → 先跑起來）→ 調到 x["target_mv"] → 停留 → noise 開著查 link → T3AFG 降回第一級 → 停 fio
+    → (None=正常／碟／環境／設備, 原因, T3AFG V, 補償停的原因)；真的打到比上一級大才會有 x["meas_mv"]"""
+    from .capture import Stopped
+    host, err, run_, wl, v, f = None, [], False, bool(st.get("wl")), x["target_mv"], x["freq_hz"]
+    stop, rec, note, want, t0 = "", "", "", secs(st["p"]), time.monotonic()
     if st.get("live_bad"):
-        return DRIVE, f"掉碟（{st['live_bad']}）"
+        return DRIVE, f"掉碟（{st['live_bad']}）", out, stop
     try:
-        if st.get("wl"):
-            host, wl, why = NZ.wl_begin(cap)
-            if not wl:                                      # fio 起不來：先看是不是碟掉了
-                rec, disp, note, _nv = _link(cap, seq, prog, f"找極限 {x['target_mv']:g} mVpp")
-                return (DRIVE, note) if rec == "FAIL" else (ENV, f"Workload 沒跑起來：{why}")
+        if wl:
+            host, run_, why = NZ.wl_begin(cap)
+            if not run_:                                    # fio 起不來：先看是不是碟掉了
+                rec, _d, note, _nv = _link(cap, seq, prog, f"找極限 {v:g} mVpp")
+                return (DRIVE, note, out, stop) if rec == "FAIL" else (ENV, f"Workload 沒跑起來：{why}", out, stop)
             if cap.stop_evt.wait(NZ.WARMUP_S):
                 raise Stopped()
-            t, y = NZ._cal_shot(cap, seq, NZ.VIN_CH, "VIN")
-            x["wl_mv"] = round(NZ.inj_vpp(t, y, x["freq_hz"]) or 0.0, 1) or None
-            x["vin_wl"] = [round(float(y.min()), 3), round(float(y.mean()), 3), round(float(y.max()), 3)]
-            NZ.rb_vin_check(st, {"VIN": (t, y)}, wl=True)
-        while time.monotonic() - t0 < want and not st.get("live_bad"):
-            prog("waiting", msg=f"{tag}：找極限 {x['meas_mv']:.0f} mVpp，{time.monotonic() - t0:.0f}／{want:g} s")
-            if cap.stop_evt.wait(min(1.0, max(0.05, want - (time.monotonic() - t0)))):
-                raise Stopped()
-        rec, x["link"], note, nv = _link(cap, seq, prog, f"找極限 {x['target_mv']:g} mVpp（主機開著）")
-        x["temp"], x["hot"] = NZ.ssd_heat(nv)
+            if out != safe:
+                _set(cap, f, out)                           # 上一級在讀寫中已經驗過這個振幅
+        out, good, tr, stop = NZ.comp_to(cap, st, case, v, out, prog, seq, f"{tag} 找極限 {v:g} mVpp", wl=wl)
+        if st.get("live_bad"):                              # 加大途中就掉：量到多少不準，照最後一次記
+            x["bad_mv"] = tr[-1]["meas_mv"] if tr else None
+            return DRIVE, f"加大途中掉碟（{st['live_bad']}）", out, stop
+        if good is None or good["meas_mv"] <= last * SAME:
+            return EQUIP, stop or "VIN 上不去", out, stop
+        x.update(meas_mv=good["meas_mv"], out_v=out, vin=[good["min_v"], good["max_v"]], thd=good.get("thd"), wl=wl)
+        t0 = time.monotonic()
+        _hold(cap, st, x, t0, want, safe, prog, seq, tag)
+        if not st.get("live_bad"):
+            rec, x["link"], note, nv = _link(cap, seq, prog, f"找極限 {v:g} mVpp（主機開著）")
+            x["temp"], x["hot"] = NZ.ssd_heat(nv)
     except NZ.VinOut as e:
-        return EQUIP, str(e).split("：", 1)[-1]
+        return EQUIP, str(e).split("：", 1)[-1], out, stop
     finally:
-        if wl:
-            x["perf"], x["perf_note"] = NZ.wl_stop(host, err)
+        if run_:
+            try:
+                _set(cap, f, safe)                          # 先降 noise 再停 fio：碟回待機後板子拉不下來，VIN 會往上跑
+            finally:
+                x["perf"], x["perf_note"] = NZ.wl_stop(host, err)
         x["s"] = round(time.monotonic() - t0, 1)
     if st.get("live_bad"):
         bad = f"掉碟（{st['live_bad']}）"
@@ -94,25 +141,29 @@ def _level(cap, st, x, prog, seq, tag):
         bad = note
     elif err:
         bad = f"fio {err[0]}"
+    else:
+        bad = ""
     if bad:
-        return DRIVE, bad
+        return DRIVE, bad, out, stop
+    if x.get("over"):
+        return EQUIP, x["over"], out, stop
     if rec == NZ.NA:
-        return ENV, note
-    if wl and not x["perf"]:
-        return ENV, f"讀不到 fio 結果（{x['perf_note']}）"
-    return None, ""
+        return ENV, note, out, stop
+    if run_ and not x["perf"]:
+        return ENV, f"讀不到 fio 結果（{x['perf_note']}）", out, stop
+    return None, "", out, stop
 
 
 def run(cap, st, case, res, nvme_res, prog, seq, tag):
-    """第一級測完（noise 還開著）→ 一級一級加大；結果寫進 res["limit"]。碟掉了不在這裡救，關 noise 後照原本流程認碟"""
-    lv, cm, f = levels(st["p"]), res.get("comp") or {}, case["freq_hz"]
-    L = res["limit"] = {"levels": lv, "spec_mv": NZ.m2_vpp(f), "steps": [], "ok_mv": None, "end": "", "why": ""}
+    """第一級測完（noise 還開著、fio 已停）→ 一級一級加大；結果寫進 res["limit"]。碟掉了不在這裡救，關 noise 後照原本流程認碟"""
+    lv, cm, f, wl = levels(st["p"]), res.get("comp") or {}, case["freq_hz"], bool(st.get("wl"))
+    L = res["limit"] = {"levels": lv, "spec_mv": NZ.m2_vpp(f), "steps": [], "ok_mv": None, "end": "", "why": "", "wl": wl}
 
     def end(kind, why):
         L["end"], L["why"] = kind, why
         cap.log(f"〰 第 {seq} 次 {tag} · {text(L)}")
     rec, _disp, note = NZ.link_verdict(nvme_res)
-    v0 = res.get("vin_inj_mv")
+    v0 = (wl_inj(res) if wl else None) or res.get("vin_inj_mv")
     if st.get("live_bad") or rec == "FAIL":
         L["bad_mv"], L["bad_tgt"] = v0, lv[0]
         return end(DRIVE, f"第一級就不正常：{note if rec == 'FAIL' else st['live_bad']}")
@@ -121,28 +172,25 @@ def run(cap, st, case, res, nvme_res, prog, seq, tag):
     if not v0:
         return end(ENV, "VIN 量不到")
     L["ok_mv"] = round(v0, 1)
-    if cm.get("stop"):                                     # 第一級補償就到頂 → 再加也上不去
+    out = safe = float(cm.get("out_v") or res["fg_out_v"])
+    if cm.get("stop") and (not wl or safe >= NZ.COMP_MAX_V * 0.999):      # 待機時補償到頂：讀寫中還能再加大；T3AFG 已到上限就沒得加
         return end(EQUIP, cm["stop"])
-    out, last = float(cm.get("out_v") or res["fg_out_v"]), float((cm.get("steps") or [{}])[-1].get("meas_mv") or v0)
+    last = float(v0)
     for k, v in enumerate(lv[1:], 1):
         if v <= last * SAME:
             continue
-        try:
-            out, good, _tr, stop = NZ.comp_to(cap, st, case, v, out, prog, seq, f"{tag} 找極限 {v:g} mVpp")
-        except NZ.VinOut as e:
-            return end(EQUIP, str(e).split("：", 1)[-1])
-        if st.get("live_bad"):                             # 加大途中就掉：量到多少不準，照最後一次記
-            L["bad_mv"], L["bad_tgt"] = (_tr[-1]["meas_mv"] if _tr else None), v
-            return end(DRIVE, f"加大途中掉碟（{st['live_bad']}）")
-        if good is None or good["meas_mv"] <= last * SAME:
-            return end(EQUIP, stop or "VIN 上不去")
-        x = {"k": k, "freq_hz": f, "target_mv": v, "meas_mv": good["meas_mv"], "out_v": out, "vin": [good["min_v"], good["max_v"]], "thd": good.get("thd")}
+        x = {"k": k, "freq_hz": f, "target_mv": v}
+        kind, why, out, stop = _level(cap, st, case, x, out, safe, last, prog, seq, tag)
+        if x.get("meas_mv") is None:                       # 沒打到比上一級大（或還沒調好就掉）→ 不算一級
+            if kind == DRIVE:
+                L["bad_mv"], L["bad_tgt"] = x.get("bad_mv"), v
+            return end(kind, why)
         L["steps"].append(x)
-        kind, why = _level(cap, st, x, prog, seq, tag)
         x["bad"], x["why"] = kind or "", why
         pk = NZ.wl_side({"wl_perf": x.get("perf")}) if x.get("perf") else None
-        cap.log(f"〰 第 {seq} 次 {tag} · 找極限 {v:g} mVpp：VIN 實測 {x['meas_mv']:.0f} mVpp（T3AFG {out * 1e3:.0f} mVpp）"
-                + (f"，{pk.capitalize()} {x['perf'][pk]:.0f} MB/s" if pk else "") + f" → {'碟正常' if not kind else f'{kind}：{why}'}")
+        cap.log(f"〰 第 {seq} 次 {tag} · 找極限 {v:g} mVpp（{'讀寫中' if wl else '待機'}）：VIN 實測 {x['meas_mv']:.0f} mVpp（T3AFG {x['out_v'] * 1e3:.0f} mVpp、"
+                f"VIN {x['vin'][0]:.3f}–{x['vin'][1]:.3f} V）" + (f"，{pk.capitalize()} {x['perf'][pk]:.0f} MB/s" if pk else "")
+                + f" → {'碟正常' if not kind else f'{kind}：{why}'}")
         if kind:
             if kind == DRIVE:
                 L["bad_mv"], L["bad_tgt"] = x["meas_mv"], v
@@ -164,7 +212,7 @@ def cycle(res, cyc, note):
         x["bad"], x["why"] = DRIVE, f"關 noise 後 {note}"
         prev = [s["meas_mv"] for s in L["steps"][:-1]]
         L.update(end=DRIVE, why=x["why"], bad_mv=x["meas_mv"], bad_tgt=x["target_mv"],
-                 ok_mv=round(prev[-1], 1) if prev else (res.get("vin_inj_mv") and round(res["vin_inj_mv"], 1)))
+                 ok_mv=round(prev[-1], 1) if prev else (lambda v: v and round(v, 1))((wl_inj(res) if L.get("wl") else None) or res.get("vin_inj_mv")))
     return NZ.NA, f"加大到 {L['bad_tgt']:g} mVpp 後：{note}"
 
 
@@ -235,7 +283,7 @@ def conclusion(results):
 
 
 HEAD = ["Case", "Frequency", "碟正常到 mVpp", "停在哪", "不正常的那級 mVpp", "內部目標", "停的原因"]
-STEP_HEAD = ["Case", "Frequency", "這級 mVpp", "VIN 實測 mVpp", "Workload 時 mVpp", "T3AFG mVpp", "VIN 最低–最高 V", "PCIe link", "效能 MB/s", "碟溫 °C", "結果"]
+STEP_HEAD = ["Case", "Frequency", "這級 mVpp", "VIN 實測 mVpp", "量測時", "T3AFG mVpp", "VIN 最低–最高 V", "PCIe link", "效能 MB/s", "碟溫 °C", "結果"]
 END_TXT = {DRIVE: "碟的極限", EQUIP: "設備先到頂", DONE: "級數打完", ENV: "沒測完"}
 
 
@@ -253,12 +301,12 @@ def tables(results):
                      f"{bad:.0f}" if bad and L["end"] == DRIVE else "—", spec_text(L), L.get("why") or ""])
         for x in L.get("steps") or []:
             k = NZ.wl_side({"wl_perf": x.get("perf")}) if x.get("perf") else None
-            w = x.get("vin_wl") or x.get("vin") or []
-            det.append([c, fq, f"{x['target_mv']:g}", f"{x['meas_mv']:.0f}", f"{x['wl_mv']:.0f}" if x.get("wl_mv") else "—", f"{x['out_v'] * 1e3:.0f}",
+            w = x.get("vin") or []
+            det.append([c, fq, f"{x['target_mv']:g}", f"{x['meas_mv']:.0f}", "讀寫中" if x.get("wl") else "待機", f"{x['out_v'] * 1e3:.0f}",
                         f"{w[0]:.3f}–{w[-1]:.3f}" if w else "—", x.get("link") or "—", f"{k.capitalize()} {x['perf'][k]:.0f}" if k else "—",
                         f"{x['temp']:g}" if x.get("temp") is not None else "—", "碟正常" if not x.get("bad") else f"{END_TXT[x['bad']]}：{x.get('why') or ''}"])
-    out = [("Test ID 7 · 加大找極限（第一級完整測試後一級一級加大；「設備先到頂」= 碟還正常、打不上去，碟真正的極限更高；內部目標還沒有 Dell MRD）",
+    out = [("Test ID 7 · 加大找極限（第一級完整測試後，在讀寫中一級一級加大；「設備先到頂」= 碟還正常、打不上去，碟真正的極限更高；內部目標還沒有 Dell MRD）",
             list(HEAD), rows, {"wrap": {6}})]
     if det:
-        out.append(("Test ID 7 · 加大找極限每一級明細（VIN 實測 = 加 Workload 前的注入成分；只記錄）", list(STEP_HEAD), det, {"wrap": {10}}))
+        out.append(("Test ID 7 · 加大找極限每一級明細（讀寫中調到位再停留；VIN 最低–最高含停留期間；只記錄）", list(STEP_HEAD), det, {"wrap": {10}}))
     return out
