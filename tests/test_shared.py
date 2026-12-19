@@ -15,7 +15,7 @@ sys.path.insert(0, ROOT)
 
 from scope_wave_saver import dutinfo, flowbar  # noqa: E402
 
-SHA = {"instrow.py": "6b584e8be44359fc7ac9a7af298e773d5d622376755995dbdd0a4c9f40c2b307", "flowbar.py": "2a7f68afc4608ecb17dc2c78e9e8b41b6d9aa5d4fbbe318ebce8d92334d43729", "dutinfo.py": "faa5294a809ffea6d7787380d1e6ce017cc7d2a28e350db4f34b2515d10bb81b"}
+SHA = {"instrow.py": "6b584e8be44359fc7ac9a7af298e773d5d622376755995dbdd0a4c9f40c2b307", "flowbar.py": "31f21f6219ff0713f6fafd347a9b8cb791ed3f08b5170e1be34ddc44c3ce0f0e", "dutinfo.py": "faa5294a809ffea6d7787380d1e6ce017cc7d2a28e350db4f34b2515d10bb81b"}
 
 
 class SharedFiles(unittest.TestCase):
@@ -105,6 +105,93 @@ class DutChip(unittest.TestCase):
         self._up()
         self.assertEqual(c.box.cget("bg").upper(), "#F6F8FA")
         self.assertEqual(c.st.cget("text"), "未讀")
+
+
+class FitText(unittest.TestCase):
+    """字放不下（12-19「再檢查是否有文字框顯示不完整的」）：flowbar.fit_label／wrap_label／fit_tree"""
+
+    @classmethod
+    def setUpClass(cls):
+        import tkinter as tk
+        try:
+            cls.root = tk.Tk()
+        except tk.TclError as e:
+            raise unittest.SkipTest(f"no display: {e}")
+        cls.root.geometry("700x400")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.root.destroy()
+        del cls.root
+        import gc
+        gc.collect()
+
+    def _up(self):
+        for _ in range(4):
+            self.root.update()
+
+    def test_paths(self):
+        self.assertEqual(flowbar.short_paths("報告已存：/home/a/b/結果/x.html"), "報告已存：…/結果/x.html")
+        self.assertEqual(flowbar.short_paths(r"→ C:\Users\J\Desktop\結果\T11"), "→ …/結果/T11")
+        self.assertEqual(flowbar.short_paths("Speed 16GT/s, a/b"), "Speed 16GT/s, a/b")   # 不是路徑不動
+
+    def test_label(self):
+        import tkinter as tk
+        v = tk.StringVar(self.root)
+        box = tk.Frame(self.root, width=200, height=30)              # 固定 200 px 寬（不受其他測試的視窗影響）
+        box.pack_propagate(False)
+        box.pack()
+        lb = flowbar.fit_label(tk.Label(box, width=1, font=("Noto Sans CJK TC", 10)), v)
+        lb.pack(fill="both", expand=True)
+        self.root.deiconify()
+        self._up()
+        long = "排程完成，報告已存：/home/claude/scratch/o/結果/TestID1_2_Power_20261219.html"
+        v.set(long)
+        self._up()
+        self.assertGreater(lb.winfo_width(), 150)
+        txt = lb.cget("text")
+        self.assertTrue(txt.endswith("…"), txt)
+        self.assertLessEqual(lb.winfo_reqwidth(), lb.winfo_width() + 2)
+        self.assertEqual(lb.full_text(), long)
+        v.set("短")
+        self._up()
+        self.assertEqual(lb.cget("text"), "短")
+
+    def test_wrap(self):
+        import tkinter as tk
+        f = tk.Frame(self.root, width=120, height=80)
+        f.pack_propagate(False)
+        f.pack()
+        lb = flowbar.wrap_label(tk.Label(f, text="CH2 電壓　第二台 CH2 電流 很長很長", font=("Noto Sans CJK TC", 9)))
+        lb.pack(fill="x")
+        self._up()
+        self.assertGreater(int(str(lb.cget("wraplength"))), 0)
+        self.assertGreater(lb.winfo_height(), 20)                                  # 換成兩行
+
+    def test_tree(self):
+        from tkinter import ttk
+        tv = ttk.Treeview(self.root, columns=("a", "b", "c"), show="headings", height=4)
+        for c in "abc":
+            tv.heading(c, text=c.upper())
+        tv.pack(fill="x")
+        self._up()
+        flowbar.fit_tree(tv, [1, 3, 1])
+        long = "很長很長的說明文字" * 12
+        i = tv.insert("", "end", values=("短", long, "PASS"))
+        flowbar.fit_tree(tv)
+        self._up()
+        shown = tv._fit_orig_item(i, "values")
+        self.assertTrue(str(shown[1]).endswith("…"))                                # 畫面：後面「…」
+        self.assertEqual(tv.item(i, "values")[1], long)                             # 程式讀回：完整
+        self.assertEqual(tv.item(i)["values"][1], long)
+        self.assertEqual(tv.set(i, "b"), long)
+        self.assertEqual(str(shown[2]), "PASS")                                     # 短的欄給夠
+        tv.set(i, "c", "FAIL")
+        self.assertEqual(tv.item(i, "values")[2], "FAIL")
+        tv.item(i, values=("x", "y", "z"))
+        self.assertEqual(tuple(tv.item(i, "values")), ("x", "y", "z"))
+        tv.delete(i)
+        self.assertEqual(tv._fit_full, {})
 
 
 if __name__ == "__main__":
