@@ -5,11 +5,23 @@
 
 > **📘 操作手冊（圖文版）：[docs/操作手冊.md](docs/操作手冊.md)　｜　[PDF](docs/操作手冊.pdf)**
 
+> **文件**：[待辦 TODO.md](TODO.md)　｜　[目錄清單 DIRECTORY.md](DIRECTORY.md)　｜　架構圖：[系統](architecture.svg)、[模組](docs/architecture.svg)　｜　[架構與儀器通道](#架構)
+
 > **主機開關機（2026-12-17 使用者：「Read me：pson 只用在 SPoR，其他 TId 都用正常開關機 PWRSW」）：PS_ON# 只用在 SPOR（FW 穩定後，All in Test）；本工具所有 Test ID 的測試主機開關機都用 PWR_SW 正常開關機——OS 關機 → PWR_SW 短按開機；主機沒回應才 PWR_SW 長按強制關機。4 路 USB 繼電器板：CH1 PS_ON#（COM–NC，只給 SPOR，本工具不切）、CH2 AC ripple board（Test ID 7，COM–NO）、CH4 PWR_SW（COM–NO）。All in Test 同一條規則。**
 
 ![主畫面（示範模式，Test ID 11 跑完）](screenshots/ui_main.png)
 
 ## 更新紀錄
+
+## 0.187 文件：待辦、目錄清單、架構圖（2026-12-19）
+
+12-19 使用者：「更新README.md、架構圖、目錄清單、代辦事項」
+
+- 新增 `TODO.md`：README 原本的待辦 1–10 搬過去，加 11–17（繼電器 CH3、Test ID 7 找極限、M.2 注入目標等 Dell MRD、兩條觸發線、待測 SSD、Windows 畫面、操作手冊截圖程式拍到圖 4 會當掉）。
+- 新增 `DIRECTORY.md`：分層總覽＋每個檔案一行（說明取 docstring 第一行）。README 的「目錄清單」「待辦事項」改成連結。
+- 新增 `docs/architecture_gen.py` → `architecture.svg`（系統：中控 PC ↔ 兩台示波器、N6705、繼電器 ↔ 測試主機 ↔ DUT）、`docs/architecture.svg`（模組）。
+- README「架構」mermaid 補上 0.143–0.186 加的模組（envcard、noise7、hostpower、wiringspec、五個工具共用檔）；「儀器與通道」改成現在的接法（主 C8 RSTn 觸發、輔 C1 VIN、C4 VSTR／PWRDIS、兩條觸發線、繼電器 4 路）；「測試」項數更新。
+- 程式沒改。
 
 ## 0.186 文字顯示不完整：右上狀態先寫在做什麼（2026-12-19）
 
@@ -2211,56 +2223,61 @@ Test ID 7 回到 0.146：M.2 VIN 由主機板供電（轉接板自己切，N6705
 
 ## 架構
 
+架構圖（`python docs/architecture_gen.py` 產生）：[系統架構](architecture.svg)　｜　[模組架構](docs/architecture.svg)；每個檔案見 [DIRECTORY.md](DIRECTORY.md)。
+
 ```mermaid
 flowchart TB
-  subgraph ui ["介面"]
-    GUI["gui.py　工具列／① 連線／② ARB 設定／③ 觸發＋擷取／④ 自動認碟／右欄實圖"]
-    FOLD["foldui.py　收合／拖移／分隔條"]
-    PANEL["u2core.arbmodule.ArbPanel　自訂 ARB（N6705 全形狀）"]
+  subgraph ui ["畫面"]
+    GUI["gui.py　工具列／流程條／待測物列／① 儀器／② Test ID＋ARB／溫度卡／③ 觸發＋擷取／④ 自動認碟"]
+    FOLD["foldui · tkfit · screenfit　收合／字不截斷／LCD 大小"]
+    ENV["envcard.py　SU-221、GL840、NVMe SMART"]
+    WIR["wiringspec · waveview　接線圖、波形檢視"]
+    SH["instrow · flowbar · dutinfo　五個工具同一份"]
   end
   subgraph ctrl ["流程"]
-    CAP["capture.py　ARB＋擷取／強制擷取／存檔／summary.csv／TestID_結果.csv"]
-    TPL["arbtpl.py　Test ID 3／5／10／11／12 ＋ CUSTOM"]
-    SET["settings.py　套用觸發、主輔同步"]
-    LNK["link.py　每台一把鎖、心跳、USB 重連"]
-    NVC["nvmecheck.py　自動認碟判定（背景）"]
+    CAP["capture.py　ARB＋擷取／強制擷取／存檔／排程"]
+    N7["noise7 · noise7lim　Test ID 7"]
+    HP["hostpower · nvmecheck　主機開關機、認碟判定"]
+    AR["autorange · settings　Auto scale、主輔同步"]
+    TPL["arbtpl · arbxlsx　Test ID ARB ＋ CUSTOM"]
   end
   subgraph inst ["儀器"]
+    LNK["link · visa　每台一把鎖、USB 重連"]
     LEC["lecroy.py　8208HD／6104B（示範 SimScope）"]
     N67["n6705.py　N6705（示範 SimN6705）"]
     NVH["nvmehost.py　測試主機 agent（w2agent／u2agent）"]
-    PCL["u2core.pclink　測試主機自動連線（RJ45／USB）"]
   end
-  CMP["composite.py　兩台實圖上下接合"]
-  U2["Autotest_tool u2core（theme／ui／arbmodule／vinsv／scopescale／timesync）"]
+  REP["report · figs · composite · railstat　HTML 報告"]
+  U2["Autotest_tool u2core（htmlreport／arbmodule／vinsv／pclink／osswitch／usbrelay／chamberpanel）"]
   GUI --- FOLD
-  GUI --> PANEL
-  GUI --> TPL
+  GUI --- ENV
+  GUI --- WIR
+  GUI --- SH
   GUI --> CAP
-  GUI --> SET
-  GUI --> LNK
-  GUI --> PCL
-  NVH --> PCL
+  GUI --> N7
   CAP --> TPL
+  CAP --> HP --> NVH
+  CAP --> AR
   CAP --> LNK
-  CAP --> CMP
-  CAP --> NVC --> NVH
-  CAP --> RST["railstat.py　Rise／Fall／Δt 平均"]
-  CAP --> REP["report.py　報告.html"] -.-> U2
+  N7 --> LNK
   LNK --> LEC
   LNK --> N67
+  CAP --> REP -.-> U2
+  NVH -.-> U2
   TPL -.-> U2
-  PANEL -.-> U2
 ```
 
 ## 儀器與通道
 
 | 角色 | 機型 | 通道 |
 |---|---|---|
-| MASTER | WaveRunner 8208HD | C1–C8 = CORE、DDRVPP、GPIO、DDRIO、PHYIO、NFIO、NFCORE、**VIN（主觸發）** |
-| SLAVE | HDO6104B | C1 RSTn、C2 VBUS、C3 BUSPG、C4 IBUS（電流 A） |
-| 主 → 輔 | BNC | 8208HD Aux Out（TriggerOut）→ 6104B EXT（EX10、0.5 V、↑） |
+| MASTER（主） | WaveRunner 8208HD | C1–C8 = CORE、DDRVPP、GPIO、DDRIO、PHYIO、NFIO、NFCORE、**RSTn（主觸發）** |
+| SLAVE（輔） | HDO6104B | C1 VIN、C2 VBUS、C3 BUSPG、C4 **VSTR**（Test ID 13 換 PWRDIS；接了繼電器 CH3 就自動切，0.171／0.179） |
+| 觸發線 | BNC 兩條，常態接著（0.184） | 8208HD AUX OUT → 6104B EXT（正向）；6104B AUX OUT → 8208HD EXT（Test ID 3／4／5／11／12 反向） |
 | ARB 電源 | N6705 | 預設 CH3 = DUT VIN；CH1 可選，CH2／CH4 在進階 |
+| 繼電器 | 4 路 USB 繼電器 | CH1 PS_ON#（只給 SPOR，本工具不切）、CH2 AC ripple board（Test ID 7）、CH3 輔 C4 VSTR／PWRDIS、CH4 PWR_SW |
+| 雜訊源 | T3AFG | Test ID 7 VIN 雜訊注入 |
+| 溫度 | SU-221、GL840 | 溫度點；GL840 貼 IC 表面，跟 NVMe SMART（FW 讀）對照 |
 
 ## 執行（Windows）
 
@@ -2315,7 +2332,7 @@ REM GUI 煙霧測試（要有畫面；Linux 用 Xvfb）：
 py -3 -m pytest tests/gui_smoke_simple.py
 ```
 
-目前 `tests` 83 項＋ GUI 5 項。
+目前（0.187）`tests/test_*.py` 931 項；GUI 測試 14 個檔（`tests/gui_*.py`，要有畫面，Linux 用 Xvfb 1920×1080）。
 
 ## 打包 exe
 
@@ -2323,60 +2340,13 @@ py -3 -m pytest tests/gui_smoke_simple.py
 
 ## 目錄清單
 
-```
-.
-├── README.md / README_zh-TW.md        說明（後者指向本檔）
-├── requirements.txt                   執行依賴（含 pyserial、paramiko）
-├── run.bat / build.bat                啟動／打包（只用 ASCII）
-├── run_gui.py / ScopeWaveSaver.spec   exe 入口／PyInstaller 設定
-├── scope_wave_saver/
-│   ├── gui.py                         主視窗：工具列、① 連線、② ARB 設定、③ 觸發＋擷取、④ 自動認碟、右欄
-│   ├── capture.py                     ARB＋擷取流程、強制擷取＋Auto scale、存檔、summary.csv、TestID_結果.csv
-│   ├── arbtpl.py                      Test ID 3／5／10／11／12（u2core.vinsv）＋ CUSTOM 自訂 ARB
-│   ├── n6705.py                       N6705 下載／啟動／安全中止、SimN6705
-│   ├── lecroy.py                      LeCroy VISA、SimScope
-│   ├── link.py                        每台儀器一把鎖、心跳、USB 自動重連
-│   ├── visa.py                        NI-VISA／pyvisa-py 後端、依 *IDN? 找位址
-│   ├── settings.py                    主輔同步、套用觸發（write_trigger）、讀寫 V/div（Auto scale 讀回用）
-│   ├── busname.py / pmeas.py          bus name 寫入；觸發通道解析（P 量測 UI 已拿掉）
-│   ├── sequencing.py / rails.py       上／下電方向、各 rail 10–90 % 與上／下電時間；通道名與標稱
-│   ├── railstat.py                    Rail 時序整理表：Rise／Fall time、Δt、平均（rail_時序整理.csv）
-│   ├── vinload.py                     PLP 設計 hold-up 的負載：ARB 跑的時候背景讀 N6705 VIN 電流（0.171，取代 IBUS）
-│   ├── report.py                      HTML 報告內容（交給 u2core.htmlreport.write_summary 排版）、中控電腦資訊
-│   ├── nvmehost.py / nvmecheck.py     測試主機 agent（w2agent／u2agent）NVMe rescan；自動認碟判定
-│   ├── figs.py                        報告圖：每個 ARB case 的 ARB 波形、各通道波形
-│   ├── composite.py / demo_screens.py 兩台實圖上下接合；示範示意圖
-│   ├── foldui.py / tkfit.py / screenfit.py  收合版面；文字不截斷；LCD 自動縮放
-│   ├── tooldir.py                     找 Autotest_tool
-│   └── assets/                        示範 PLACEHOLDER 實圖
-├── tests/                             離線測試（假儀器、假主機）＋ gui_smoke_simple.py
-├── docs/
-│   ├── 操作手冊.md / 操作手冊.pdf      圖文版操作手冊
-│   ├── VSTR比對評估.md                 輔 C4 VSTR 在各 Test ID 能比的參考資訊（0.171）
-│   ├── img/                           手冊截圖（make_images.py 產生）
-│   ├── make_images.py                 開 GUI（示範模式）截圖、依 widget 座標裁切
-│   └── build_pdf.py                   Markdown → PDF（Chrome 無頭列印）
-├── samples/                           示範輸出
-└── screenshots/                       README 截圖
-```
+每個檔案一行用途、分層總覽見 **[DIRECTORY.md](DIRECTORY.md)**。
 
 程式紀錄寫在 `桌面\scope waveform\scope_wave_saver.log`。
 
 ## 待辦事項
 
-| # | 優先 | 項目 | 要做什麼 | 狀態 |
-|---|---|---|---|---|
-| 1 | 高 | 實機：自訂 ARB 下載 | N6705 實機確認各形狀（User Defined、Staircase、Pulse…）下載與輸出波形一致 | 未實機（只在模擬 N6705 驗證過） |
-| 2 | 高 | 實機：兩台擷取 | arm 順序、主觸發、輔跟隨、`FRTR` 強制擷取、SCREEN_DUMP 格線區（`composite.GRID_FRAC`） | 未實機 |
-| 3 | 高 | 實機：測試主機自動認碟 | Win11 w2agent：`@rescan`、`nvme list`、`@nvme_link`、`@remove_rescan`；Linux u2agent：rescan、`nvme list`／`smart-log`；settle／逾時是否夠；跟 All in Test 同時開時 COM 不要互搶 | 未實機（只在假 agent／模擬驗證過） |
-| 3b | 高 | 實機：電源手動 | N6705 CH3 設 0 V／其他電壓、輸出 ON／OFF、MEAS:VOLT? 讀回 | 未實機 |
-| 4 | 中 | exe 重新打包 | `build.bat`，確認 paramiko、`u2core.arbview`、`u2core.htmlreport` 與 logo 有收進去，自訂 ARB 頁、HTML 報告可用 | 未打包 |
-| 5 | 中 | Windows 畫面 | 微軟正黑體字寬、最大化、125 %／150 % 顯示比例下 ② 自訂 ARB 頁排版 | 只在 Linux Xvfb 1920×1080 驗證過 |
-| 6 | 中 | 時基涵蓋 ARB 事件 | Test ID 3（最長 5 s ramp）、Test ID 12（3 s hold）、長的自訂 ARB 要調 T/div、Delay | 使用者確認 |
-| 7 | 低 | Test ID 11 case 7–10 | 需 DUT UART 下 CAP test，本工具不跑，結果表 N/A | 不做（用 All in Test tool） |
-| 8 | 低 | Test ID 5 階梯 | 實機確認 RSTn 有越過、每階 20 ms 夠 reset IC 反應 | 未實機 |
-| 9 | 高 | 實機：輔 C4 VSTR（0.171） | C4 換電壓探棒夾 VSTR；開始時 V/div、Offset 讀回與 5 V/div、−17 V 寫入；N6705 ARB 跑的時候 MEAS:CURR? 讀得到 DUT 電流；Test ID 13 換 PWRDIS 後探棒夾回 VSTR | 未實機 |
-| 10 | 中 | VSTR 設計疑點（0.171） | EQ1 FBS 上電阻 680k 還是 690k（設計檔第 77 列寫 690k → 28.83 V）；PJ2 STRPG ↑ 30.42 V 高於 VSTR 最低 30.10 V；電容額定 35 V vs 1.2 × VSTR max（見 docs/VSTR比對評估.md 第 3 節） | 待實測／確認 BOM |
+見 **[TODO.md](TODO.md)**（實機驗證、打包、設計疑點；0.187 從這裡搬出去）。
 
 ## 參考（Autotest_tool）
 
