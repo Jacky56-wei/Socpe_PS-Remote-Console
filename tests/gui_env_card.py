@@ -70,14 +70,22 @@ class EnvCardTest(unittest.TestCase):
         for w in (c1, c2, c3, e.card_sm, e.ent_temps, e.ent_tol, e.ent_hold, e.ck, k.e_com, k.b_conn, k.e_sv, k.b_run, k.b_stby,
                   k.b_tool, e.btn_gl, e.btn_names, e.btn_sm, c1.pill, c2.pill, c3.pill, e.card_sm.pill, e.lb_aen):
             self.assertTrue(self._shown(w), w)
-        self.assertEqual([c.title.cget("text") for c in e.cards], ["溫度條件", "溫箱 SU-221", "溫度記錄 GL840"])
+        self.assertIsNone(c1.title)                                                      # 0.183：標題位置放大字勾選（同 Lite 0.7.3）
+        self.assertEqual([c.title.cget("text") for c in e.cards[1:]], ["溫箱 SU-221", "溫度記錄 GL840"])
+        from u2core import chamberpanel as CP
+        self.assertIs(e.ck.master, c1.head)
+        self.assertEqual(c1.head.pack_slaves()[:2], [e.ck, c1.pill])                     # 勾選 → 狀態標籤
+        self.assertEqual((c1.cget("bg").upper(), c1.cget("highlightbackground").upper()), (CP.BAR_BG, CP.BAR_BD))
+        self.assertEqual(int(c1.cget("highlightthickness")), 2)
+        self.assertEqual(c1.body.cget("bg").upper(), CP.BAR_BG)
+        self.assertLess(e.ck.winfo_rooty(), e.ent_temps.winfo_rooty())                    # 勾選在上一列、溫度點在下一列
         self.assertEqual((str(e.ck.cget("text")), str(k.b_run.cget("text")), str(k.b_tool.cget("text"))),
                          ("🌡 啟動溫箱環溫測試", "設溫", "進階…"))                       # 0.178：字同 All in Test
         from tkinter import font as tkfont, ttk
         from u2core import chamberpanel as CP
         self.assertEqual(str(e.ck.cget("text")), CP.CK_TEXT)
         f = tkfont.Font(root=a, font=ttk.Style(a).lookup("EnvCk.TCheckbutton", "font"))
-        self.assertEqual((f.actual("size"), f.actual("weight")), (13, "bold"))           # 「放大一點」：All in Test 12 → 13
+        self.assertEqual((f.actual("size"), f.actual("weight")), (15, "bold"))           # 0.183：15 pt（同 Lite 0.7.3）
         self.assertGreaterEqual(e.ck.winfo_width(), e.ck.winfo_reqwidth() - 2)           # 字沒被切
         self.assertGreaterEqual(e.ck.winfo_height(), e.ck.winfo_reqheight() - 2)
         self.assertLessEqual(e.ck.winfo_rootx() + e.ck.winfo_width(), c1.winfo_rootx() + c1.winfo_width())
