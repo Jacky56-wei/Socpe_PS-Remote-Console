@@ -165,6 +165,8 @@ def _header(info, caps, end):
         guide = [("目的", "DUT 一直有電、主機開著，把正弦 ripple 疊到 DUT VIN（" + ("AC ripple board 供 3.3 V，T3AFG 打 ripple" if rb else
                   "N6705 供 VIN；≤ 150 kHz N6705 ARB 正弦、以上 T3AFG") + "），看每個頻率下 PCIe link 有沒有掉或降速、關掉後認不認得到碟，並記錄各 rail 的 ripple 和 FFT")]
         guide += _NZ().wl_guide(caps)                  # 0.167：Workload 條件／設定
+        if _NZ().tgt_note(caps):                       # 0.181：注入目標與來源
+            guide.append(("注意 3" if any(k.startswith("注意") for k, _x in guide) else "注意 1", _NZ().tgt_note(caps)))
     return [("受測裝置（DUT）", dut), (RH.ENV_INST, env), (RH.ENV_LINUX, linux), ("中控電腦（主機板／CPU／記憶體／OS）", board),
             ("測試資訊（Test ID / 時間 / 版本）", rows), ("測試說明", guide)]
 

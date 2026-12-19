@@ -4,7 +4,7 @@
 做法、頻點、注入量、判定、報告表都跟 All in Test Test ID 7 一樣（共用 u2core.vinsv／u2core.id7fft）：
   每個頻點一個 case（Case 00 Initial 不注入 → 01 1K … 29 20M，vinsv.ID7_CASES）：
     1. N6705 供 VIN DC（DUT 一直有電；測試主機開著、在 OS 認到碟）
-    2. 注入（vinsv.id7_source；M.2、U.2 同一套頻段）：M.2 兩段都 120 mVpp；
+    2. 注入（vinsv.id7_source；M.2、U.2 同一套頻段）：M.2 ≤ 100 kHz 120 mVpp、以上 50 mVpp（0.181 內部暫定）；
        U.2 ≤ 150 kHz N6705 ARB 正弦 960 mVpp（VIN 為偏移）、150 kHz–20 MHz T3AFG 150 mVpp；> 20 MHz 不注入（N/A）
     3. 每頻點停留（預設 5 s）→ 兩台示波器 2 ms/div 強制擷取（Idle）→ 讀 12 路波形（0.171 起輔 C4 = VSTR 也讀、存波形；
        FFT 照 All in Test Test ID 7 只分析 FFT_SIGS 那 11 路，VSTR 不分析）
@@ -314,12 +314,35 @@ def inj_vpp(t, y, f_inj):
     return float(a[k] * (1 - d * d) / np.sinc(d)) * 2e3
 
 
+# 0.181（12-19 使用者：「高頻再看看是否調小」「尚無dell mrd」）：M.2 100 kHz 以上的注入目標 120 → 50 mVpp，內部暫定，拿到 MRD 再改。
+# 數字以 All in Test vinsv.id7_m2_vpp 為準；電腦上的 All in Test 還是舊版 → 用這裡的同一組值
+M2_HF_HZ, M2_LF_MV, M2_HF_MV = 100e3, 120.0, 50.0
+
+
+def m2_vpp(freq_hz):
+    """M.2 這個頻率在 VIN 上的注入目標 mVpp（使用者沒有另外填 Vpp 時）"""
+    fn = getattr(_SV(), "id7_m2_vpp", None)
+    return float(fn(freq_hz)) if fn else (M2_LF_MV if float(freq_hz) <= M2_HF_HZ else M2_HF_MV)
+
+
+def _over_mv(p, src):
+    """使用者在欄位填的 Vpp（這台儀器的）→ mVpp；沒填／無效 → None"""
+    S, (n, f) = _SV(), vpp_over(p)
+    if src == "fgen":
+        return S._mv(f)
+    n = S._mv(n)
+    return n if n and n <= S.ID7_M2_N6705_MAX_MV else None
+
+
 def source(freq_hz, p):
     """→ (來源 "n6705"／"fgen"／None, 注入目標 Vpp V)（vinsv.id7_source：≤ 150 kHz N6705、以上 T3AFG）"""
     if rb_vin(p) and freq_hz is not None:                   # 0.153：N6705 沒供電 → ≤ 20 MHz 都由 T3AFG
         S = _SV()
-        return ("fgen", S.id7_vpp(vin_of(p), *vpp_over(p))[1] * 1e-3) if float(freq_hz) <= S.ID7_FG_MAX_HZ else (None, None)
-    return _SV().id7_source(freq_hz, vin_of(p), *vpp_over(p))
+        return ("fgen", (_over_mv(p, "fgen") or m2_vpp(freq_hz)) * 1e-3) if float(freq_hz) <= S.ID7_FG_MAX_HZ else (None, None)
+    src, v = _SV().id7_source(freq_hz, vin_of(p), *vpp_over(p))
+    if src and vin_of(p) < 6.0:
+        v = (_over_mv(p, src) or m2_vpp(freq_hz)) * 1e-3
+    return src, v
 
 
 def gain(p):
@@ -363,26 +386,33 @@ def freq_line(p):
         vin = vin_of(p)
         n_mv, f_mv = S.id7_vpp(vin, *vpp_over(p))
         fmax, nmax = S.ID7_FG_MAX_HZ / 1e6, S.ID7_N6705_MAX_HZ / 1e3
+        m2 = vin < 6.0
+        lo, hi, hk = m2_vpp(1e3), m2_vpp(1e6), M2_HF_HZ / 1e3
+        fo, no = _over_mv(p, "fgen"), _over_mv(p, "n6705")
+        if m2:
+            f_mv = fo or hi
+        tv = f"{fo:g} mVpp" if fo else f"{lo:g} mVpp（{hk:g} kHz 以上 {hi:g} mVpp）"        # ripple board 單獨供電：全頻 T3AFG
         fg = f"由 T3AFG 正弦 {f_mv:g} mVpp 經 AC ripple board 疊到 VIN"
         tail = f"> {fmax:g} MHz 不注入（N/A）"
         if cal_mode(p):
             return (f"空載校正（DUT 要拔開）：T3AFG → ripple board J2，輔 6104B C{CAL_CH}（平常量 VSTR）探棒改夾 ripple out（J5），"
-                    f"每個頻點調到 {f_mv:g} mVpp ±{CAL_TOL * 100:g} %，記下 T3AFG 振幅（上限 {CAL_MAX_V:g} Vpp）給正式測試用；"
+                    f"每個頻點調到 {tv} ±{CAL_TOL * 100:g} %，記下 T3AFG 振幅（上限 {CAL_MAX_V:g} Vpp）給正式測試用；"
                     f"校正完 C{CAL_CH} 夾回 VSTR")
         if rb_vin(p):
             f0 = cal_from(p)
             if comp_on(p):
                 return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；T3AFG 每個頻點"
-                        + (f"打到最大，記錄 DUT VIN 最多能到幾 mVpp（到 VIN ±5 % 或 T3AFG {COMP_MAX_V:g} Vpp 為止，不看 {f_mv:g} mVpp 目標）" if comp_max(p) else
-                           f"自動補償 Vpp，把 DUT VIN 補到 {f_mv:g} mVpp（上限 T3AFG {COMP_MAX_V:g} Vpp、VIN ±5 %；失真只記錄）")
+                        + (f"打到最大，記錄 DUT VIN 最多能到幾 mVpp（到 VIN ±5 % 或 T3AFG {COMP_MAX_V:g} Vpp 為止，不看 {tv} 目標）" if comp_max(p) else
+                           f"自動補償 Vpp，把 DUT VIN 補到 {tv}（上限 T3AFG {COMP_MAX_V:g} Vpp、VIN ±5 %；失真只記錄）")
                         + (f"；{_canon_label(f0)} 以上改用空載校正值" if f0 else "") + f"；{tail}")
             if f0 is None:
                 return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；1 kHz – {fmax:g} MHz 全頻由 T3AFG 打 "
-                        f"{f_mv:g} mVpp（VIN 上的目標，÷ 注入增益 {gain(p):g}）；{tail}")
+                        f"{tv}（VIN 上的目標，÷ 注入增益 {gain(p):g}）；{tail}")
             return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；< {_canon_label(f0)} 由 T3AFG 打到 DUT VIN 實測 "
-                    f"{f_mv:g} mVpp（÷ 注入增益 {gain(p):g}）；{_canon_label(f0)} – {fmax:g} MHz 用空載校正的 {f_mv:g} mVpp，VIN 實測只記錄；{tail}")
+                    f"{tv}（÷ 注入增益 {gain(p):g}）；{_canon_label(f0)} – {fmax:g} MHz 用空載校正值，VIN 實測只記錄；{tail}")
         ff = "M.2" if vin < 6.0 else "U.2"
-        return (f"{ff}（VIN {vin:g} V）：1 kHz – {nmax:g} kHz 由 N6705 ARB 正弦 {n_mv:g} mVpp（VIN 標稱為偏移）；"
+        return (f"{ff}（VIN {vin:g} V）：1 kHz – {nmax:g} kHz 由 N6705 ARB 正弦 {n_mv:g} mVpp"
+                + (f"，{hk:g} kHz 以上 {hi:g} mVpp" if m2 and not no else "") + "（VIN 標稱為偏移）；"
                 f"{nmax:g} kHz – {fmax:g} MHz {fg}；{tail}")
     except Exception as e:  # noqa: BLE001
         return f"（頻率說明讀不到：{e}）"
@@ -1643,6 +1673,18 @@ def wl_cond_table(caps, results):
              ["比較基準", (f"開跑前沒打 noise：{base:.0f} MB/s" + (f"（跑 {s0:.0f} s）" if s0 else "")) if base else "Initial（不打 noise）",
               "不用 Initial 當基準：它跑滿整段時間，可能過熱降速" if base else "這輪沒有開跑前的基準"]]
     return ("Test ID 7 · Workload 條件／設定（工具設定，非規範值）", list(WL_COND_HEAD), rows, {"wrap": {1, 2}})
+
+
+def tgt_note(caps):
+    """0.181：報告「測試說明」寫注入目標是多少、從哪來（M.2）。數字用這輪實際記下的，舊資料（全頻 120）照舊寫；沒有 → ''"""
+    t = [(float(n["freq_hz"]), float(n["inj_target_mv"])) for n in ((js.get("noise7") or {}) for js in caps or [])
+         if n.get("freq_hz") and n.get("inj_target_mv")]
+    if not t or max(v for _f, v in t) >= 500:                 # U.2（960／150 mVpp）不在這裡寫
+        return ""
+    lo, hi = (sorted({v for f, v in t if (f <= M2_HF_HZ) is k}) for k in (True, False))
+    txt = "、".join(f"{a} {'／'.join(f'{x:g}' for x in v)} mVpp" for a, v in
+                   ((f"{M2_HF_HZ / 1e3:g} kHz 以下", lo), (f"{M2_HF_HZ / 1e3:g} kHz 以上", hi)) if v)
+    return f"VIN 注入目標：{txt}。內部暫定，還沒有 Dell MRD；VIN 實測在目標的 0.5–1.5 倍算到位（工具預設），不到位判 ERROR（測試環境）"
 
 
 def wl_guide(caps):
