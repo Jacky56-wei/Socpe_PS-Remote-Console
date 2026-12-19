@@ -33,6 +33,7 @@ except Exception as _e:  # noqa: BLE001
 
 def _p(**kw):
     p = {k: d for k, _l, d, _u, _s in T.FIELDS["SV7"]}
+    p["lim_mv"] = ""                 # 0.182 找極限另外測（LimitTest）；這裡大多在測「補到目標」
     p.update(kw)
     return p
 
@@ -54,13 +55,36 @@ class CasesTest(unittest.TestCase):
         self.assertEqual(cs[0]["src"], None)                       # 00 Initial 不注入
         self.assertIn("不加干擾", cs[0]["point"])
 
-    def test_m2_same_bands_120(self):
-        """0.152 M.2（VIN 3.3 V）：頻段同 U.2，兩段都 120 mVpp（同 vinsv.id7_source）"""
+    def test_m2_same_bands_120_50(self):
+        """0.152 M.2（VIN 3.3 V）：儀器分段同 U.2；0.181 振幅 ≤ 100 kHz 120、以上 50 mVpp（內部暫定，同 vinsv.id7_source）"""
         for c in NZ.tid_cases(_p(vin="3.3"))[1:]:
             src, vpp = SV.id7_source(c["freq_hz"], 3.3)
             self.assertEqual((c["src"], c["vpp_v"]), (src, vpp))
             self.assertEqual(c["src"], "n6705" if c["freq_hz"] <= 150e3 else "fgen")
-            self.assertAlmostEqual(c["vpp_v"], 0.12)                # 不可用 U.2 的 960 mVpp
+            self.assertAlmostEqual(c["vpp_v"], 0.12 if c["freq_hz"] <= 100e3 else 0.05)      # 不可用 U.2 的 960 mVpp
+
+    def test_m2_target_ripple_board_and_override(self):
+        """ripple board 單獨供電：全頻 T3AFG，目標一樣分 100 kHz；欄位有填 → 照填的；All in Test 舊版沒有這個函式 → 同一組值"""
+        from unittest import mock
+        want = {"1K": 120, "100K": 120, "150K": 50, "20M": 50}
+        for sup in ("1", "2"):
+            got = {c["freq_label"]: round(c["vpp_v"] * 1e3) for c in NZ.tid_cases(_p(vin="3.3", sup=sup)) if c["freq_label"] in want}
+            self.assertEqual(got, want, sup)
+        self.assertTrue(all(abs(c["vpp_v"] - 0.08) < 1e-9 for c in NZ.tid_cases(_p(vin="3.3", sup="2", fg_mv="80"))[1:]))
+        self.assertEqual((NZ.M2_LF_MV, NZ.M2_HF_MV, NZ.M2_HF_HZ), (SV.ID7_M2_VPP_MV, SV.ID7_M2_HF_VPP_MV, SV.ID7_M2_HF_HZ))
+        with mock.patch.object(SV, "id7_m2_vpp", None):
+            self.assertEqual([NZ.m2_vpp(f) for f in (1e3, 100e3, 150e3, 20e6)], [120, 120, 50, 50])
+        for mv, ok in ((38, True), (27.3, True), (13.6, False)):     # 12-18 實機 150K、220K、330K
+            self.assertEqual(NZ.inject_check(mv, 50)[0], ok, mv)
+        t = NZ.freq_line(_p(vin="3.3", sup="2", comp="1"))
+        self.assertIn("120 mVpp（100 kHz 以上 50 mVpp）", t)
+
+    def test_target_note(self):
+        def js(f, t):
+            return {"noise7": {"freq_hz": f, "inj_target_mv": t}}
+        self.assertIn("100 kHz 以下 120 mVpp、100 kHz 以上 50 mVpp。內部暫定", NZ.tgt_note([js(1e3, 120), js(1e6, 50), js(None, None)]))
+        self.assertIn("100 kHz 以上 120 mVpp", NZ.tgt_note([js(1e3, 120), js(1e6, 120)]))       # 舊資料照舊寫
+        self.assertEqual((NZ.tgt_note([]), NZ.tgt_note([js(1e3, 960), js(1e6, 150)])), ("", ""))
 
     def test_u2_split_150k(self):
         cs = {c["freq_label"]: c for c in NZ.tid_cases(_p(vin="12"))}
@@ -419,8 +443,8 @@ class VinSupplyTest(unittest.TestCase):
     def test_freq_line(self):
         """參數下面那一行：頻段振幅同 All in Test，注入路徑寫 AC ripple board"""
         m2 = NZ.freq_line(_p(vin="3.3"))
-        self.assertIn("1 kHz – 150 kHz 由 N6705 ARB 正弦 120 mVpp", m2)
-        self.assertIn("150 kHz – 20 MHz 由 T3AFG 正弦 120 mVpp 經 AC ripple board", m2)
+        self.assertIn("1 kHz – 150 kHz 由 N6705 ARB 正弦 120 mVpp，100 kHz 以上 50 mVpp", m2)
+        self.assertIn("150 kHz – 20 MHz 由 T3AFG 正弦 50 mVpp 經 AC ripple board", m2)
         self.assertNotIn("主機板", m2)
         u2 = NZ.freq_line(_p(vin="12"))
         self.assertIn("1 kHz – 150 kHz 由 N6705 ARB 正弦 960 mVpp", u2)
@@ -541,7 +565,7 @@ class VinSupplyTest(unittest.TestCase):
         self.assertEqual(NZ.vin_supply(p, 1), ("rb", None))
         cs = {c["freq_label"]: c for c in NZ.tid_cases(p)}
         for k in ("1K", "10K", "150K", "20M"):                              # 全頻 T3AFG（N6705 沒供電，不能由它打）
-            self.assertEqual((cs[k]["src"], round(cs[k]["vpp_v"], 3)), ("fgen", 0.12), k)
+            self.assertEqual((cs[k]["src"], round(cs[k]["vpp_v"], 3)), ("fgen", 0.12 if cs[k]["freq_hz"] <= 100e3 else 0.05), k)
         self.assertIsNone(NZ.source(30e6, p)[0])
         self.assertIn("AC ripple board 單獨供電", NZ.freq_line(p))
         self.assertFalse(NZ.rb_vin(_p(vin="12", sup="2")))                 # U.2 12 V 不可用 3.3 V 的板子供電

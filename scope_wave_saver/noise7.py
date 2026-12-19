@@ -4,7 +4,7 @@
 做法、頻點、注入量、判定、報告表都跟 All in Test Test ID 7 一樣（共用 u2core.vinsv／u2core.id7fft）：
   每個頻點一個 case（Case 00 Initial 不注入 → 01 1K … 29 20M，vinsv.ID7_CASES）：
     1. N6705 供 VIN DC（DUT 一直有電；測試主機開著、在 OS 認到碟）
-    2. 注入（vinsv.id7_source；M.2、U.2 同一套頻段）：M.2 兩段都 120 mVpp；
+    2. 注入（vinsv.id7_source；M.2、U.2 同一套頻段）：M.2 ≤ 100 kHz 120 mVpp、以上 50 mVpp（0.181 內部暫定）；
        U.2 ≤ 150 kHz N6705 ARB 正弦 960 mVpp（VIN 為偏移）、150 kHz–20 MHz T3AFG 150 mVpp；> 20 MHz 不注入（N/A）
     3. 每頻點停留（預設 5 s）→ 兩台示波器 2 ms/div 強制擷取（Idle）→ 讀 12 路波形（0.171 起輔 C4 = VSTR 也讀、存波形；
        FFT 照 All in Test Test ID 7 只分析 FFT_SIGS 那 11 路，VSTR 不分析）
@@ -314,12 +314,42 @@ def inj_vpp(t, y, f_inj):
     return float(a[k] * (1 - d * d) / np.sinc(d)) * 2e3
 
 
+# 0.181（12-19 使用者：「高頻再看看是否調小」「尚無dell mrd」）：M.2 100 kHz 以上的注入目標 120 → 50 mVpp，內部暫定，拿到 MRD 再改。
+# 數字以 All in Test vinsv.id7_m2_vpp 為準；電腦上的 All in Test 還是舊版 → 用這裡的同一組值
+M2_HF_HZ, M2_LF_MV, M2_HF_MV = 100e3, 120.0, 50.0
+
+
+def m2_vpp(freq_hz):
+    """M.2 這個頻率在 VIN 上的注入目標 mVpp（使用者沒有另外填 Vpp 時）"""
+    fn = getattr(_SV(), "id7_m2_vpp", None)
+    return float(fn(freq_hz)) if fn else (M2_LF_MV if float(freq_hz) <= M2_HF_HZ else M2_HF_MV)
+
+
+def _over_mv(p, src):
+    """使用者在欄位填的 Vpp（這台儀器的）→ mVpp；沒填／無效 → None"""
+    S, (n, f) = _SV(), vpp_over(p)
+    if src == "fgen":
+        return S._mv(f)
+    n = S._mv(n)
+    return n if n and n <= S.ID7_M2_N6705_MAX_MV else None
+
+
 def source(freq_hz, p):
     """→ (來源 "n6705"／"fgen"／None, 注入目標 Vpp V)（vinsv.id7_source：≤ 150 kHz N6705、以上 T3AFG）"""
     if rb_vin(p) and freq_hz is not None:                   # 0.153：N6705 沒供電 → ≤ 20 MHz 都由 T3AFG
         S = _SV()
-        return ("fgen", S.id7_vpp(vin_of(p), *vpp_over(p))[1] * 1e-3) if float(freq_hz) <= S.ID7_FG_MAX_HZ else (None, None)
-    return _SV().id7_source(freq_hz, vin_of(p), *vpp_over(p))
+        return ("fgen", (first_mv(p) or _over_mv(p, "fgen") or m2_vpp(freq_hz)) * 1e-3) if float(freq_hz) <= S.ID7_FG_MAX_HZ else (None, None)
+    src, v = _SV().id7_source(freq_hz, vin_of(p), *vpp_over(p))
+    if src and vin_of(p) < 6.0:
+        v = (_over_mv(p, src) or m2_vpp(freq_hz)) * 1e-3
+    return src, v
+
+
+def first_mv(p):
+    """0.182「加大找極限」的第一級 mVpp（完整測試用這個目標）；沒開 → None"""
+    from . import noise7lim as LM
+    lv = LM.levels(p)
+    return lv[0] if lv else None
 
 
 def gain(p):
@@ -363,26 +393,35 @@ def freq_line(p):
         vin = vin_of(p)
         n_mv, f_mv = S.id7_vpp(vin, *vpp_over(p))
         fmax, nmax = S.ID7_FG_MAX_HZ / 1e6, S.ID7_N6705_MAX_HZ / 1e3
+        m2 = vin < 6.0
+        lo, hi, hk = m2_vpp(1e3), m2_vpp(1e6), M2_HF_HZ / 1e3
+        fo, no = _over_mv(p, "fgen"), _over_mv(p, "n6705")
+        if m2:
+            f_mv = fo or hi
+        from . import noise7lim as LM
+        lv = LM.levels(p)
+        tv = f"{lv[0]:g} mVpp" if lv else f"{fo:g} mVpp" if fo else f"{lo:g} mVpp（{hk:g} kHz 以上 {hi:g} mVpp）"        # ripple board 單獨供電：全頻 T3AFG
         fg = f"由 T3AFG 正弦 {f_mv:g} mVpp 經 AC ripple board 疊到 VIN"
         tail = f"> {fmax:g} MHz 不注入（N/A）"
         if cal_mode(p):
             return (f"空載校正（DUT 要拔開）：T3AFG → ripple board J2，輔 6104B C{CAL_CH}（平常量 VSTR）探棒改夾 ripple out（J5），"
-                    f"每個頻點調到 {f_mv:g} mVpp ±{CAL_TOL * 100:g} %，記下 T3AFG 振幅（上限 {CAL_MAX_V:g} Vpp）給正式測試用；"
+                    f"每個頻點調到 {tv} ±{CAL_TOL * 100:g} %，記下 T3AFG 振幅（上限 {CAL_MAX_V:g} Vpp）給正式測試用；"
                     f"校正完 C{CAL_CH} 夾回 VSTR")
         if rb_vin(p):
             f0 = cal_from(p)
             if comp_on(p):
                 return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；T3AFG 每個頻點"
-                        + (f"打到最大，記錄 DUT VIN 最多能到幾 mVpp（到 VIN ±5 % 或 T3AFG {COMP_MAX_V:g} Vpp 為止，不看 {f_mv:g} mVpp 目標）" if comp_max(p) else
-                           f"自動補償 Vpp，把 DUT VIN 補到 {f_mv:g} mVpp（上限 T3AFG {COMP_MAX_V:g} Vpp、VIN ±5 %；失真只記錄）")
-                        + (f"；{_canon_label(f0)} 以上改用空載校正值" if f0 else "") + f"；{tail}")
+                        + (f"打到最大，記錄 DUT VIN 最多能到幾 mVpp（到 VIN ±5 % 或 T3AFG {COMP_MAX_V:g} Vpp 為止，不看 {tv} 目標）" if comp_max(p) else
+                           f"自動補償 Vpp，把 DUT VIN 補到 {tv}（上限 T3AFG {COMP_MAX_V:g} Vpp、VIN ±5 %；失真只記錄）")
+                        + LM.line(p) + (f"；{_canon_label(f0)} 以上改用空載校正值" if f0 else "") + f"；{tail}")
             if f0 is None:
                 return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；1 kHz – {fmax:g} MHz 全頻由 T3AFG 打 "
-                        f"{f_mv:g} mVpp（VIN 上的目標，÷ 注入增益 {gain(p):g}）；{tail}")
+                        f"{tv}（VIN 上的目標，÷ 注入增益 {gain(p):g}）；{tail}")
             return (f"M.2（VIN {vin:g} V）：VIN 由 AC ripple board 單獨供電、N6705 不輸出；< {_canon_label(f0)} 由 T3AFG 打到 DUT VIN 實測 "
-                    f"{f_mv:g} mVpp（÷ 注入增益 {gain(p):g}）；{_canon_label(f0)} – {fmax:g} MHz 用空載校正的 {f_mv:g} mVpp，VIN 實測只記錄；{tail}")
+                    f"{tv}（÷ 注入增益 {gain(p):g}）；{_canon_label(f0)} – {fmax:g} MHz 用空載校正值，VIN 實測只記錄；{tail}")
         ff = "M.2" if vin < 6.0 else "U.2"
-        return (f"{ff}（VIN {vin:g} V）：1 kHz – {nmax:g} kHz 由 N6705 ARB 正弦 {n_mv:g} mVpp（VIN 標稱為偏移）；"
+        return (f"{ff}（VIN {vin:g} V）：1 kHz – {nmax:g} kHz 由 N6705 ARB 正弦 {n_mv:g} mVpp"
+                + (f"，{hk:g} kHz 以上 {hi:g} mVpp" if m2 and not no else "") + "（VIN 標稱為偏移）；"
                 f"{nmax:g} kHz – {fmax:g} MHz {fg}；{tail}")
     except Exception as e:  # noqa: BLE001
         return f"（頻率說明讀不到：{e}）"
@@ -1520,8 +1559,19 @@ def wl_start(host, devs, log=None, p=None):
     return True, f"{name}（{dev}）"
 
 
-def wl_stop(host):
-    """SIGINT 停 fio → 等背景結束 → 讀 JSON → (perf dict or None, 說明)"""
+FIO_IO_ERR = {5: "EIO", 6: "ENXIO", 19: "ENODEV", 61: "ENODATA", 84: "EILSEQ", 110: "ETIMEDOUT", 121: "EREMOTEIO"}
+
+
+def fio_error(out):
+    """fio JSON 的 job error → 碟的 I/O 錯誤（「讀寫錯誤 EIO」）；沒有／不是碟的（例如 SIGINT 停下來）→ ''"""
+    for m in re.finditer(r'"error"\s*:\s*(\d+)', str(out or "")):
+        if int(m.group(1)) in FIO_IO_ERR:
+            return f"讀寫錯誤 {FIO_IO_ERR[int(m.group(1))]}"
+    return ""
+
+
+def wl_stop(host, err=None):
+    """SIGINT 停 fio → 等背景結束 → 讀 JSON → (perf dict or None, 說明)；err 給 list → 有 I/O 錯誤就放進去"""
     SV = _SV()
     h = getattr(host, "h", None)
     try:
@@ -1529,6 +1579,8 @@ def wl_stop(host):
         r = h.wait_bg(30) if h is not None and hasattr(h, "wait_bg") else None
         note = "fio 停止逾時（已強制終止）" if r is not None and getattr(r, "rc", 0) == -1 else ""
         _rc, out, _e = host.run(SV.ID7_WL_READ, 20)
+        if err is not None and fio_error(out):
+            err.append(fio_error(out))
         perf = SV.id7_fio_parse(out)
         if perf:                                           # 只讀／只寫：另一邊是 0 → 當成沒有（報告才不會拿 0 去比）
             perf = {k: (v or None) for k, v in perf.items()}
@@ -1643,6 +1695,20 @@ def wl_cond_table(caps, results):
              ["比較基準", (f"開跑前沒打 noise：{base:.0f} MB/s" + (f"（跑 {s0:.0f} s）" if s0 else "")) if base else "Initial（不打 noise）",
               "不用 Initial 當基準：它跑滿整段時間，可能過熱降速" if base else "這輪沒有開跑前的基準"]]
     return ("Test ID 7 · Workload 條件／設定（工具設定，非規範值）", list(WL_COND_HEAD), rows, {"wrap": {1, 2}})
+
+
+def tgt_note(caps):
+    """0.181：報告「測試說明」寫注入目標是多少、從哪來（M.2）。數字用這輪實際記下的，舊資料（全頻 120）照舊寫；沒有 → ''"""
+    t = [(float(n["freq_hz"]), float(n["inj_target_mv"])) for n in ((js.get("noise7") or {}) for js in caps or [])
+         if n.get("freq_hz") and n.get("inj_target_mv")]
+    if not t or max(v for _f, v in t) >= 500:                 # U.2（960／150 mVpp）不在這裡寫
+        return ""
+    lo, hi = (sorted({v for f, v in t if (f <= M2_HF_HZ) is k}) for k in (True, False))
+    txt = "、".join(f"{a} {'／'.join(f'{x:g}' for x in v)} mVpp" for a, v in
+                   ((f"{M2_HF_HZ / 1e3:g} kHz 以下", lo), (f"{M2_HF_HZ / 1e3:g} kHz 以上", hi)) if v)
+    if any((js.get("noise7") or {}).get("limit") for js in caps or []):
+        txt = f"每個頻點先 {'／'.join(f'{x:g}' for x in sorted(set(lo + hi)))} mVpp 完整測試，碟正常再加大找極限（內部暫定目標 {M2_LF_MV:g} mVpp、{M2_HF_HZ / 1e3:g} kHz 以上 {M2_HF_MV:g} mVpp）"
+    return f"VIN 注入目標：{txt}。內部暫定，還沒有 Dell MRD；VIN 實測在目標的 0.5–1.5 倍算到位（工具預設），不到位判 ERROR（測試環境）"
 
 
 def wl_guide(caps):
@@ -1782,6 +1848,8 @@ def conclusion_notes(results):
     if lows:
         v = min((r.get("vin_dc") or {}).get("Workload", {}).get("mean") or 99 for r in lows)
         out.append(f"Workload 時 VIN 平均低於 −5 % 的有 {len(lows)} 點（最低 {v:.3f} V，供電線壓降）")
+    from . import noise7lim as LM
+    out += LM.conclusion(res)
     if not any(r.get("wl_perf") for r in res):
         why = next((str(r["wl_note"]).split("：", 1)[-1] for r in res if r.get("wl_note")), "")
         out.append("只驗證 Idle，Workload 沒有跑" + (f"（{why}）" if why else ""))
@@ -1813,7 +1881,8 @@ def report_tables(caps, log=None):
         return []
     out = [("Test ID 7 · Noise on VIN 總表（每個頻點：注入、VIN 實測、噪訊中 PCIe link、各 rail 相對 VIN 衰減、Workload）",
             list(SUM_HEAD), summary_rows(res), {"verdict_col": 9, "wrap": {3, 10}})]
-    out += [t for t in (wl_cond_table(caps, res), perf_freq_table(res)) if t]
+    from . import noise7lim as LM
+    out += [t for t in (*LM.tables(res), wl_cond_table(caps, res), perf_freq_table(res)) if t]
     rr_ = ref_rows(res)
     if rr_:
         out.append(("Test ID 7 · 有／無 noise 比對（無 noise → 有 noise；Idle 比 Idle、Workload 比 Workload；無 noise = 開跑前 3 次平均，最低取 3 次最低；Vp-p 單位 mV；只記錄不判定）",
@@ -2088,6 +2157,9 @@ def run_begin(cap):
             f"{'…' if len(use) > 8 else ''}）；{freq_line(p)}；每頻點停留 {st['dwell']:g} s；"
             f"{'每個頻點 Idle 後再跑 Workload（fio ' + wl_name(p) + (f'，noise 全程 {wl_secs(p):g} s' if wl_secs(p) else '') + '）' if st['wl'] else '只量 Idle（不跑 Workload）'}；"
             + (f"FFT 相對 VIN 衰減下限 {st['lim']:g} dB" if st['lim'] else "FFT 只記錄不判定"))
+    from . import noise7lim as LM
+    if len(LM.levels(p)) > 1 and not getattr(getattr(cap, "_nv", None), "enabled", False):
+        cap.log("⚠ 加大找極限要看碟好不好：④「自動認碟」沒開 → 每個頻點只做第一級，不加大")
     fg = getattr(cap, "fg", None)
     if "fgen" in srcs:
         if fg is None or not fg.wait_up(15.0, cap.stop_evt):
@@ -2175,6 +2247,10 @@ def vin_low(st, m):
     return f"VIN 平均 {m:.3f} V 低於 {st['vin']:g} V −{RB_TOL * 100:g} %（{st['vin'] * (1 - RB_TOL):.3f} V）：ripple board 到 DUT 的線壓降，供電低於規格"
 
 
+class VinOut(RuntimeError):
+    """ripple board 供的 VIN 平均超出保護範圍（找極限時 = 設備到頂；其他時候照舊整輪停止）"""
+
+
 def rb_vin_check(st, waves_named, wl=False):
     """ripple board 供電：這次擷取的 VIN 平均在標稱 ±5 % 內？→ 說明；不合 → RuntimeError（停止，保護 DUT）；量不到 VIN → RuntimeError"""
     w = (waves_named or {}).get("VIN")
@@ -2183,7 +2259,7 @@ def rb_vin_check(st, waves_named, wl=False):
     m = float(np.mean(w[1]))
     low = RB_LOW_WL if wl else RB_TOL
     if m > st["vin"] * (1 + RB_TOL) or m < st["vin"] * (1 - low):
-        raise RuntimeError(f"Test ID 7：ripple board 供的 VIN 平均 {m:.3f} V，超出 {st['vin']:g} V +{RB_TOL * 100:g}／−{low * 100:g} % → 停止"
+        raise VinOut(f"Test ID 7：ripple board 供的 VIN 平均 {m:.3f} V，超出 {st['vin']:g} V +{RB_TOL * 100:g}／−{low * 100:g} % → 停止"
                            "（板子帶不動 DUT 電流，或輸出電壓不對）")
     return m
 
@@ -2599,6 +2675,7 @@ def run_case(cap, seq, n_tot):
     import json
     import os
     from . import arbtpl as T
+    from . import noise7lim as LM
     from .capture import Stopped
     c = cap.cfg
     st = cap._n7
@@ -2634,6 +2711,18 @@ def run_case(cap, seq, n_tot):
     tag = f"Case {de['case']} {de['case_label']}"
     files, out_main, waves_main, pngs_main, t0, s_ok0 = [], None, {}, {}, None, False
     host, nvme_res = None, None
+
+    def wl_end():                                          # 停 fio、讀效能（找極限前先做；正常結束／中途停止在 finally 做）
+        if not res.get("wl_started"):
+            return
+        h_ = host or _host(cap)[0]
+        perf, note = wl_stop(h_) if h_ is not None else (None, "測試主機斷線，讀不到 fio 結果")
+        res["wl_perf"], res["wl_note"] = perf, note
+        res["wl_perf0"], res["wl_s0"] = st.get("wl_perf0"), st.get("wl_s0")
+        res["wl_cmd"], res["wl_fill_ok"] = getattr(cap, "_n7_cmd", None), getattr(cap, "_n7_fill", None)
+        res.pop("wl_started", None)
+        sec = time.monotonic() - res.pop("_t_wl", time.monotonic())
+        cap.log(f"〰 第 {seq} 次 {tag} · Workload 結束（跑了 {sec:.0f} s{'，noise 全程開著' if st.get('fg_on') else ''}）→ {perf if perf else note}")
     try:
         _vin_back(cap, st, seq)
         baseline(cap, st, seq, prog)                        # 0.150：第一個頻點前抓原始 FFT（之後直接回）
@@ -2724,16 +2813,11 @@ def run_case(cap, seq, n_tot):
         nvme_res = cap._nvme_collect(seq, prog, gate=False)
         if nvme_res is not None and nvme_res.get("result") == "OK":
             cap._n7_nv = nvme_res
+        if injected and LM.levels(p) and not res.get("cal"):
+            wl_end()                                       # 第一級的效能先讀，不混到後面加大的
+            LM.run(cap, st, case, res, nvme_res, prog, seq, tag)
     finally:
-        if res.get("wl_started"):
-            h_ = host or _host(cap)[0]
-            perf, note = wl_stop(h_) if h_ is not None else (None, "測試主機斷線，讀不到 fio 結果")
-            res["wl_perf"], res["wl_note"] = perf, note
-            res["wl_perf0"], res["wl_s0"] = st.get("wl_perf0"), st.get("wl_s0")
-            res["wl_cmd"], res["wl_fill_ok"] = getattr(cap, "_n7_cmd", None), getattr(cap, "_n7_fill", None)
-            res.pop("wl_started", None)
-            sec = time.monotonic() - res.pop("_t_wl", time.monotonic())
-            cap.log(f"〰 第 {seq} 次 {tag} · Workload 結束（跑了 {sec:.0f} s{'，noise 全程開著' if st.get('fg_on') else ''}）→ {perf if perf else note}")
+        wl_end()
         _inject_off(cap, st, why=f"第 {seq} 次", res=res)
     # ---- 0.149（12-17 使用者：「其他流程統一」，同 All in Test 0.334）：注入關掉後主機開著 rescan 認碟；
     # 認不到 → link reset → 還是認不到 → 照「認不到時」：PWR_SW 重開主機（OS 關機 → PWR_SW 開機）跑下一個頻點／停止
@@ -2744,7 +2828,7 @@ def run_case(cap, seq, n_tot):
         if after is not None and after.get("result") == "OK":
             cap._n7_nv = after
         cap._nvme_last = nvme_res                          # summary.csv／SMART 溫度／case 表照「噪訊中」那次（同 0.148）
-    cyc, cyc_note = cycle_verdict(after, nvme_res)
+    cyc, cyc_note = LM.cycle(res, *cycle_verdict(after, nvme_res))      # 加大到碟掉之後才要救的 → 算極限，不算第一級 FAIL
     # ---- 判定（同 All in Test：噪訊中 link、注入關掉後認碟；要 link reset／重開才認到 = FAIL；
     # 注入不到位 = 環境問題 ERROR，不是 DUT FAIL；FFT 衰減不足 → FAIL）
     link_rec, link_disp, link_note = link_verdict(nvme_res)
@@ -2760,6 +2844,12 @@ def run_case(cap, seq, n_tot):
             fails.append(f"噪訊中 {link_disp.replace('FAIL — ', '')}")
         if cyc == "FAIL":
             fails.append(cyc_note)
+    lf, ln_ = LM.verdict(res)                              # 0.182：目標以內就掉 = FAIL；超過目標才掉 = 極限，只記錄
+    if ln_:
+        notes.append(ln_)
+    if lf:
+        rec = "FAIL"
+        fails.append(lf)
     vmv = res.get("vin_inj_mv")                            # 0.154：看注入頻率的成分，不看整體 Vpp（底噪 30–50 mVpp 會讓沒打進去的也算到位）
     if tgt is not None and not res.get("na"):
         if vmv is None:                                    # 0.152（12-17 實機：C1–C3 關掉還判 PASS）：量不到 VIN = 不知道有沒有打進去
@@ -2876,14 +2966,25 @@ def idle_wait(cap, st, prog, seq, tag):
 def compensate(cap, st, case, res, prog, seq, tag):
     """0.155 振幅自動補償：DUT 接著，量 VIN（6104B C1）注入成分 → 按比例調 T3AFG → 再量，到目標 ±3 % 為止（0.156 填 2 → 一直加到最大）。
     每一級先檢查再往上：VIN 峰值超出標稱 ±5 % → 退回前一級（第一級就超出 → 減半再量）；失真只記錄"""
+    f, mx = case["freq_hz"], comp_max(st["p"])
+    out, good, tr, stop = comp_to(cap, st, case, float("inf") if mx else case["vpp_v"] * 1e3, float(res["fg_out_v"]), prog, seq, tag)
+    res["fg_out_v"] = out
+    if good is not None:
+        st.setdefault("comp_out", {})[f] = out
+    thd = (good or {}).get("thd")
+    dist = f"，失真 {thd * 100:.0f} %" if thd is not None and thd > COMP_THD else ""
+    res["comp"] = {"steps": tr, "out_v": round(out, 4), "stop": stop, "max": mx, "thd": thd,
+                   "text": f"T3AFG 補償到 {out * 1e3:.0f} mVpp{dist}" + (f"，{stop}" if stop else "")}
+    cap.log(f"補償 {case['freq_label']} 完成：T3AFG {out * 1e3:.0f} mVpp" + (f"（{stop}）" if stop else ""))
+
+
+def comp_to(cap, st, case, tgt, out, prog, seq, tag):
+    """T3AFG 從 out（V，已在輸出）調到 VIN 注入成分 = tgt mVpp → (最後的 T3AFG V, 最後合格那級 or None, 每一級, 停的原因)"""
     from .capture import Stopped
-    f, tgt, vin = case["freq_hz"], case["vpp_v"] * 1e3, st["vin"]
-    out, tr, stop, good = float(res["fg_out_v"]), [], "", None
-    mx, base = comp_max(st["p"]), None
+    f, vin = case["freq_hz"], st["vin"]
+    tr, stop, good, base = [], "", None, None
     low = RB_LOW_WL if st.get("busy") else RB_TOL          # 0.166：碟自己在忙 → 低邊同 Workload
     lim = f"{vin:g} V ±{RB_TOL * 100:g} %" if low == RB_TOL else f"{vin:g} V +{RB_TOL * 100:g}／−{low * 100:g} %"
-    if mx:
-        tgt = float("inf")
 
     def drive(v):
         cap.fg.call(lambda d: d.program(f, v))
@@ -2936,14 +3037,7 @@ def compensate(cap, st, case, res, prog, seq, tag):
             break
         out = new
         drive(out)
-    res["fg_out_v"] = out
-    if good is not None:
-        st.setdefault("comp_out", {})[f] = out
-    thd = (good or {}).get("thd")
-    dist = f"，失真 {thd * 100:.0f} %" if thd is not None and thd > COMP_THD else ""
-    res["comp"] = {"steps": tr, "out_v": round(out, 4), "stop": stop, "max": mx, "thd": thd,
-                   "text": f"T3AFG 補償到 {out * 1e3:.0f} mVpp{dist}" + (f"，{stop}" if stop else "")}
-    cap.log(f"補償 {case['freq_label']} 完成：T3AFG {out * 1e3:.0f} mVpp" + (f"（{stop}）" if stop else ""))
+    return out, good, tr, stop
 
 
 def _cal_shot(cap, seq, ch=CAL_CH, name="ripple out"):
