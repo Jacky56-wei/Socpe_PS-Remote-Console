@@ -6,7 +6,7 @@
 0.174（12-18 使用者：「可跟 plp+misc io ui 一樣」「多一個channel name」「跟plp-misc IO 同步」）：排版與操作同
 PLP-MISC-IO-Lite 0.7.2（plp_misc_lite/envbar.py：三張卡片＋GL840「通道…」對話框）；本工具多一張 NVMe SMART 溫度卡（Lite 沒有）。
 
-  ┌ 溫度條件 [人工設溫] ──────────────────────────┐┌ 溫箱 SU-221 [未連線] ─── PV …┐┌ 溫度記錄 GL840 [已連線] ── 另 N 路┐
+  ┌ ☐ 🌡 啟動溫箱環溫測試 [人工設溫] ───────────────┐（橘底橘框，0.183）┌ 溫箱 SU-221 [未連線] ─── PV …┐┌ 溫度記錄 GL840 [已連線] ── 另 N 路┐
   │ 溫度點 [25] °C  到溫 ± [1.0] °C，維持 [60] 秒  ☐ 啟動溫箱環溫測試   ││ COM [ ][連線] │ 手動設溫 [25] °C [設溫][待機][進階…] ││ [中斷][通道…] PLP_CAP 28.0 °C …  │
   └─────────────────────────────────────────┘└────────────────────────┘└─────────────────────┘
   ┌ NVMe SMART 溫度 [每個 case 記錄] ───────────────────────────────────── AEN／Warn 一起記┐
@@ -36,7 +36,7 @@ CHAM_KEY = "scope"                 # 「啟動溫箱環溫測試」勾選（u2co
 TEMPS_DEF = "25"                   # 0.174：同 Lite（4 corner 0/25/38/50 勾啟動溫箱環溫測試時再填；沒勾＋多個溫度 = 每點人工設溫）
 TEMPS_OLD_DEF = "0/25/38/50"       # 0.143–0.173 的預設（12-16 4 corner）
 CK_NAME = "啟動溫箱環溫測試"       # 勾選的名稱（訊息裡用；畫面上的字 = All in Test chamberpanel.CK_TEXT「🌡 啟動溫箱環溫測試」）
-CK_FG, CK_PT = "#BC4C00", 13       # 0.178：橘色粗體、比 All in Test（12 pt）大一點
+CK_PT, CK_BOX = 15, 18            # 0.183：勾選字 15 pt 粗體、勾選框 18 px（同 PLP-MISC-IO-Lite 0.7.3；顏色用 All in Test chamberpanel.BAR_*）
 GL840_N = 20                       # 0.174：跟 Lite／All in Test 同一份 20 ch（12-16「10ch 就可以」→ 預設只勾前 5 路，要幾路勾幾路）
 GL_KEY = ("plp_health", "plp_health.temps")       # Lite／All in Test PLP 健康度的 GL840 通道設定
 GL_OLD_KEY = ("scope", "gl840_ch")                # 0.143–0.173 本工具另存的 10 ch
@@ -115,23 +115,26 @@ def dup_names(rows, labels=None):
 
 
 class Card(tk.Frame):
-    """一張卡片：左邊藍色細條、標題＋狀態標籤＋右邊小字、下面一列操作（同 PLP-MISC-IO-Lite envbar.Card）"""
+    """一張卡片：左邊細條、標題＋狀態標籤＋右邊小字、下面一列操作（同 PLP-MISC-IO-Lite envbar.Card）。
+    bg／edge／bar 可換顏色（0.183 溫度條件卡 = All in Test 溫箱列的橘底、橘框）；title 空白 → 不放標題字（換成別的元件放 head）"""
 
-    def __init__(self, master, font, title):
-        super().__init__(master, bg=W, highlightthickness=1, highlightbackground=LINE)
-        self.font = font
-        tk.Frame(self, bg=HEAD, width=4).pack(side="left", fill="y")
-        box = tk.Frame(self, bg=W)
+    def __init__(self, master, font, title, bg=W, edge=LINE, bar=HEAD):
+        super().__init__(master, bg=bg, highlightthickness=1 if edge == LINE else 2, highlightbackground=edge)
+        self.font, self.bg = font, bg
+        tk.Frame(self, bg=bar, width=4).pack(side="left", fill="y")
+        box = tk.Frame(self, bg=bg)
         box.pack(side="left", fill="both", expand=True, padx=10, pady=5)
-        h = tk.Frame(box, bg=W)
+        h = self.head = tk.Frame(box, bg=bg)
         h.pack(fill="x")
-        self.title = tk.Label(h, text=title, bg=W, fg=INK, font=(font, 11, "bold"))
-        self.title.pack(side="left")
+        self.title = None
+        if title:
+            self.title = tk.Label(h, text=title, bg=bg, fg=INK, font=(font, 11, "bold"))
+            self.title.pack(side="left")
         self.pill = tk.Label(h, font=(font, 9, "bold"), padx=8)
         self.pill.pack(side="left", padx=(8, 0))
-        self.right = tk.Label(h, bg=W, fg=MUT, font=(font, 10))
+        self.right = tk.Label(h, bg=bg, fg=MUT, font=(font, 10))
         self.right.pack(side="right")
-        self.body = tk.Frame(box, bg=W)
+        self.body = tk.Frame(box, bg=bg)
         self.body.pack(fill="x", pady=(4, 0))
         self._st = None
 
@@ -144,7 +147,7 @@ class Card(tk.Frame):
         self.right.configure(text=right)
 
     def text(self, s, master=None, **pk):
-        w = tk.Label(master or self.body, text=s, bg=W, fg=MUT, font=(self.font, 10))
+        w = tk.Label(master or self.body, text=s, bg=self.bg if master is None else W, fg=MUT, font=(self.font, 10))
         w.pack(**{"side": "left", "padx": (0, 4), **pk})
         return w
 
@@ -298,7 +301,10 @@ class EnvCard:
         box = tk.Frame(parent, bg=W)
         box.pack(fill="x", pady=(2, 0))
         self.box = self.cham_bar = self.tables = box     # 舊名（0.143 測試／輪詢判斷用）
-        a, b, c = self.cards = [Card(box, F, t) for t in ("溫度條件", "溫箱 SU-221", "溫度記錄 GL840")]
+        # 0.183（12-19 使用者貼 PLP-MISC-IO-Lite 0.7.3 的溫度條件卡：「改為這樣」）：第一張卡 = All in Test 溫箱列的橘底橘框，
+        #   標題「溫度條件」換成大字勾選「🌡 啟動溫箱環溫測試」＋狀態標籤，下一列溫度點／到溫／維持
+        a, b, c = self.cards = [Card(box, F, "", CP.BAR_BG, CP.BAR_BD, CP.BAR_BD), Card(box, F, "溫箱 SU-221"),
+                                Card(box, F, "溫度記錄 GL840")]
         for i, (x, w) in enumerate(zip(self.cards, (0, 0, 1))):
             x.grid(row=0, column=i, sticky="nsew", padx=(0, 0 if i == 2 else 8))
             box.columnconfigure(i, weight=w)
@@ -311,15 +317,15 @@ class EnvCard:
         self.ent_tol = a.entry(CP.tol_var(self.S), 4)
         a.text("°C，維持")
         self.ent_hold = a.entry(CP.hold_var(self.S), 4)
-        a.text("秒", padx=(0, 16))
+        a.text("秒")
         self.v_on = CP.on_var(self.S, CHAM_KEY)
-        # 0.178（12-18 使用者：「改成 All in Test 的「🌡 啟動溫箱環溫測試」，放大一點」）：字用 All in Test 同一個（chamberpanel.CK_TEXT）、
-        #   橘色粗體 13 pt（All in Test 是 12 pt）；0.174 照 Lite 叫「啟動溫箱環溫測試」
+        # 0.178（12-18「改成 All in Test 的「🌡 啟動溫箱環溫測試」，放大一點」）→ 0.183 同 Lite 0.7.3：放在卡片標題位置，
+        #   字用 All in Test 同一個（chamberpanel.CK_TEXT）、橘色粗體 15 pt、勾選框 18 px
         st = ttk.Style(app)
-        st.configure("EnvCk.TCheckbutton", background=W, foreground=CK_FG, font=(F, CK_PT, "bold"))
-        st.map("EnvCk.TCheckbutton", background=[("active", W)], foreground=[("active", CK_FG), ("disabled", "#8C959F")])
-        self.ck = ttk.Checkbutton(a.body, text=CP.CK_TEXT, variable=self.v_on, onvalue="1", offvalue="0", style="EnvCk.TCheckbutton")
-        self.ck.pack(side="left")
+        st.configure("EnvCk.TCheckbutton", background=CP.BAR_BG, foreground=CP.BAR_FG, font=(F, CK_PT, "bold"), indicatorsize=CK_BOX)
+        st.map("EnvCk.TCheckbutton", background=[("active", CP.BAR_BG)], foreground=[("active", CP.BAR_FG), ("disabled", MUT)])
+        self.ck = ttk.Checkbutton(a.head, text=CP.CK_TEXT, variable=self.v_on, onvalue="1", offvalue="0", style="EnvCk.TCheckbutton")
+        self.ck.pack(side="left", before=a.pill)
         self.on = tk.BooleanVar(app, value=self.v_on.get() == "1")      # 舊介面（0.143 AutoBar.on）：兩邊同步
 
         def _b2s(*_a):
