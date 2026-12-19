@@ -765,7 +765,7 @@ class WaveSaverUI(tk.Tk):
         if used is None:
             why = {"fg": "（只有 Test ID 7 用）", "cham": "（沒勾「🌡 啟動溫箱環溫測試」）",
                    "relay": "（④ PWR_SW、C4 訊號都選「無」）"}.get(k, "")
-            return off_tip(k, "ScopeWaveSaver ") + why
+            return off_tip(k, "Abnormal VIN Test ") + why
         m = {"scope": MASTER_DEF, "scope2": SLAVE_DEF, "n6705": "N6705", "fg": "T3AFG"}.get(k)
         if m is not None:
             return "　".join(x for x in (f"{FULL[k]}（{m}）", self.INST_ROLE.get(m, ""), self.st_var[m].get(), self.idn_var[m].get()) if x)

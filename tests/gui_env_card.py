@@ -172,7 +172,7 @@ class EnvCardTest(unittest.TestCase):
         for k in ("scope", "scope2", "linux", "n6705"):
             self.assertEqual(txt[k], "模擬", (k, txt))
         self.assertIn("模擬", txt["relay"])                                              # PWR_SW CH4、C4 訊號 CH3
-        self.assertIn("ScopeWaveSaver 用不到", a._inst_tip("lcr"))
+        self.assertIn("Abnormal VIN Test 用不到", a._inst_tip("lcr"))
         self.assertIn("SLAVE 輔", a._inst_tip("scope2"))
         e = self.env
         e.auto.on.set(True)                                                             # 勾溫箱 → SU-221 要用
