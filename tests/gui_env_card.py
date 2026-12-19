@@ -39,7 +39,7 @@ class EnvCardTest(unittest.TestCase):
         self.app._apply_fold(fold="conn,arb,trig,nvme_cfg", unfold="env")
         self._spin(0.4)
         self.env = self.app.env
-        self.assertIsNotNone(self.env, "⑤ 溫度環境卡沒建起來")
+        self.assertIsNotNone(self.env, "溫度卡沒建起來")
 
     def tearDown(self):
         try:
@@ -67,6 +67,17 @@ class EnvCardTest(unittest.TestCase):
         三張卡片一列（溫度條件｜溫箱 SU-221｜溫度記錄 GL840）＋ NVMe SMART 溫度卡，真的顯示、不超出、按鈕字沒被切"""
         c1, c2, c3 = e.cards
         k = e.ctl
+        # 0.184（12-19「勾了啟動溫度，才跳出 su-221/GL840 設定頁面，這樣版面可以大點」）：沒勾只留溫度條件卡（補滿整列）
+        e.v_on.set("0")
+        e.refresh()
+        self._spin(0.3)
+        self.assertFalse(c2.winfo_ismapped() or c3.winfo_ismapped())
+        self.assertTrue(self._shown(c1) and self._shown(e.card_sm))
+        self.assertGreaterEqual(c1.winfo_width(), e.box.winfo_width() - 4)
+        self.assertTrue(str(e.ck.cget("command")))                                      # 勾了 → 馬上 refresh（不等輪詢）
+        e.v_on.set("1")
+        e.refresh()
+        self._spin(0.3)
         for w in (c1, c2, c3, e.card_sm, e.ent_temps, e.ent_tol, e.ent_hold, e.ck, k.e_com, k.b_conn, k.e_sv, k.b_run, k.b_stby,
                   k.b_tool, e.btn_gl, e.btn_names, e.btn_sm, c1.pill, c2.pill, c3.pill, e.card_sm.pill, e.lb_aen):
             self.assertTrue(self._shown(w), w)
@@ -91,12 +102,12 @@ class EnvCardTest(unittest.TestCase):
         self.assertLessEqual(e.ck.winfo_rootx() + e.ck.winfo_width(), c1.winfo_rootx() + c1.winfo_width())
         self.assertEqual((str(e.btn_gl.cget("text")), str(e.btn_names.cget("text"))), ("連線", "通道…"))
         self.assertEqual(a.v["cham_temps"].get(), "25")                                  # 預設同 Lite
-        self.assertEqual([c.pill.cget("text") for c in e.cards], ["人工設溫", "未連線", "未連線"])
+        self.assertEqual([c.pill.cget("text") for c in e.cards], ["溫箱未連線", "未連線", "未連線"])   # 勾著（上面勾的）、還沒連
         self.assertEqual(len({c.winfo_rooty() for c in e.cards}), 1)                     # 三張同一列
         self.assertLess(c1.winfo_rootx() + c1.winfo_width(), c2.winfo_rootx() + 1)
         self.assertLess(c2.winfo_rootx() + c2.winfo_width(), c3.winfo_rootx() + 1)
         self.assertGreater(e.card_sm.winfo_rooty(), c1.winfo_rooty() + c1.winfo_height() - 1)
-        card = a.folds["env"]
+        card = a.env_box
         for c in (c3, e.card_sm):
             self.assertLessEqual(c.winfo_rootx() + c.winfo_width(), card.winfo_rootx() + card.winfo_width(), "卡片超出")
         for b in (e.btn_gl, e.btn_names, e.btn_sm, k.b_conn, k.b_run, k.b_stby, k.b_tool):
@@ -110,6 +121,72 @@ class EnvCardTest(unittest.TestCase):
         self.assertEqual(c3.pill.cget("text"), "連線失敗")
         self.assertGreaterEqual(e.btn_drv.winfo_width(), e.btn_drv.winfo_reqwidth() - 2)
         self.assertLessEqual(e.btn_drv.winfo_rootx() + e.btn_drv.winfo_width(), c3.winfo_rootx() + c3.winfo_width())
+
+    def test_position_under_test_id(self):
+        """0.184（12-19「把溫度移到上方」→ 選「照功耗 Lite 那張」）：溫度卡在 ② 裡、Test ID 按鈕下面、參數上面（同四個 Lite）"""
+        a, e = self.app, self.env
+        self.assertIs(e.box.master, a.env_box)
+        self.assertIs(a.folds["env"], a.folds["arb"])                                   # 舊名：展開 env = 展開 ②
+        self.assertNotIn("⑤", "".join(str(getattr(f, "title", "")) for f in a.left_stack.winfo_children()))
+        tid_btm = max(b.winfo_rooty() + b.winfo_height() for b in a.arb_tpl_btns.values())
+        self.assertGreaterEqual(a.env_box.winfo_rooty(), tid_btm - 1)
+        self.assertLessEqual(a.env_box.winfo_rooty() + a.env_box.winfo_height(), a.arb_body.winfo_rooty() + 1)
+        e.v_on.set("1")
+        e.refresh()
+        self._spin(0.3)
+        self.assertTrue(all(self._shown(c) for c in e.cards + [e.card_sm]))
+        self.assertLessEqual(e.cards[0].winfo_rooty() + e.cards[0].winfo_height(), 1080)
+        a.lb_cham_chip.event_generate("<Button-1>")                                     # 頂列溫度標籤 → 打開 ②
+        a._apply_fold(fold="arb")
+        self._spin(0.2)
+        self.assertFalse(e.cards[0].winfo_ismapped())
+        a._apply_fold(unfold="env")
+        self._spin(0.3)
+        self.assertTrue(e.cards[0].winfo_ismapped())
+
+    def test_inst_row_same_12(self):
+        """0.184（12-19「一起把所有的lite 這面排列方式統一」→「全部列一樣的儀器」，範圍含 ScopeWaveSaver）：
+        ① 列同一份 12 項、同順序，1920×1080 一列放得下；用不到的灰字「不用」"""
+        from scope_wave_saver import instrow
+        a = self.app
+        a._apply_fold(unfold="conn")
+        self._spin(1.5)
+        names = [a.inst_name[k].cget("text") for k, _n in instrow.INST]
+        self.assertEqual(names, ["8208HD", "第二台示波器", "測試主機", "GL840", "N6705", "SU-221", "USB 繼電器", "LW-9642", "T3AFG",
+                                 "LCR", "Binho", "DUT UART"])
+        xs = [a.inst_chip[k].winfo_rootx() for k, _n in instrow.INST]
+        self.assertEqual(xs, sorted(xs))
+        for k, _n in instrow.INST:
+            c = a.inst_chip[k]
+            self.assertTrue(self._shown(c), k)
+            self.assertGreaterEqual(c.winfo_width(), c.winfo_reqwidth() - 2, k)
+        st = a.inst_strip
+        self.assertLessEqual(st.winfo_reqwidth(), st.winfo_width())
+        last = a.inst_chip["uart"]
+        btn = [w for w in st.winfo_children() if w.winfo_class() == "TButton"][0]
+        self.assertLess(last.winfo_rootx() + last.winfo_width(), btn.winfo_rootx())
+        txt = {k: a.inst_txt[k].get() for k, _n in instrow.INST}
+        for k in ("wind", "lcr", "binho", "uart", "cham", "fg"):                        # 本工具沒有／沒勾溫箱／不是 Test ID 7
+            self.assertEqual(txt[k], "不用", k)
+            self.assertEqual(a.inst_name[k].cget("fg"), instrow.OFF_FG, k)
+        for k in ("scope", "scope2", "linux", "n6705"):
+            self.assertEqual(txt[k], "模擬", (k, txt))
+        self.assertIn("模擬", txt["relay"])                                              # PWR_SW CH4、C4 訊號 CH3
+        self.assertIn("ScopeWaveSaver 用不到", a._inst_tip("lcr"))
+        self.assertIn("SLAVE 輔", a._inst_tip("scope2"))
+        e = self.env
+        e.auto.on.set(True)                                                             # 勾溫箱 → SU-221 要用
+        self._spin(1.3)
+        self.assertEqual(a.inst_txt["cham"].get(), "未連線")
+        e.auto.on.set(False)
+        a._pick_tpl("SV7")                                                              # Test ID 7 → T3AFG 要用
+        self._spin(1.3)
+        self.assertNotEqual(a.inst_txt["fg"].get(), "不用")
+        a._pick_tpl("SV3")
+        a.v["rl_sw_ch"].set("無")
+        a.v["rl_c4_ch"].set("無")
+        self._spin(1.3)
+        self.assertEqual(a.inst_txt["relay"].get(), "不用")
 
     def test_chamber_state_and_chip(self):
         from u2core import chamberpanel as CP
@@ -148,6 +225,41 @@ class EnvCardTest(unittest.TestCase):
         self.assertIsNotNone(a._cham_on())                                              # 所有 Test ID 都用
         a._pick_tpl("SV11")
         self.assertIsNotNone(a._cham_on())
+
+    def test_gl840_row_under_smart(self):
+        """0.184（12-19「底下可以再多一排 GL840 EACH 溫度，這樣可即時看差異」「SMART 是 FW 讀溫度，GL840 是貼於 IC 表面讀溫度」）：
+        SMART 卡下面一排 GL840 每一路（勾了「量」的全部，GL840 卡放不下的「另 N 路」這裡也看得到）；沒連 → 一行灰字提示"""
+        e = self.env
+        e.refresh()
+        self._spin(0.3)
+        self.assertTrue(self._shown(e.row_gl2) and self._shown(e.lb_gl2_off))           # 沒連：提示
+        self.assertFalse(e.chips_gl2.winfo_ismapped())
+        self.assertEqual(e.card_sm.title.cget("text"), "NVMe SMART 溫度（FW 讀）")
+        self.assertTrue(e.connect(wait=True))
+        for _i in range(30):
+            self._spin(0.3)
+            if e._gl_now():
+                break
+        e.refresh()
+        self._spin(0.5)
+        want = [n for n, _v in e._gl_now()]
+        self.assertGreaterEqual(len(want), 4)
+        self.assertEqual(e.chips_gl2.shown(), want)                                      # 每一路都在
+        self.assertFalse(e.lb_gl2_off.winfo_ismapped())
+        self.assertEqual(e.lb_gl2_more.cget("text"), "")
+        self.assertGreater(e.row_gl2.winfo_rooty(), e.chips_sm.winfo_rooty())           # 在 SMART 那排下面
+        for f, _n, x in e.chips_gl2.items:
+            if f.winfo_manager():
+                self.assertGreaterEqual(x.winfo_width(), x.winfo_reqwidth() - 1)        # 數字沒被切
+        # 12-19「上下溫度可以 ALIGN 位置嗎」：上下兩排同一欄對齊（SMART 讀值是示範假資料 → 有幾格比幾格）
+        e.show_smart({"health": {"smart": {"temp": 38, "s1": 41, "s2": 40, "soc": 45, "nand0": 40, "nand1": 41}}})
+        e.refresh()
+        self._spin(0.4)
+        up = [f.winfo_rootx() for f, _n, _x in e.chips_sm.items if f.winfo_manager()]
+        dn = [f.winfo_rootx() for f, _n, _x in e.chips_gl2.items if f.winfo_manager()]
+        n = min(len(up), len(dn))
+        self.assertGreaterEqual(n, 4)
+        self.assertEqual(up[:n], dn[:n])
 
     def test_gl840_names_and_snapshot(self):
         e = self.env

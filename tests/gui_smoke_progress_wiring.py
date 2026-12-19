@@ -103,7 +103,7 @@ class ProgressWiringGuiTest(unittest.TestCase):
         self.assertTrue(win.txt.winfo_ismapped())
         self.assertGreater(win.txt.winfo_height(), 100)
         txt = win.txt.get("1.0", "end")
-        for t in ("1. N6705C 供電", "2. 主示波器 8208HD", "3. 輔示波器 HDO6104B", "4. 主 → 輔觸發同步（BNC）",
+        for t in ("1. N6705C 供電", "2. 主示波器 8208HD", "3. 輔示波器 HDO6104B", "4. 兩台觸發線（BNC，兩條都常態接著）",
                   "5. USB 繼電器", "6. 測試主機", "7. 實拍照片與報告",
                   # 0.179：C4 探棒接繼電器 CH3 COM（NC = VSTR、NO = PWRDIS），Test ID 13 自動切
                   "C4 探棒（電壓探棒）接 USB 繼電器 CH3 COM", "程式自動吸合 → C4 量 PWRDIS", "不用換探棒",
@@ -194,18 +194,19 @@ class ProgressWiringGuiTest(unittest.TestCase):
         self.assertGreaterEqual(y0, cv.winfo_rooty())                             # 整頁也捲到看得到那一列
         self.assertLessEqual(y0 + bb[3], cv.winfo_rooty() + cv.winfo_height())
         self.assertIn("st_run", a.tv_case.item(iid, "tags"))
-        self.assertTrue(self._shown(a.lb_case_now, 10))
         self.assertTrue(a.v_case_now.get().startswith(f"▶ 目前 Case {a.tv_case.item(iid, 'values')[1]}（第 20／"))
+        self.assertFalse(a.lb_case_now.winfo_ismapped())                          # 0.184：目前 case 只在頂列橫幅寫一次
         nxt = kids[22]                                                            # 接下來的 case 也看得到（不是卡在表的最底）
         self.assertTrue(a.tv_case.bbox(nxt))
-        self.assertTrue(self._shown(a.run_strip, 20))                             # 頂列大字進度
-        self.assertGreater(a.run_strip.winfo_width(), 1500)
-        self.assertLess(a.run_strip.winfo_rooty(), a.body.winfo_rooty())
-        self.assertIn(f"（第 20／{len(kids)} 個）", a.v_run_now.get())
-        self.assertIn("Test ID 3", a.v_run_now.get())
+        # 0.184：頂列大字進度併進橫幅（同 Lite：一條橫幅 = 判定＋目前 case）
+        self.assertTrue(self._shown(a.lb_banner, 20))
+        self.assertGreater(a.banner.winfo_width(), 1500)
+        self.assertLess(a.banner.winfo_rooty(), a.body.winfo_rooty())
+        self.assertIn(f"（第 20／{len(kids)} 個）", a.v_banner.get())
+        self.assertIn("Test ID 3", a.v_banner.get())
         a._case_now_clear()
         self._spin(0.2)
-        self.assertFalse(a.run_strip.winfo_ismapped())
+        self.assertNotIn("Test ID 3", a.v_banner.get())
         self.assertFalse(a.lb_case_now.winfo_ismapped())
         a.cap = None
 

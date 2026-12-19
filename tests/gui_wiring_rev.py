@@ -59,9 +59,10 @@ class SpecRev(unittest.TestCase):
             r = B.bnc_routes(sp["bnc"], ys, 360)
             self.assertEqual([c["key"] for c, _p, _x in r], ["trig", "rev"])
             self.assertGreater(r[1][2], r[0][2])
+        # 0.184（12-19「現在 6104-8208 外部都有各接 AUX OUT-EXT trigger」）：兩條常態接著 → 其他 Test ID 也畫兩條
         for tpl in ("SV7", "SV10", "SV13"):
             sp = WS.augment(WS.build_spec(_cfg(tpl)))
-            self.assertEqual([c["key"] for c in sp["bnc"]], ["trig"], tpl)
+            self.assertEqual([c["key"] for c in sp["bnc"]], ["trig", "rev"], tpl)
 
     def test_fix_text(self):
         from scope_wave_saver import wiringspec as WS

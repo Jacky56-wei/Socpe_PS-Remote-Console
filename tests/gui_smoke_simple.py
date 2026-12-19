@@ -43,9 +43,9 @@ class SimpleGuiTest(unittest.TestCase):
             self.app.update()
             time.sleep(0.02)
 
-    def _shown(self, w):
+    def _shown(self, w, mw=0, mh=4):
         self.app.update_idletasks()
-        return bool(w.winfo_ismapped()) and w.winfo_height() > 4
+        return bool(w.winfo_ismapped()) and w.winfo_height() > mh and w.winfo_width() >= mw
 
     def test_cards_and_buttons_shown(self):
         a = self.app
@@ -135,9 +135,14 @@ class SimpleGuiTest(unittest.TestCase):
         self.assertFalse(a.tv_nvme.winfo_ismapped())         # 0.117：右半部拿掉（表照填，不顯示）
         self.assertTrue(self._shown(a.host_chip))
         self.assertEqual(len(a.tv_nvme.get_children()), 1)   # 示範模式立刻 rescan → 1 顆
-        self.assertTrue(self._shown(a.lb_banner))            # 0.117：認碟結果改放頂列大字橫幅
-        self.assertIn("DEMO SSD 3840GB", a.v_banner.get())
+        self.assertTrue(self._shown(a.lb_banner))            # 0.117：認碟判定在頂列大字橫幅
         self.assertEqual(a.lb_banner_tag.cget("text"), "✓ 認碟 OK")
+        # 0.184（12-19「統一待測物 nvme ssd 資訊位置」）：碟的資訊在待測物那一列最右邊的「待測 SSD」，橫幅不重複
+        self.assertTrue(self._shown(a.dutinfo.lb, 200))
+        self.assertIn("DEMO SSD 3840GB", a.dutinfo.full_text())
+        self.assertEqual(a.dutinfo.state, "ok")
+        self.assertNotIn("DEMO SSD 3840GB", a.v_banner.get())
+        self.assertEqual(a.dutinfo.winfo_parent(), str(a.dut_bar))
         # 0.142（12-16 使用者：「碟機資訊上面有顯示了 底下是不用了」）：④ 右邊碟機資訊框不顯示（最上面橫幅已經有型號），
         # 元件照建、內容照填（_nvme_last 給 CDM 選碟用）
         self.assertFalse(a.nvme_info.winfo_ismapped())
@@ -236,49 +241,95 @@ class SimpleGuiTest(unittest.TestCase):
         a._case_ovr_clear()
         self.assertEqual(a.tv_case.item("1", "values")[5], "Test ID 定義")
 
-    def test_eta_next_to_dut(self):
-        """0.133（12-15「測試進度預估完成時間，開始測試後，出現並放在 DUT 選項旁空白處」）：
-        開始前看不到；開始測試 → DUT 規格按鈕同一列、右邊真的顯示「⏱ 預估完成 hh:mm（剩約 …）」；跑完 → 「✓ 完成 hh:mm」"""
+    def test_scope_strip(self):
+        """0.184（12-19「scopewave 也要有這個示波器 channel 說 6104+8208 channel name 對應，可以給操作人員看並接好訊號線」）：
+        ② 排程列上面一列 12 張小卡（排法同 PLP-MISC-IO-Lite 的 ③ 示波器通道）：輔 C1–C4、主 C1–C8；Test ID 13 → 輔 C4 PWRDIS 黃底"""
+        a = self.app
+        a.folds["arb"].set_open(True)
+        a._pick_tpl("SV3")
+        self._spin(1.2)
+        a._scope_strip_paint()
+        keys = list(a.scope_cards)
+        self.assertEqual(len(keys), 12)
+        txt = [a.scope_cards[k][1].cget("text") for k in keys]
+        self.assertEqual(txt[:4], ["輔 C1　VIN", "輔 C2　VBUS", "輔 C3　BUSPG", "輔 C4　VSTR"])
+        self.assertEqual(txt[4], "主 C1　CORE")
+        self.assertTrue(txt[11].startswith("主 C8　RSTn"))
+        for k in keys:                                                    # 12 張都真的顯示、字沒被切掉
+            c, lb, sub = a.scope_cards[k]
+            self.assertTrue(self._shown(c, 60, 30), k)
+            self.assertLessEqual(lb.winfo_reqwidth(), c.winfo_width() + 2, (k, lb.cget("text")))
+        self.assertLess(a.scope_strip.winfo_rooty(), a.sched_bar.winfo_rooty())          # 在排程列上面
+        self.assertTrue(self._shown(a.lb_trig_cable, 300))                                # 兩條觸發線（12-19）
+        self.assertIn("輔 AUX OUT → 主 EXT", a.lb_trig_cable.cget("text"))
+        self.assertLessEqual(a.lb_trig_cable.winfo_rootx() + a.lb_trig_cable.winfo_reqwidth(), a.lb_scope_note.winfo_rootx() + 2)   # 不跟右邊的字疊
+        a._pick_tpl("SV13")
+        self._spin(0.4)
+        a._scope_strip_paint()
+        c, lb, sub = a.scope_cards[("6104B", 4)]
+        self.assertEqual(lb.cget("text"), "輔 C4　PWRDIS")
+        self.assertEqual(c.cget("bg").lower(), "#fff8c5")
+        a._pick_tpl("SV3")
+        self._spin(0.4)
+        a._scope_strip_paint()
+        self.assertEqual(a.scope_cards[("6104B", 4)][1].cget("text"), "輔 C4　VSTR")
+
+    def test_time_in_flow_row(self):
+        """0.184（12-19「測試時間+預估完成時間」「統一測試流水bar（含各phase test status）」，同四個 Lite）：
+        第二列 = 流程條（flowbar.py）＋「測試時間 mm:ss　預估完成 hh:mm（剩 …）」；跑完「✓ 測試時間 …　結束 hh:mm」、流程條全綠；
+        排程寫「排程 1／1」，停止 →「■ 已停止」、流程條停的那段橘色 ■。0.133 DUT 選項旁的「⏱ 預估完成」拿掉（不重複）"""
         import time
         a = self.app
         a._pick_tpl("SV11")
         self._spin(0.6)
-        self.assertFalse(a.lb_eta.winfo_ismapped())                    # 還沒開始：不佔空間
+        self.assertFalse(hasattr(a, "lb_eta"))
+        self.assertTrue(self._shown(a.flow, 300, 20))
+        self.assertLess(a.flow.winfo_rooty(), a.banner.winfo_rooty())         # 在橫幅上面（同 Lite）
         a._case_all(False)
         a._case_off["SV11"].discard(0)
         a._case_fill()
         a.v["folder"].set(self.tmp)
+        rows0 = [w for w in a._fold_rows() if w.winfo_ismapped()]
+        a.folds["trig"].set_open(True)
+        a.folds["nvme_cfg"].set_open(True)
+        self.assertTrue(rows0)
         a.start_arb_capture(loops=1)
-        self._spin(1.2)
-        self.assertTrue(self._shown(a.lb_eta))
-        self.assertGreater(a.lb_eta.winfo_width(), 100)
-        self.assertIn("⏱ 預估完成", a.v_eta.get())
-        self.assertIn("剩約", a.v_eta.get())
-        self.assertIn("第 1 / 1 次", a.v_eta.get())
-        ff = a.ff_btns[next(iter(a.ff_btns))]
-        self.assertEqual(a.lb_eta.winfo_parent(), ff.winfo_parent())   # 跟 DUT 規格按鈕同一列
-        last = max(b.winfo_rootx() + b.winfo_width() for b in a.ff_btns.values())
-        self.assertGreater(a.lb_eta.winfo_rootx(), last)               # 在按鈕右邊
-        row = a.nametowidget(a.lb_eta.winfo_parent())
-        self.assertLessEqual(a.lb_eta.winfo_rootx() + a.lb_eta.winfo_width(), row.winfo_rootx() + row.winfo_width())
+        self._spin(1.5)
+        # 0.184（12-19「開始測試後 dut 底下設定頁面自動收合，底下就可以放大點」）：② 設定列收起來
+        self.assertTrue(all(not w.winfo_ismapped() for w in a._fold_rows()))
+        self.assertFalse(a.folds["trig"].opened)                                     # ③ 示波器（觸發＋擷取）也收
+        self.assertFalse(a.folds["nvme_cfg"].opened)                                 # ④ 測試主機設定也收
+        self.assertTrue(self._shown(a.tv_case, 300, 100))
+        self.assertTrue(all(self._shown(b, 40, 20) for b in a.ff_btns.values()))   # DUT 規格留著
+        self.assertTrue(self._shown(a.lb_time, 150))
+        self.assertIn("測試時間", a.v_time.get())
+        self.assertIn("預估完成", a.v_time.get())
+        self.assertEqual(a.v_flow_cnt.get(), "第 1／1 個 case")
+        self.assertIn("now", [k for _n, k in a.flow.status()])
+        self.assertLess(a.lb_time.winfo_rooty(), a.banner.winfo_rooty())
         t = time.time()
         while a.cap.running and time.time() - t < 90:
             self._spin(0.2)
         self._spin(0.5)
-        self.assertTrue(self._shown(a.lb_eta))
-        self.assertTrue(a.v_eta.get().startswith("✓ 完成"), a.v_eta.get())
+        self.assertTrue(a.v_time.get().startswith("✓ 測試時間"), a.v_time.get())
+        self._spin(1.5)
+        self.assertTrue(all(w.winfo_ismapped() for w in rows0))                    # 結束 → 放回原位
+        self.assertTrue(a.folds["trig"].opened and a.folds["nvme_cfg"].opened)
+        self.assertIn("結束", a.v_time.get())
+        self.assertEqual({k for _n, k in a.flow.status()}, {"done"})
         # 排程：全部跑完的時間
         a.v["sched"].set("11")
         a.sched_start()
         self._spin(1.2)
-        self.assertIn("排程 1/1", a.v_eta.get())
+        self.assertIn("排程 1／1", a.v_time.get())
         a._sched["stop"] = True
         a.stop_capture() if hasattr(a, "stop_capture") else a.cap.stop()
         t = time.time()
         while (a.cap.running or a._sched is not None) and time.time() - t < 90:
             self._spin(0.2)
         self._spin(3.5)
-        self.assertTrue(a.v_eta.get().startswith("■ 已停止"), a.v_eta.get())
+        self.assertTrue(a.v_time.get().startswith("■ 已停止"), a.v_time.get())
+        self.assertIn("stop", [k for _n, k in a.flow.status()])
 
     def test_case_arb_export_all_import(self):
         """0.132（12-15「ARB test case 優化用 excel 一次性匯入所有行為 by each test id test case」）＋0.132（「每個 case 要在同一個 sheet」）：

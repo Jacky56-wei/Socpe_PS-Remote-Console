@@ -75,8 +75,11 @@ class FfBannerGuiTest(unittest.TestCase):
              "link": "Gen4 x4"}
         a._nvme_fill({"result": "OK", "drives": [d], "found": 1, "link": "Gen4 x4", "seq": 3, "phase": "上電後"})
         self._settle(0.1)
-        self.assertIn("KXG80ZNV960G", a.v_banner.get())
         self.assertIn("認盤 OK", a.v_banner.get())
+        # 0.184：碟的資訊在待測物那一列的「待測 SSD」（五個工具同一個位置），橫幅不重複
+        self.assertIn("KXG80ZNV960G", a.dutinfo.full_text())
+        self.assertNotIn("KXG80ZNV960G", a.v_banner.get())
+        self.assertEqual(a.dutinfo.state, "ok")
         self.assertEqual(tag.cget("text"), "✓ 認碟 OK")
         self.assertEqual(lb.cget("bg").lower(), "#dafbe1")                     # PASS 綠底
         self.assertTrue(a.v_banner_t.get())
@@ -84,6 +87,12 @@ class FfBannerGuiTest(unittest.TestCase):
         self._settle(0.1)
         self.assertEqual(tag.cget("text"), "✗ 認碟 FAIL")
         self.assertEqual(lb.cget("bg").lower(), "#ffebe9")                     # FAIL 紅底
+        self.assertEqual(a.dutinfo.state, "fail")                              # 待測 SSD 跟著變紅（12-19「若有出現 fail，待測物即時資訊也會跟著變」）
+        self.assertEqual(a.dutinfo.lb.cget("bg").lower(), "#cf222e")
+        a._nvme_fill({"result": "OK", "drives": [d], "found": 1, "link": "Gen4 x4", "seq": 5, "phase": "上電後"})
+        self._settle(0.1)
+        self.assertEqual(a.dutinfo.state, "ok")                                # 又認到 → 回到碟的資訊
+        self.assertIn("KXG80ZNV960G", a.dutinfo.full_text())
         self.assertTrue(self._shown(lb, 20))
 
     def test_ff_selector_apply_and_lock(self):

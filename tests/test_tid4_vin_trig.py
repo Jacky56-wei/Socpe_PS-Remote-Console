@@ -507,7 +507,7 @@ class Wiring(unittest.TestCase):
         self.assertIn("SV4", WS.REV_TIDS)
         sec = WS.guide_sections({"arb": {"chans": [{"tpl": "SV4", "p": {"vin": "3.3"}}]}, "chans": {}})
         txt = "\n".join(x for _h, ls in sec for x in ls)
-        self.assertIn("Test ID 3／4／5／11／12 另接一條 BNC", txt)
+        self.assertIn("兩條 BNC 都常態接著", txt)
         self.assertIn("Test ID 4 Power Off／5 半掉電不強制擷取", txt)
 
 
