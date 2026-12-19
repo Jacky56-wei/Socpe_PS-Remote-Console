@@ -2978,12 +2978,13 @@ def compensate(cap, st, case, res, prog, seq, tag):
     cap.log(f"補償 {case['freq_label']} 完成：T3AFG {out * 1e3:.0f} mVpp" + (f"（{stop}）" if stop else ""))
 
 
-def comp_to(cap, st, case, tgt, out, prog, seq, tag):
-    """T3AFG 從 out（V，已在輸出）調到 VIN 注入成分 = tgt mVpp → (最後的 T3AFG V, 最後合格那級 or None, 每一級, 停的原因)"""
+def comp_to(cap, st, case, tgt, out, prog, seq, tag, wl=False):
+    """T3AFG 從 out（V，已在輸出）調到 VIN 注入成分 = tgt mVpp → (最後的 T3AFG V, 最後合格那級 or None, 每一級, 停的原因)；
+    wl = 正在跑 Workload（0.185 找極限）：低邊用 Workload 的 −10 %"""
     from .capture import Stopped
     f, vin = case["freq_hz"], st["vin"]
     tr, stop, good, base = [], "", None, None
-    low = RB_LOW_WL if st.get("busy") else RB_TOL          # 0.166：碟自己在忙 → 低邊同 Workload
+    low = RB_LOW_WL if wl or st.get("busy") else RB_TOL          # 0.166：碟自己在忙 → 低邊同 Workload
     lim = f"{vin:g} V ±{RB_TOL * 100:g} %" if low == RB_TOL else f"{vin:g} V +{RB_TOL * 100:g}／−{low * 100:g} %"
 
     def drive(v):
@@ -2995,7 +2996,7 @@ def comp_to(cap, st, case, tgt, out, prog, seq, tag):
         if cap.stop_evt.wait(COMP_SETTLE_S):
             raise Stopped()
         t, y = _cal_shot(cap, seq, VIN_CH, "VIN")
-        rb_vin_check(st, {"VIN": (t, y)}, wl=bool(st.get("busy")))
+        rb_vin_check(st, {"VIN": (t, y)}, wl=bool(wl or st.get("busy")))
         m = inj_vpp(t, y, f)
         if not m:
             stop = "這個頻率算不出 VIN 注入成分（取樣率不夠或讀值無效）"
