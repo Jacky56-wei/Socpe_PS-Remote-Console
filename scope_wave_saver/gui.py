@@ -537,9 +537,12 @@ class WaveSaverUI(tk.Tk):
         bar2 = ttk.Frame(self, padding=(10, 0, 10, 2))
         bar2.pack(fill="x")
         self.v_status = tk.StringVar(self, value="連線中…")
-        lb_st = ttk.Label(bar2, textvariable=self.v_status, anchor="e", foreground="#0969da", width=44)   # 0.184：固定寬（長路徑不把流程條、測試時間擠掉）
+        lb_st = ttk.Label(bar2, anchor="e", foreground="#0969da", width=44)   # 0.184：固定寬（長路徑不把流程條、測試時間擠掉）
+        from .flowbar import fit_label
+        fit_label(lb_st, self.v_status, hover=False)    # 0.186（12-19「文字顯示不完整」）：放不下 → 長路徑縮短、後面「…」
         lb_st.pack(side="right")
-        self.Tip(lb_st, lambda: self.v_status.get())
+        self.lb_status = lb_st
+        self.Tip(lb_st, lambda: (self.v_prog.get() or self.v_status.get()) if self._testing() else self.v_status.get())   # 擷取中：完整進度
         if self.demo:
             ttk.Label(bar2, text="【示範模式 · 模擬示波器】", foreground="#9a6700").pack(side="left")
         # 0.184（12-19 使用者：「統一測試流水bar（含各phase test status）」「測試時間+預估完成時間」）：同四個 Lite 的第二列——
@@ -5633,6 +5636,13 @@ class WaveSaverUI(tk.Tk):
         tot = f"　·　總計 {self._mmss(getattr(self, '_run_t00', None))}" if getattr(self, "_run_t00", None) else ""
         return f"{cnt}{cur}　·　{st}" + (f"：{msg}" if msg and msg != st else "") + tot + f"　·　最後觸發 {self._cap_last}"
 
+    def _status_short(self, st, d):
+        """0.186（12-19「文字顯示不完整」）：右上狀態只寫「現在在做什麼（哪個 case）」——第幾個、時間在流程條那一列"""
+        s = self.STATE_TXT.get(st, st)
+        msg = str((d or {}).get("msg") or "")
+        case = (d or {}).get("case_txt")
+        return s + (f"：{msg}" if msg and msg != s else "") + (f"（{case}）" if case else "")
+
     @staticmethod
     def _mmss(t0):
         if t0 is None:
@@ -5800,7 +5810,7 @@ class WaveSaverUI(tk.Tk):
             self.v_prog.set(txt)
             if self._run_t0 is not None:
                 self._case_mark(self._run_case, f"▶ {self.STATE_SHORT.get(st, st)} {self._mmss(self._run_t0)}", "st_run")
-            self.v_status.set(f"擷取 {txt}")
+            self.v_status.set(self._status_short(st, d))   # 0.186：狀態放前面（完整進度在滑鼠停留、流程條那一列）
             bad = st == "paused"
             self.lb_v.configure(text="暫停" if bad else "擷取中", fg=(ERR_C if bad else PASS_C)[0], bg=(ERR_C if bad else PASS_C)[1])
         elif kind == "captured":
