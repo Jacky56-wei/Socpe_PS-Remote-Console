@@ -22,9 +22,12 @@ CAP_SUFFIX = "（依本輪設定自動產生）"
 
 
 # 0.130（12-15 使用者：「6104 aux out to 8208 ext 明天 cable 加上」）：Test ID 11 輔 VIN ↓ 觸發 → 輔 AUX OUT → 主 EXT
-REV_NOTE = ("Test ID 3／4／5／11／12 另接一條 BNC：6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（外部觸發輸入）。"
-            "輔在 VIN 掉下去那一刻觸發、同時觸發主，兩台時間對齊（Test ID 3 Ramp down、4 Power Off、5 半掉電、11、12）；"
-            "沒接 → Test ID 3／11／12 第一個 case 主強制擷取、之後主改回 RSTn ↓；"
+# 0.184（12-19 使用者：「現在 6104-8208 外部都有各接 AUX OUT-EXT trigger，有用到的，就要吃這個功能」）：兩條常態接著
+#   → 接線圖每個 Test ID 都畫兩條；用不到反向那條的 Test ID，主的觸發來源不是 EXT，接著不影響
+REV_NOTE = ("兩條 BNC 都常態接著：除了主 → 輔那條，另一條 6104B 背板 AUX OUT（Trigger Out）──BNC── 8208HD EXT（外部觸發輸入），"
+            "Test ID 3／4／5／11／12 用：輔在 VIN 掉下去那一刻觸發、同時觸發主，兩台時間對齊（Test ID 3 Ramp down、4 Power Off、5 半掉電、11、12）；"
+            "其他 Test ID 主的觸發來源不是 EXT，這條接著不影響。"
+            "這條沒接上（主收不到）→ Test ID 3／11／12 第一個 case 主強制擷取、之後主改回 RSTn ↓；"
             "Test ID 4 Power Off／5 半掉電不強制擷取，判這次缺資料")
 
 
@@ -208,15 +211,14 @@ def build_spec(cfg, addr=None, relay=None, sim=False):
     elif tpl == T.PWRDIS:
         notes.append("輔 6104B C4 平常量 VSTR → Test ID 13 探棒改勾 PWRDIS IO；程式自動確認 C4 開著、名稱＋Label 改 PWRDIS，"
                      "跑完名稱改回 VSTR（通道照開）；探棒要夾回 VSTR")
-    if tpl in REV_TIDS:                                  # 0.137：Test ID 12、0.141 Test ID 4 也用這條線
-        notes.append(REV_NOTE)
+    notes.append(REV_NOTE)                               # 0.184：兩條常態接著（0.137／0.141 只有 Test ID 3／4／5／11／12 才寫）
     rows_all = [(int(c), str(n), "") for m in chans for c, n in chans[m]]
     notes += [W.label_note(rows_all), W.GND_NOTE]
     n = (cfg.get("arb") or {}).get("nsweep") or 1
     summary = (f"Test ID {tid} · {T.TPL_NAME.get(tpl, tpl).split(' · ')[-1]}：{n} 個 case" if tid else
                ("自訂 ARB" if tpl == "CUSTOM" else "只擷取（不跑 ARB）")) + (f"；{ffname}" if ffname else "")
     return {"page": page_name(cfg), "dut": "NVMe SSD", "groups": groups, "notes": notes, "summary": summary, "sim": bool(sim),
-            "rev": tpl in REV_TIDS}
+            "rev": True}                                   # 0.184：反向那條常態接著，每個 Test ID 都畫
 
 
 def add_rev_cable(sp):
@@ -237,13 +239,13 @@ def add_rev_cable(sp):
     out["notes"] = [n for n in (sp.get("notes") or []) if n != REV_NOTE]
     out["notes"].insert(next((i + 1 for i, n in enumerate(out["notes"]) if str(n).startswith("BNC Trigger sync")), 0),
                         "BNC 反向觸發（Test ID 3／4／5／11／12）：SLAVE 6104B 背板 AUX OUT（Trigger Out）→ MASTER 8208HD EXT"
-                        "（輔 VIN ↓ 觸發、同時觸發主；沒接 → Test ID 11／12 第一個 case 主強制擷取、之後主改回 RSTn ↓，"
-                        "Test ID 4／5 判缺資料）")
+                        "（常態接著；這幾個 Test ID 輔 VIN ↓ 觸發、同時觸發主，其他 Test ID 主不用 EXT、接著不影響；"
+                        "沒接上 → Test ID 11／12 第一個 case 主強制擷取、之後主改回 RSTn ↓，Test ID 4／5 判缺資料）")
     return out
 
 
 def augment(spec):
-    """u2core.scopebnc.augment（主 8208HD → 輔 6104B：AUX OUT → EXT）＋ Test ID 11／12 反向那條（add_rev_cable）"""
+    """u2core.scopebnc.augment（主 8208HD → 輔 6104B：AUX OUT → EXT）＋ 反向那條（add_rev_cable；0.184 起常態接著，每個 Test ID 都畫）"""
     from u2core import scopebnc as B
     sp = B.augment(spec, on=True, ref10m=False, slave_model="HDO6104B",
                    slave_addr=next((g.get("sub", "") for g in spec.get("groups", []) if "6104B" in str(g.get("name"))), ""))
@@ -436,10 +438,11 @@ def guide_sections(cfg, relay=None):
         sl.append("C4 = VSTR（電壓探棒，PLP 儲能電壓 U.2 約 31.6 V、M.2 約 31.2 V）：通道常開；開始擷取時刻度看不到 26–33 V → "
                   "程式自動設 5 V/div、Offset −17 V（畫面 −3～37 V）")
     out.append(("3. 輔示波器 HDO6104B（SLAVE，USB 接中控 PC）", sl))
-    out.append(("4. 主 → 輔觸發同步（BNC）",
-                ["8208HD 背板 AUX OUT（Trigger Out）──BNC── 6104B EXT（外部觸發輸入）",
-                 "程式連線後自動設定：主 TriggerOut、輔 EX10 0.5 V ↑；兩台時間軸才對得上"]
-                + ([REV_NOTE] if tpl in REV_TIDS else [])))
+    out.append(("4. 兩台觸發線（BNC，兩條都常態接著）",
+                ["8208HD 背板 AUX OUT（Trigger Out）──BNC── 6104B EXT（外部觸發輸入）：每個 Test ID 都用（主觸發 → 輔跟著觸發）",
+                 "程式連線後自動設定：主 TriggerOut、輔 EX10 0.5 V ↑；兩台時間軸才對得上",
+                 REV_NOTE]
+                + (["這個 Test ID 用反向那條：輔 VIN ↓ 觸發 → 輔 AUX OUT → 主 EXT"] if tpl in REV_TIDS else [])))
     rch = str(relay.get("ch") or "").strip()
     if rch and rch not in ("無", "0"):
         wr = str(relay.get("wr") or "NO").upper()

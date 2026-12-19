@@ -1,5 +1,5 @@
 # -*- coding: utf-8 -*-
-"""⑤ 溫度環境卡（所有 Test ID 共用）
+"""溫度環境卡（所有 Test ID 共用；0.184 起放在 ② Test ID 按鈕下面、參數上面，同四個 Lite；0.143–0.183 是左邊最下面的 ⑤）
 
 0.143（12-16 使用者：「這個 Ui 把 su221，gl840，smart 溫度，AEN/Warn 值全共用到所有測試內，計畫 4 corner 測試（溫度 0/25/38/50）」
 「Abnormal vin with 4 corner」「GL840 開 10ch 就可以」「要能輸入溫度通道名」「Smart 溫度可以參 all in test 可開多組 smart」）。
@@ -160,15 +160,18 @@ class Card(tk.Frame):
 class Chips(tk.Frame):
     """一排「名稱 °C」小方塊；放不下的不切一半，卡片右上改寫「另 N 路」（同 Lite 0.7.2）"""
 
-    def __init__(self, master, font, n=4):
+    def __init__(self, master, font, n=4, cell=0):
+        """cell > 0：每個小方塊固定寬（px）→ 上下兩排同一欄對齊（0.184 SMART／GL840 兩排，12-19「上下溫度可以 ALIGN 位置嗎」）"""
         super().__init__(master, bg=W)
-        self.items, self._shown, self.more = [], None, ""
+        self.items, self._shown, self.more, self.cell = [], None, "", cell
         for _i in range(n):
-            f = tk.Frame(self, bg=CHIP)
+            f = tk.Frame(self, bg=CHIP, width=cell or 1, height=26)
+            if cell:
+                f.pack_propagate(False)
             nm = tk.Label(f, bg=CHIP, fg=MUT, font=(font, 9))
             nm.pack(side="left", padx=(6, 3))
             x = tk.Label(f, bg=CHIP, fg=INK, font=(font, 11, "bold"))
-            x.pack(side="left", padx=(0, 6))
+            (x.pack(side="right", padx=(0, 6)) if cell else x.pack(side="left", padx=(0, 6)))
             self.items.append((f, nm, x))
 
     def show(self, v, fmt="{:.1f} °C"):
@@ -185,7 +188,7 @@ class Chips(tk.Frame):
                 nm.configure(text=v[i][0])
                 x.configure(text=fmt.format(v[i][1]))
                 f.update_idletasks()
-                used += f.winfo_reqwidth() + 6
+                used += (self.cell or f.winfo_reqwidth()) + 6
                 if used <= room or not i:
                     f.pack(side="left", padx=(0, 6))
                     n += 1
@@ -276,7 +279,7 @@ class ChannelDlg(tk.Toplevel):
 
 
 class EnvCard:
-    """⑤ 卡片內容（app = WaveSaverUI；parent = FoldCard body）"""
+    """溫度卡內容（app = WaveSaverUI；parent = ② 裡的 env_box）"""
 
     def __init__(self, app, parent):
         from u2core import chamberpanel as CP
@@ -324,7 +327,8 @@ class EnvCard:
         st = ttk.Style(app)
         st.configure("EnvCk.TCheckbutton", background=CP.BAR_BG, foreground=CP.BAR_FG, font=(F, CK_PT, "bold"), indicatorsize=CK_BOX)
         st.map("EnvCk.TCheckbutton", background=[("active", CP.BAR_BG)], foreground=[("active", CP.BAR_FG), ("disabled", MUT)])
-        self.ck = ttk.Checkbutton(a.head, text=CP.CK_TEXT, variable=self.v_on, onvalue="1", offvalue="0", style="EnvCk.TCheckbutton")
+        self.ck = ttk.Checkbutton(a.head, text=CP.CK_TEXT, variable=self.v_on, onvalue="1", offvalue="0", style="EnvCk.TCheckbutton",
+                                  command=self.refresh)  # 0.184：勾了馬上出現 SU-221／GL840，不等下一次輪詢
         self.ck.pack(side="left", before=a.pill)
         self.on = tk.BooleanVar(app, value=self.v_on.get() == "1")      # 舊介面（0.143 AutoBar.on）：兩邊同步
 
@@ -379,13 +383,36 @@ class EnvCard:
                               "・已是 libusbK → 免裝\n・接著但還是原廠驅動 → 換成 libusbK（不是系統管理員會跳一次 UAC）\n"
                               "・沒偵測到 → 接 USB、機台切 USB 模式\n裝好再按「連線」")
         # ---- NVMe SMART 溫度（本工具多的；樣式同上面三張）
-        d = self.card_sm = Card(box, F, "NVMe SMART 溫度")
+        d = self.card_sm = Card(box, F, "NVMe SMART 溫度（FW 讀）")   # 0.184（12-19「SMART 是 FW 讀溫度，GL840 是貼於 IC 表面讀溫度」）
         d.grid(row=1, column=0, columnspan=3, sticky="nsew", pady=(8, 0))
-        self.btn_sm = ttk.Button(d.body, text="通道…", width=7, command=self.open_sm_names)
-        self.btn_sm.pack(side="left", padx=(0, 12))
-        self.chips_sm = Chips(d.body, F, n=12)
+        # 0.184（12-19「上下溫度可以 ALIGN 位置嗎」）：SMART、GL840 兩排左邊同寬、小方塊固定寬 → 同一欄上下對齊
+        from tkinter import font as tkfont
+        lw = max(tkfont.Font(root=app, family=F, size=10, weight="bold").measure("GL840（IC 表面）") + 12, 96)
+        cell = max(tkfont.Font(root=app, family=F, size=9).measure("SSD 溫度 (SMART)") + tkfont.Font(root=app, family=F, size=11, weight="bold").measure("100.0 °C") + 24, 150)
+        left = tk.Frame(d.body, bg=W, width=lw)
+        left.pack(side="left", fill="y")
+        left.pack_propagate(False)
+        self.btn_sm = ttk.Button(left, text="通道…", width=7, command=self.open_sm_names)
+        self.btn_sm.pack(side="left")
+        left.configure(height=max(self.btn_sm.winfo_reqheight(), 34))   # 按鈕整顆看得到（不切高度）
+        self.chips_sm = Chips(d.body, F, n=12, cell=cell)
         self.chips_sm.pack(side="left", fill="x", expand=True)
         app.Tip(self.btn_sm, "要記哪幾組 SMART 溫度、名稱（綜合＋Temperature Sensor 1～8＋* SSSTC 廠商 SoC／NAND CH0～7）")
+        # 0.184（12-19 使用者：「底下可以再多一排 GL840 EACH 溫度，這樣可即時看差異」）：SMART 下面一排 GL840 每一路（勾了「量」的通道），
+        #   跟上面的 SMART 對著看；GL840 沒連 → 一行灰字提示
+        r2 = self.row_gl2 = tk.Frame(d.body.master, bg=W)
+        r2.pack(fill="x", pady=(4, 0))
+        lab = tk.Frame(r2, bg=W, width=lw, height=26)    # 跟上一排左邊同寬
+        lab.pack(side="left")
+        lab.pack_propagate(False)
+        tk.Label(lab, text="GL840（IC 表面）", bg=W, fg=HEAD, font=(F, 10, "bold"), anchor="w").pack(fill="both", expand=True)
+        self.lb_gl2_more = tk.Label(r2, bg=W, fg=MUT, font=(F, 10))
+        self.lb_gl2_more.pack(side="right")
+        self.chips_gl2 = Chips(r2, F, n=20, cell=cell)
+        self.chips_gl2.pack(side="left", fill="x", expand=True)
+        self.lb_gl2_off = tk.Label(r2, text="GL840 沒連線：勾「🌡 啟動溫箱環溫測試」後在溫度記錄 GL840 卡按「連線」", bg=W, fg=MUT, font=(F, 10))
+        app.Tip(lab, "GL840 熱電偶貼在 IC 表面量的溫度（每一路即時讀值；勾了「量」的通道，名稱在 GL840 卡「通道…」改）。\n"
+                     "上一排 SMART 是 SSD 韌體自己讀的溫度（感測器在晶片裡）；兩排對著看溫差")
         for w in (d.title, d.pill, d.right):
             app.Tip(w, AEN_TIP)
         self.lb_aen = d.right
@@ -508,10 +535,27 @@ class EnvCard:
 
     _cham_tick = _tick                                     # 舊名
 
+    def fold(self, on, gl=False):
+        """0.184（12-19 使用者：「勾了啟動溫度，才跳出 SU-221／GL840 設定頁面，這樣版面可以大點」，同 Lite）：
+        沒勾 → 溫箱 SU-221、溫度記錄 GL840 兩張收起，溫度條件卡補滿整列；勾了再出現。
+        GL840 還連著（勾的時候連上、之後取消勾）→ GL840 卡片留著：照樣在記錄，也要能按「中斷」。NVMe SMART 溫度卡不受影響"""
+        a, b, c = self.cards
+        want = (on, on or gl)
+        if want == (bool(b.winfo_manager()), bool(c.winfo_manager())):
+            return
+        for x, w in zip((b, c), want):
+            if w != bool(x.winfo_manager()):
+                x.grid() if w else x.grid_remove()
+        alone = not any(want)
+        a.grid_configure(padx=(0, 0 if alone else 8))
+        self.box.columnconfigure(0, weight=1 if alone else 0)
+        self.box.columnconfigure(2, weight=0 if alone else 1)
+
     def refresh(self):
         """四張卡片的狀態標籤、按鈕、小方塊（同 Lite envbar.refresh）"""
         a, b, c = self.cards
         run, ch, on = self.busy(), self._ch(), self.v_on.get() == "1"
+        self.fold(on, self.dev is not None)
         a.state(*(("off", "人工設溫") if not on else ("ok", "自動控溫") if ch is not None else ("warn", "溫箱未連線")))
         st = "disabled" if run else "normal"
         for w in (self.ck, self.ent_temps):
@@ -535,6 +579,20 @@ class EnvCard:
             self.btn_drv.pack(side="left", padx=(0, 12), before=self.chips)
         elif not want and self.btn_drv.winfo_manager():
             self.btn_drv.pack_forget()
+        if self.dev is not None:                             # 0.184：SMART 下面那排 GL840 每一路
+            if self.lb_gl2_off.winfo_manager():
+                self.lb_gl2_off.pack_forget()
+            if not self.chips_gl2.winfo_manager():
+                self.chips_gl2.pack(side="left", fill="x", expand=True, before=self.lb_gl2_more)
+            more2 = self.chips_gl2.show(self._gl_now())
+            self.lb_gl2_more.configure(text=more2)
+        else:
+            self.chips_gl2.show([])
+            if self.chips_gl2.winfo_manager():
+                self.chips_gl2.pack_forget()
+            if not self.lb_gl2_off.winfo_manager():
+                self.lb_gl2_off.pack(side="left")
+            self.lb_gl2_more.configure(text="")
         d = self.card_sm
         nv = bool(self.app.v["nvme_on"].get()) if "nvme_on" in self.app.v else False
         more_sm = self.chips_sm.show(self._sm_now())

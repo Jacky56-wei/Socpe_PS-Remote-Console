@@ -60,6 +60,8 @@ class Tid10ChamberTest(unittest.TestCase):
         每個 Test ID 都看得到；預設 0/25/38/50 °C"""
         a = self.app
         a._apply_fold(fold="conn,arb,trig,nvme_cfg", unfold="env")
+        a.env.v_on.set("1")                                             # 0.184：勾了才出現溫箱 SU-221 控制列
+        a.env.refresh()
         for tpl in ("SV10", "SV11", "SV4"):
             a._pick_tpl(tpl)
             self._spin(0.4)

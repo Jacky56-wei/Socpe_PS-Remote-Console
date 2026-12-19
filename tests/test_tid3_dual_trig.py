@@ -219,7 +219,8 @@ class Wiring(unittest.TestCase):
         self.assertTrue(sp["rev"])
         sec = WS.guide_sections({"arb": {"chans": [{"tpl": "SV3", "p": {"vin": "3.3"}}]}, "chans": {}})
         txt = "\n".join(x for _h, ls in sec for x in ls)
-        self.assertIn("Test ID 3／4／5／11／12 另接一條 BNC", txt)
+        self.assertIn("兩條 BNC 都常態接著", txt)
+        self.assertIn("這個 Test ID 用反向那條", txt)
         self.assertIn("Test ID 3 Ramp down", txt)
 
 
