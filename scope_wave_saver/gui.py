@@ -1629,7 +1629,7 @@ class WaveSaverUI(tk.Tk):
         for i, (k, lbl, _d, _u, sw) in enumerate(T.FIELDS.get(tpl, [])):
             r, c = divmod(i, 4)
             ttk.Label(par, text=lbl + ("　⇄逐 case" if sw else "")).grid(row=r * 2, column=c, sticky="w", padx=(0, 10))
-            ttk.Entry(par, textvariable=self.v[f"arb_{tpl}_{k}"], width=30 if sw and len(_d) > 14 else 16 if sw else 9).grid(
+            ttk.Entry(par, textvariable=self.v[f"arb_{tpl}_{k}"], width=30 if len(_d) > 14 else 16 if sw else 9).grid(
                 row=r * 2 + 1, column=c, sticky="w", padx=(0, 10), pady=(0, 4))
         for c in range(4):
             par.columnconfigure(c, weight=1)

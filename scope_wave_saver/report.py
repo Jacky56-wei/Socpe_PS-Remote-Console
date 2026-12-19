@@ -313,6 +313,11 @@ def _NZ():
     return noise7
 
 
+def _n7_lim(n7):
+    from . import noise7lim as LM
+    return LM.text(n7.get("limit") or {})
+
+
 def _n7_kvs(n7):
     """0.144 Test ID 7 每個 case 段：注入、VIN 實測、噪訊中 link、Idle 衰減最小、Workload、說明"""
     if not n7:
@@ -325,6 +330,7 @@ def _n7_kvs(n7):
             ("注入", _NZ().inj_desc(n7)),
             ("VIN 實測", _NZ().vin_desc(n7) + "　" + str(n7.get("inj_ok") or "")),
             ("噪訊中 PCIe link", n7.get("link_disp") or ""),
+            ("加大找極限", _n7_lim(n7)),
             ("注入關掉後認碟", n7.get("cycle_note") or ""),          # 0.149：rescan → link reset → PWR_SW 重開
             ("相對 VIN 衰減最小（Idle）", f"{w['src']} {w['atten_db']:.1f} dB" if w else "—"),
             ("Workload", f"{n7.get('wl_name') or ''}　{_NZ().wl_text(n7)}" if _NZ().wl_side(n7) else (n7.get("wl_note") or "—")),
@@ -2060,7 +2066,8 @@ def _key_of_base(tid, label, jss):
                 att.append((w["src"], w["atten_db"]))
         a = (f"最小衰減 {att[0][0]} " + _rng([d for _s, d in att], "{:.1f}", "dB")) if att else ""
         vt = (f"VIN {v}" + ("（打到最大）" if mx else f"（目標 {tg[0]:g}）" if len(tg) == 1 else "")) if v else ""
-        return "｜".join(x for x in (vt, _NZ().perf_key(n7), a) if x)
+        from . import noise7lim as LM
+        return "｜".join(x for x in (vt, LM.key(n7), _NZ().perf_key(n7), a) if x)
     down = "down" in str(label).lower() or any(js.get("direction") == "下電" for js in jss)
     sl = [js.get("slew") or {} for js in jss]
     if tid == 3:

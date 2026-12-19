@@ -33,6 +33,7 @@ except Exception as _e:  # noqa: BLE001
 
 def _p(**kw):
     p = {k: d for k, _l, d, _u, _s in T.FIELDS["SV7"]}
+    p["lim_mv"] = ""                 # 0.182 找極限另外測（LimitTest）；這裡大多在測「補到目標」
     p.update(kw)
     return p
 

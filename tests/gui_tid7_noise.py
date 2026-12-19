@@ -148,7 +148,7 @@ class Tid7NoiseGuiTest(unittest.TestCase):
             a.v["folder"].set(self.tmp)
             a._pick_tpl("SV7")
             self._spin(0.8)
-            for k, v in dict(vin="3.3", sup="2", freq="15K/22K", dwell="0.2s", wl="0", gain="2", cal_from="22K").items():
+            for k, v in dict(vin="3.3", sup="2", freq="15K/22K", dwell="0.2s", wl="0", gain="2", cal_from="22K", lim_mv="").items():
                 a.v[f"arb_SV7_{k}"].set(v)
             self._spin(0.6)
             for k in ("comp", "cal", "cal_from"):                                     # 新欄位真的看得到
@@ -185,6 +185,52 @@ class Tid7NoiseGuiTest(unittest.TestCase):
             self.assertTrue(n7["inj_ok"].startswith("最大 "), n7["inj_ok"])
             self.assertGreater(n7["vin_inj_mv"], 200)
             self.assertNotEqual(n7["verdict"], "ERROR")
+
+    def test_demo_limit(self):
+        """0.182（12-19 使用者：「可先用50mv 打 pass 後再加大」「測極限在哪」）：兩個新欄位看得到、字沒被切；50 → 加大 → 報告有極限表"""
+        from scope_wave_saver import report as RP
+        a = self.app
+        self._reveal()
+        a.v["folder"].set(self.tmp)
+        a._pick_tpl("SV7")
+        self._spin(0.8)
+        for k, v in dict(vin="3.3", sup="2", freq="Initial/15K", dwell="0.2s", wl="0", lim_s="0.2").items():
+            a.v[f"arb_SV7_{k}"].set(v)
+        self._spin(0.6)
+        a.v["nvme_on"].set(True)                                                  # 沒認碟就不能加大（不知道碟好不好）
+        self._spin(0.3)
+        self.assertTrue(a.v["arb_SV7_lim_mv"].get().startswith("50/"))
+        from tkinter import font as tkfont
+        for k in ("lim_mv", "lim_s"):
+            w = next(x for x in a.arb_par.winfo_children() if x.winfo_class() == "TEntry"
+                     and str(x.cget("textvariable")) == str(a.v[f"arb_SV7_{k}"]))
+            self.assertTrue(self._shown(w), k)
+            f = tkfont.nametofont(str(w.cget("font") or "TkTextFont"))
+            self.assertGreaterEqual(w.winfo_width(), f.measure(a.v[f"arb_SV7_{k}"].get()), k)
+        for w in a.arb_par.winfo_children():                                      # 標籤沒有互相蓋到／超出
+            self.assertLessEqual(w.winfo_x() + w.winfo_width(), a.arb_par.winfo_width() + 1, w)
+        self.assertIn("一級一級加大", a.v_n7.get())
+        self.assertGreaterEqual(a.lb_n7.winfo_height(), a.lb_n7.winfo_reqheight())
+        if os.environ.get("SHOT"):
+            os.system(f"import -window root {os.environ['SHOT']}")
+        n7 = {x["freq_label"]: x for x in self._run(2)}
+        self.assertNotIn("limit", n7["Initial"])
+        r = n7["15K"]
+        self.assertEqual(r["inj_target_mv"], 50.0)
+        self.assertAlmostEqual(r["vin_inj_mv"], 50, delta=4)
+        L = r["limit"]
+        self.assertGreaterEqual(len(L["steps"]), 3, L)
+        self.assertEqual(L["end"], "填完", L)                                     # 示範的碟不會掉、VIN 中心 3.30 V → 300 都打得到
+        self.assertAlmostEqual(L["ok_mv"], 300, delta=10)
+        self.assertEqual(r["verdict"], "PASS", r["notes"])
+        self.assertFalse(a.fg_link.dev.on, "跑完 T3AFG 輸出沒關")
+        self.run_html = RP.find_report(a.cap.run_dir)
+        html = open(self.run_html, encoding="utf-8").read()
+        for t in ("加大找極限（第一級完整測試後", "加大找極限每一級明細", "級數打完", "還沒有 Dell MRD"):
+            self.assertIn(t, html)
+        if os.environ.get("SHOT"):
+            import shutil
+            shutil.copy(self.run_html, os.environ["SHOT"] + ".html")
 
     def test_demo_run_report(self):
         from scope_wave_saver import report as RP
