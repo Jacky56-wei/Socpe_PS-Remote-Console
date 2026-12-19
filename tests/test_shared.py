@@ -15,7 +15,7 @@ sys.path.insert(0, ROOT)
 
 from scope_wave_saver import dutinfo, flowbar  # noqa: E402
 
-SHA = {"instrow.py": "6b584e8be44359fc7ac9a7af298e773d5d622376755995dbdd0a4c9f40c2b307", "flowbar.py": "2a7f68afc4608ecb17dc2c78e9e8b41b6d9aa5d4fbbe318ebce8d92334d43729", "dutinfo.py": "bd5496823c1506e0aa9d072bc0442850ac68fd181bf46f09c401476d32e45228"}
+SHA = {"instrow.py": "6b584e8be44359fc7ac9a7af298e773d5d622376755995dbdd0a4c9f40c2b307", "flowbar.py": "2a7f68afc4608ecb17dc2c78e9e8b41b6d9aa5d4fbbe318ebce8d92334d43729", "dutinfo.py": "faa5294a809ffea6d7787380d1e6ce017cc7d2a28e350db4f34b2515d10bb81b"}
 
 
 class SharedFiles(unittest.TestCase):
@@ -42,10 +42,69 @@ class SharedFiles(unittest.TestCase):
 
     def test_dut_line(self):
         self.assertEqual(dutinfo.ident("KXG80ZNV960G", "SN123", "FW01", "960 GB", "16GT/s x4", "nvme0"),
-                         "nvme0 · KXG80ZNV960G · SN SN123 · FW FW01 · 960 GB · 16GT/s x4")
+                         "KXG80ZNV960G · SN SN123 · FW FW01 · 960 GB · 16GT/s x4 · nvme0")
         self.assertEqual(dutinfo.ident(model="X", sn="—", fw="N/A（Linux）"), "X")
-        self.assertEqual(dutinfo.link_txt("Speed 16GT/s (ok), Width x4 (ok)"), "16GT/s x4")
+        self.assertEqual(dutinfo.link_txt("Speed 16GT/s (ok), Width x4 (ok)"), "Gen4 x4")      # 12-19「Gen lane 也是重點」
+        self.assertEqual(dutinfo.link_txt("Speed 8GT/s (downgraded), Width x4 (ok)", "Speed 16GT/s, Width x4"),
+                         "Gen3 x4 ↓（可到 Gen4 x4）")                                         # 比 LnkCap 低 → 標出來
+        self.assertEqual(dutinfo.link_txt("Speed 32GT/s, Width x2", "Speed 32GT/s, Width x4"), "Gen5 x2 ↓（可到 Gen5 x4）")
         self.assertEqual(dutinfo.link_txt(""), "")
+
+
+class DutChip(unittest.TestCase):
+    """待測 SSD 明顯（12-19「不太明顯」）＋ Gen／lane 獨立一格（「Gen lane 也是重點」）：真的畫出來量"""
+
+    @classmethod
+    def setUpClass(cls):
+        import tkinter as tk
+        try:
+            cls.root = tk.Tk()
+        except tk.TclError as e:
+            raise unittest.SkipTest(f"no display: {e}")
+        cls.root.geometry("760x60")
+        cls.c = dutinfo.DutInfo(cls.root, "Noto Sans CJK TC", check=lambda: None)
+        cls.c.pack(fill="x")
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.root.destroy()
+        del cls.root, cls.c
+        import gc
+        gc.collect()
+
+    def _up(self):
+        for _ in range(5):
+            self.root.update()
+
+    def test_states(self):
+        c, link = self.c, dutinfo.link_txt("Speed 16GT/s (ok), Width x4 (ok)", "Speed 16GT/s, Width x4")
+        c.show("ok", dutinfo.ident("SSSTC EQ1 U.2", "EQ1A2612000123", "EQ1F0105", "7.68 TB", link, "nvme0"))
+        self._up()
+        self.assertEqual(c.box.cget("bg").upper(), "#DAFBE1")                       # 整塊淺綠
+        self.assertEqual(c.st.cget("text"), "已認到")
+        self.assertTrue(c.lk.winfo_ismapped() and c.lk.winfo_width() > 40, "Gen／lane 那一格沒顯示")
+        self.assertEqual(c.lk.cget("text"), "Gen4 x4")
+        self.assertNotIn("Gen4", c.lb.cget("text"))                                 # 不重複寫
+        self.assertTrue(c.lb.cget("text").startswith("SSSTC EQ1 U.2 · SN EQ1A2612000123 · FW"), c.lb.cget("text"))
+        self.assertIn("Gen4 x4", c.full_text())                                    # 滑鼠停留看全部
+        self.assertLessEqual(c.winfo_reqheight(), 36)                               # 一行：不擠下面的畫面
+        c.show("ok", dutinfo.ident("SSSTC EQ1 U.2", "EQ1A2612000123", "EQ1F0105", "7.68 TB"))   # 跑完測試只帶型號／SN
+        self._up()
+        self.assertEqual(c.lk.cget("text"), "Gen4 x4")                              # 同一顆碟沿用上次讀到的
+        low = dutinfo.link_txt("Speed 8GT/s (downgraded), Width x4 (ok)", "Speed 16GT/s, Width x4")
+        c.show("ok", dutinfo.ident("SSSTC EQ1 U.2", "EQ1A2612000123", "EQ1F0105", "7.68 TB", low))
+        self._up()
+        self.assertEqual(c.lk.cget("text"), "Gen3 x4 ↓")
+        self.assertIn("可到 Gen4 x4", c.link())
+        c.show("fail", "掉碟：nvme0 不見了")
+        self._up()
+        self.assertEqual(c.lb.cget("bg").upper(), "#CF222E")
+        self.assertEqual(c.st.cget("text"), "FAIL")
+        self.assertFalse(c.lk.winfo_ismapped())                                      # 掉碟不寫速度
+        c.show("off", "")
+        self._up()
+        self.assertEqual(c.box.cget("bg").upper(), "#F6F8FA")
+        self.assertEqual(c.st.cget("text"), "未讀")
 
 
 if __name__ == "__main__":

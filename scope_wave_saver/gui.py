@@ -3814,7 +3814,7 @@ class WaveSaverUI(tk.Tk):
             self._banner_set(t, tip, vd, ident)
 
     def _dut_ident(self, rows):
-        """0.184 待測 SSD 一行（同四個 Lite 的寫法：dutinfo.ident）：nvme0n1 · 型號 · SN … · FW … · 3.84 TB · Gen5 x4（多顆 → 後面寫顆數）"""
+        """0.184 待測 SSD 一行（同四個 Lite 的寫法：dutinfo.ident）：型號 · SN … · FW … · 3.84 TB · Gen5 x4 · nvme0n1（多顆 → 後面寫顆數）"""
         from . import dutinfo as DI
         from . import nvmehost as NH
         rows = [d for d in (rows or []) if isinstance(d, dict)]
